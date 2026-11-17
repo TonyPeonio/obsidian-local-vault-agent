@@ -193,6 +193,7 @@ Things to try:
 | Summarize the current note | Bullet-point summary of the open note |
 | Process my daily notes | Compiles the inbox sections of your daily notes into topic notes with source links and leaves a link behind (`/daily`) |
 | Suggest vault improvements | Reports in the chat, with a button per section: broken links, full inboxes, unlinked mentions, duplicates, orphans, stubs (`/garden`). Writes nothing itself; the mechanical fixes need no model |
+| Forget what Vault suggestions learned from my choices | Clears what `/garden` learned: turned-down suggestions come back, learned folder renames are dropped (`/garden-forget`) |
 | Rebuild semantic index | Re-embeds every note from scratch |
 | Rebuild note gists | Regenerates the one-sentence gist of every note |
 | Undo the agent's last change | Reverts the most recent approved write (diff-approved) |
@@ -287,6 +288,39 @@ capitalised name is matched as written, lectures that share a template and a sli
 duplicates, and a note that is one query block is not a stub. Folders another plugin fills with its
 own files (chat logs, skill definitions) are best added to *Excluded folders*. If an earlier
 version left a *Vault Suggestions* note behind, the report offers to move it to the trash.
+
+**It learns from what you do with the suggestions.** No model is involved and nothing leaves the
+device: it is a small file in the plugin folder (`garden-memory.json`), and each report says what
+it applied.
+
+- *A fix you turn down is not suggested again.* Press **Reject** on a diff from one of the buttons
+  and that suggestion is left out of later reports, which say how many they left out. Only the
+  Reject button counts: closing the dialog with Esc, the X or a click outside stops the batch and
+  is not remembered. Turn down, each in a diff of its own, linking the same note's name in two
+  notes and mentions of that name are no longer suggested anywhere; a rejected diff that held
+  several links leaves those out for that note and counts towards nothing else. A turned-down
+  *repoint* withholds that new home only: the link is still broken and stays in the report. For
+  an identical copy that other notes link to, the first diff repoints such a link: rejecting it
+  turns down removing the copy.
+- *Fixes teach it where renamed folders went.* When you approve repointing `[[Old/Note]]` to
+  `New/Note`, or retype such a link yourself with its new folder before the next run, it learns
+  `Old → New`. A broken link it could not place before (several notes share the name, as with
+  dated lecture notes) then gets a suggestion marked *from your earlier fixes*. It is still a diff
+  you approve, and turning one down counts against the rename, as does undoing an approved
+  repoint. A link that was in the note all along teaches nothing, nor does deleting a dead link
+  or a move into or out of the vault root.
+- *What you act on comes first.* Sections whose buttons you use, or whose findings you fix by
+  hand, move up; a broken link, unlinked mention or duplicate listed in three reports without
+  being acted on moves behind the others of its kind (broken links with a suggested new home
+  still come before those without; orphans, stubs and inboxes keep their order).
+  A report whose order was changed by either says so. What you turned down is left out before the lists are cut to length, so it does not
+  take the place of a finding you have not seen.
+
+`/garden-restore` brings back the suggestions you turned down and keeps the rest.
+`/garden-forget` (also a command, and *Forget* next to the setting) clears all of it and lists
+what it had learned. *Settings → Agent → Learn from how I handle vault suggestions* turns it off;
+what you fix while it is off is not learned from later. Nothing is kept about notes in *Excluded
+folders*: what it had learned about a folder is dropped once the folder is excluded.
 
 **Test connection and speed.** The settings button runs a short generation at your context size
 and asks Ollama how much of the model is on the GPU. You get a verdict in plain words and a
@@ -925,7 +959,8 @@ own code, not Obsidian's renderer.
 Obsidian with [wdio-obsidian-service](https://github.com/jesse-r-s-hines/wdio-obsidian-service),
 against a scripted stand-in for Ollama: ask in the chat → the diff dialog (nothing written yet) →
 approve → the note is changed; reject → unchanged; undo → restored; the change history; the
-setup checklist; the sample notes; the settings page; and
+setup checklist; the sample notes; vault suggestions that learn a folder rename from an approved
+fix and use it in the next report; the settings page; and
 *Report a problem* (the report has the versions, has no note text, chat text or vault path, and
 no request is made). A second spec (`streaming.e2e.ts`) uses a stand-in that streams slowly, like a
 model: a reply drawn block by block ends as exactly one render of the finished text by Obsidian's
@@ -934,11 +969,12 @@ stays where the reader scrolled, a pasted picture is saved as an attachment, rea
 markdown rendered while streaming is measured against redrawing everything every 120 ms. It has its
 own `package.json`, so the plugin's lockfile and release build do not carry the test runner. It runs in GitHub Actions under a virtual display
 (`.github/workflows/e2e-obsidian.yml`) on a push to `main` or to a branch named `e2e/**` that touches the plugin; the workflow fails
-unless the report says the nine specs of the first file passed and none failed. Locally it opens an
+unless the report says the ten specs of the first file passed and none failed. Locally it opens an
 Obsidian window, which is why it is not part of `npm test`. The window is drawn in software
 (`--disable-gpu`). That switch was added on a desktop whose graphics card was running a model:
-5 of the 9 specs passed without it and 9 of 9 with it, on one occasion (2026-11-17). The local
-run was not repeated on the final code of 0.9.0; the workflow in GitHub Actions is the run to
+5 of the 9 specs there were then passed without it and 9 of 9 with it, on one occasion
+(2026-11-17). The local run was not repeated on the final code of 0.9.0, and the tenth spec (vault
+suggestions, 0.10.0) has not been run locally at all; the workflow in GitHub Actions is the run to
 rely on.
 
 The benchmark (`scripts/e2e-large.ts`) runs 30 scenarios on a generated 336-note vault

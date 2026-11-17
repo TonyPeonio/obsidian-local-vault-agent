@@ -186,6 +186,13 @@ export interface ChangeRecord {
 	undone?: number;
 	/** One line for the history list, e.g. "Add 2 block ids for citations". */
 	summary?: string;
+	/**
+	 * Broken links this change repointed through a /garden button while its learning was on: the
+	 * link's old target and the path it was pointed at. Undoing the change takes back what the
+	 * approval taught about the folder rename behind them. Saved with the history, so that also
+	 * holds after a restart.
+	 */
+	repoints?: { from: string; to: string }[];
 }
 
 export interface ToolContext {

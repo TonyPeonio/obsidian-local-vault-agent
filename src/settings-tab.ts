@@ -365,6 +365,22 @@ export class LocalVaultAgentSettingTab extends PluginSettingTab {
 							}),
 						),
 					),
+					this.row("set.gardenLearning", (st) =>
+						st
+							.addToggle((tg) =>
+								tg.setValue(s.gardenLearning).onChange(async (v) => {
+									s.gardenLearning = v;
+									await save();
+									// What is fixed while it is off is not learned from when it is turned on again.
+									if (!v) await p.dropGardenBaseline();
+								}),
+							)
+							.addButton((b) =>
+								b.setButtonText(t("set.gardenLearning.forget")).onClick(async () => {
+									await p.forgetGardenLearningNotice();
+								}),
+							),
+					),
 					this.row("set.autoContinue", (st) =>
 						st.addToggle((tg) =>
 							tg.setValue(s.autoContinue).onChange(async (v) => {

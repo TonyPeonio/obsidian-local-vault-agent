@@ -703,6 +703,12 @@ export class AgentView extends ItemView {
 			case "garden":
 				await this.plugin.suggestImprovements(this);
 				break;
+			case "garden-forget":
+				await this.appendExchange("/garden-forget", await this.plugin.forgetGardenLearning());
+				break;
+			case "garden-restore":
+				await this.appendExchange("/garden-restore", await this.plugin.restoreGardenSuggestions());
+				break;
 			case "undo":
 				await this.plugin.undoLast();
 				break;
@@ -762,14 +768,16 @@ export class AgentView extends ItemView {
 	 * Shows the gardener's report as an assistant message with one button per section. The report
 	 * joins the conversation, so "repoint the first three broken links" typed by hand works too.
 	 * Nothing is written to the vault until a button is used, and then each change is a diff.
+	 * Returns whether the report was shown: not while the chat is busy, and then the caller must
+	 * not record it as seen.
 	 */
-	async showGardenReport(markdown: string, fixes: GardenFix[], report: GardenReport, legacyNote: boolean): Promise<void> {
+	async showGardenReport(markdown: string, fixes: GardenFix[], report: GardenReport, legacyNote: boolean): Promise<boolean> {
 		if (this.running || this.gardening) {
 			new Notice(t("notice.wait"));
-			return;
+			return false;
 		}
 		const root = await this.appendExchange("/garden", markdown);
-		if (!fixes.length && !legacyNote) return;
+		if (!fixes.length && !legacyNote) return true;
 		const row = root.createDiv({ cls: "lva-fixes" });
 		for (const fix of fixes) {
 			const btn = row.createEl("button", { cls: "lva-chip", text: fix.label });
@@ -777,6 +785,9 @@ export class AgentView extends ItemView {
 			btn.addEventListener("click", () => {
 				if (this.running || this.gardening) return;
 				btn.disabled = true;
+				// Using one of the buttons that hand over (to the model, to "Process my daily notes") is
+				// acting on its section; the mechanical fixes are counted by the diffs that are approved.
+				void this.plugin.gardenButtonUsed(fix.action);
 				// The findings are in the prompt already; attaching every note they name would
 				// hand the model tens of thousands of characters it then reads a second time.
 				if (fix.prompt) void this.send(fix.prompt, false);
@@ -793,6 +804,7 @@ export class AgentView extends ItemView {
 			});
 		}
 		this.scrollToBottom();
+		return true;
 	}
 
 	/** A mechanical fix: the plugin plans the edits, shows each as a diff and reports. No model call. */

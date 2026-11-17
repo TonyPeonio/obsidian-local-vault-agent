@@ -1,3 +1,4 @@
+import { copyKey, mentionKey, repointKey, type Finding } from "./garden-memory";
 import { cosine } from "./index";
 import { extractSection } from "./tools";
 import type { VaultAccess } from "./types";
@@ -28,6 +29,12 @@ export interface GardenOptions {
 	now?: Date;
 	/** Cosine similarity at or above which two notes are compared line by line as possible duplicates. */
 	duplicateThreshold?: number;
+	/**
+	 * Leave the lists at their full length; the caller cuts them with `capReport`. For what
+	 * garden-memory leaves out first: a finding the user turned down must not take a place in the
+	 * list from one they have not seen.
+	 */
+	uncapped?: boolean;
 }
 
 export interface BrokenLink {
@@ -35,6 +42,8 @@ export interface BrokenLink {
 	target: string;
 	/** The one existing note or file with the name the link asks for: the link's target was moved. */
 	suggestion?: string;
+	/** The suggestion comes from a folder rename learned from the user's earlier fixes (garden-memory). */
+	learned?: boolean;
 }
 
 export interface DuplicatePair {
@@ -277,6 +286,10 @@ export async function gardenVault(vault: VaultAccess, opts: GardenOptions = {}):
 		for (const other of candidates) {
 			if (other.path === n.path || linked.get(n.path)?.has(other.path)) continue;
 			if (n.path.toLowerCase().startsWith(noMd(other.path).toLowerCase() + "/")) continue;
+			// The same for a folder note kept inside its folder (Machine Learning/Machine Learning.md):
+			// every note under Machine Learning/ says "machine learning".
+			const folder = other.path.includes("/") ? other.path.slice(0, other.path.lastIndexOf("/")) : "";
+			if (folder && basenameOf(folder).toLowerCase() === basenameOf(other.path).toLowerCase() && n.path.toLowerCase().startsWith(folder.toLowerCase() + "/")) continue;
 			const count = countMentions(masked, maskedLower, other.m);
 			if (count > 0) report.mentions.push({ path: n.path, target: other.path, count });
 		}
@@ -388,13 +401,22 @@ export async function gardenVault(vault: VaultAccess, opts: GardenOptions = {}):
 		report.duplicates.push(...similar);
 	}
 
-	report.broken = report.broken.slice(0, CAP.broken);
-	report.orphans = report.orphans.sort().slice(0, CAP.orphans);
-	report.mentions = report.mentions.slice(0, CAP.mentions);
-	report.stubs = report.stubs.sort((a, b) => a.chars - b.chars).slice(0, CAP.stubs);
-	report.inboxes = report.inboxes.slice(0, CAP.inboxes);
-	report.duplicates = report.duplicates.slice(0, CAP.duplicates);
-	return report;
+	report.orphans.sort();
+	report.stubs.sort((a, b) => a.chars - b.chars);
+	return opts.uncapped ? report : capReport(report);
+}
+
+/** The report with each list cut to the most a report carries. A new object; `r` is left as it is. */
+export function capReport(r: GardenReport): GardenReport {
+	return {
+		...r,
+		broken: r.broken.slice(0, CAP.broken),
+		orphans: r.orphans.slice(0, CAP.orphans),
+		mentions: r.mentions.slice(0, CAP.mentions),
+		stubs: r.stubs.slice(0, CAP.stubs),
+		inboxes: r.inboxes.slice(0, CAP.inboxes),
+		duplicates: r.duplicates.slice(0, CAP.duplicates),
+	};
 }
 
 const link = (path: string) => `[[${noMd(path)}]]`;
@@ -404,7 +426,7 @@ export type GardenSection = "broken" | "inboxes" | "mentions" | "duplicates" | "
 function sectionLines(r: GardenReport, section: GardenSection): string[] {
 	switch (section) {
 		case "broken":
-			return r.broken.map((b) => `${link(b.path)} links to \`[[${b.target}]]\`${b.suggestion ? ` — it is now ${link(b.suggestion)}` : ""}`);
+			return r.broken.map((b) => `${link(b.path)} links to \`[[${b.target}]]\`${b.suggestion ? ` — it is now ${link(b.suggestion)}${b.learned ? " (from your earlier fixes)" : ""}` : ""}`);
 		case "inboxes":
 			return r.inboxes.map((i) => `${link(i.path)} — ${i.lines} lines`);
 		case "mentions":
@@ -429,11 +451,14 @@ const SECTIONS: { id: GardenSection; title: string; about: string }[] = [
 	{ id: "stubs", title: "Stubs", about: "Notes with almost no content. Fill them in, merge them or delete them; tell me which." },
 ];
 
+/** The sections in their default order. */
+export const GARDEN_SECTIONS: GardenSection[] = SECTIONS.map((s) => s.id);
+
 /**
  * The report as a chat message: a plain bullet list per section (never `- [ ]`, so nothing in it
  * can turn into a task), at most CHAT_CAP findings each.
  */
-export function renderGardenChat(r: GardenReport, opts: { hasIndex?: boolean } = {}): string {
+export function renderGardenChat(r: GardenReport, opts: { hasIndex?: boolean; order?: GardenSection[]; learned?: string[] } = {}): string {
 	const out: string[] = [];
 	const total = r.broken.length + r.orphans.length + r.mentions.length + r.stubs.length + r.inboxes.length + r.duplicates.length;
 	if (total === 0) {
@@ -441,7 +466,10 @@ export function renderGardenChat(r: GardenReport, opts: { hasIndex?: boolean } =
 	} else {
 		out.push(`**Vault suggestions** — checked ${r.notes} notes. Nothing has been changed or written. The buttons below act on what is listed here (each change is shown as a diff first), or tell me what to do with any of it.`);
 	}
-	for (const s of SECTIONS) {
+	// What was learned from how earlier suggestions were handled, said up front so nothing is hidden silently.
+	if (opts.learned?.length) out.push("", ...opts.learned.map((l) => `*${l}*`));
+	const sections = opts.order ? [...SECTIONS].sort((a, b) => opts.order!.indexOf(a.id) - opts.order!.indexOf(b.id)) : SECTIONS;
+	for (const s of sections) {
 		const lines = sectionLines(r, s.id);
 		if (lines.length === 0) continue;
 		out.push("", `**${s.title} (${lines.length})** — ${s.about}`, "");
@@ -525,6 +553,8 @@ export interface PlannedChange {
 	/** "" for a deletion (the note goes to the trash). */
 	after: string;
 	summary: string;
+	/** The findings this change settles, so approving or rejecting it can be learned from (garden-memory). */
+	findings?: Finding[];
 }
 
 export interface GardenPlan {
@@ -535,7 +565,7 @@ export interface GardenPlan {
 
 /** Collects edits per note, so a note with five links to repoint is one diff, not five. */
 class Edits {
-	private current = new Map<string, { before: string; text: string; what: string[] }>();
+	private current = new Map<string, { before: string; text: string; what: string[]; findings: Finding[] }>();
 	constructor(private vault: VaultAccess) {}
 
 	async read(path: string): Promise<string | null> {
@@ -543,21 +573,23 @@ class Edits {
 		if (held) return held.text;
 		if (!this.vault.exists(path)) return null;
 		const text = await this.vault.read(path);
-		this.current.set(path, { before: text, text, what: [] });
+		this.current.set(path, { before: text, text, what: [], findings: [] });
 		return text;
 	}
 
-	write(path: string, text: string, what: string): void {
+	write(path: string, text: string, what: string, finding?: Finding): void {
 		const held = this.current.get(path);
 		if (!held || held.text === text) return;
 		held.text = text;
 		held.what.push(what);
+		// One suggestion can take several edits to one note (two links to the same copy): it stays one finding.
+		if (finding && !held.findings.some((f) => f.key === finding.key)) held.findings.push(finding);
 	}
 
 	changes(): PlannedChange[] {
 		return Array.from(this.current.entries())
 			.filter(([, e]) => e.text !== e.before)
-			.map(([path, e]) => ({ tool: "edit_note" as const, path, before: e.before, after: e.text, summary: `${path}: ${e.what.join("; ")}` }));
+			.map(([path, e]) => ({ tool: "edit_note" as const, path, before: e.before, after: e.text, summary: `${path}: ${e.what.join("; ")}`, findings: e.findings }));
 	}
 }
 
@@ -576,7 +608,16 @@ export async function planLinkRepairs(vault: VaultAccess, broken: BrokenLink[]):
 		const target = /\.md$/i.test(b.suggestion) ? noMd(b.suggestion) : b.suggestion;
 		const next = text === null || !vault.resolveFile(b.suggestion) ? null : repoint(text, noMd(b.target), target);
 		if (next === null || next === text) skipped.push(`${link(b.path)} → \`[[${b.target}]]\`: the link or its new target is no longer there`);
-		else edits.write(b.path, next, `[[${b.target}]] → [[${target}]]`);
+		else
+			edits.write(b.path, next, `[[${b.target}]] → [[${target}]]`, {
+				// The proposal, not the broken link: turning it down leaves the link listed as broken.
+				key: repointKey(b, b.suggestion),
+				label: `${link(b.path)} → [[${target}]]`,
+				section: "broken",
+				note: b.path,
+				from: b.target,
+				to: b.suggestion,
+			});
 	}
 	return { changes: edits.changes(), skipped };
 }
@@ -596,7 +637,13 @@ export async function planMentionLinks(vault: VaultAccess, mentions: { path: str
 		const target = noMd(m.target);
 		// [[Note]] when the words are the note's own path, otherwise the path with the words as the alias.
 		const wikilink = found.text === target ? `[[${target}]]` : `[[${target}|${found.text}]]`;
-		edits.write(m.path, text.slice(0, found.at) + wikilink + text.slice(found.at + found.text.length), `linked "${found.text}" to [[${target}]]`);
+		edits.write(m.path, text.slice(0, found.at) + wikilink + text.slice(found.at + found.text.length), `linked "${found.text}" to [[${target}]]`, {
+			key: mentionKey(m),
+			label: `${link(m.path)}: link "${found.text}" to [[${target}]]`,
+			section: "mentions",
+			note: m.path,
+			target: m.target,
+		});
 	}
 	return { changes: edits.changes(), skipped };
 }
@@ -604,6 +651,10 @@ export async function planMentionLinks(vault: VaultAccess, mentions: { path: str
 /**
  * Identical copies: links that name the copy by its path are repointed to the note that stays,
  * then the copy goes to the trash. A pair whose notes have drifted apart since the report is skipped.
+ *
+ * The link edits come first and carry the pair's finding too: the first diff the user sees for a
+ * copy other notes link to is such an edit, and rejecting it has to turn the copy's removal down
+ * (the batch stops there, so the deletion's own diff is never reached).
  */
 export async function planCopyRemoval(vault: VaultAccess, pairs: DuplicatePair[]): Promise<GardenPlan> {
 	const edits = new Edits(vault);
@@ -621,12 +672,20 @@ export async function planCopyRemoval(vault: VaultAccess, pairs: DuplicatePair[]
 			skipped.push(`${link(p.b)}: no longer identical to ${link(p.a)}`);
 			continue;
 		}
+		const finding: Finding = { key: copyKey(p), label: `${link(p.b)} as a copy of ${link(p.a)}`, section: "duplicates", note: p.b };
 		for (const source of vault.getMetadata(p.b).backlinks) {
 			if (removing.has(source) || source === p.a) continue;
 			const text = await edits.read(source);
-			if (text !== null) edits.write(source, repoint(text, noMd(p.b), noMd(p.a)), `[[${noMd(p.b)}]] → [[${noMd(p.a)}]]`);
+			if (text !== null) edits.write(source, repoint(text, noMd(p.b), noMd(p.a)), `[[${noMd(p.b)}]] → [[${noMd(p.a)}]]`, finding);
 		}
-		deletions.push({ tool: "delete_file", path: p.b, before: copy, after: "", summary: `Delete ${p.b} (identical to ${p.a}; moved to the trash)` });
+		deletions.push({
+			tool: "delete_file",
+			path: p.b,
+			before: copy,
+			after: "",
+			summary: `Delete ${p.b} (identical to ${p.a}; moved to the trash)`,
+			findings: [finding],
+		});
 	}
 	return { changes: [...edits.changes(), ...deletions], skipped };
 }
@@ -646,13 +705,14 @@ export async function planGardenAction(vault: VaultAccess, action: GardenAction,
 }
 
 /** What was done, as the assistant's reply in the chat. */
-export function renderPlanResult(applied: PlannedChange[], plan: GardenPlan, stopped: boolean): string {
+export function renderPlanResult(applied: PlannedChange[], plan: GardenPlan, stopped: boolean, closed = false): string {
 	const out: string[] = [];
-	if (applied.length === 0) out.push(stopped ? "Nothing was changed: you rejected the first change." : "Nothing to change: none of the listed findings still applies.");
+	// `closed`: the dialog was left without a choice (Esc, the X, a click outside), which is not a rejection.
+	if (applied.length === 0) out.push(stopped ? (closed ? "Nothing was changed: you closed the first change without approving it." : "Nothing was changed: you rejected the first change.") : "Nothing to change: none of the listed findings still applies.");
 	else {
 		out.push(`Done, without the model: ${plural(applied.length, "note")} changed. \`/undo-all\` takes all of it back.`, "");
 		for (const c of applied) out.push(`- ${c.tool === "delete_file" ? `${link(c.path)} moved to the trash` : `${link(c.path)} — ${c.summary.slice(c.path.length + 2)}`}`);
-		if (stopped) out.push("", `Stopped at the change you rejected; ${plural(plan.changes.length - applied.length, "planned change")} not applied.`);
+		if (stopped) out.push("", `Stopped at the change you ${closed ? "closed" : "rejected"}; ${plural(plan.changes.length - applied.length, "planned change")} not applied.`);
 	}
 	if (plan.skipped.length) out.push("", "Skipped:", ...plan.skipped.map((s) => `- ${s}`));
 	return out.join("\n");

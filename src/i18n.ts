@@ -74,6 +74,9 @@ const en = {
 	// Settings: agent
 	"set.autoApprove.name": "Auto-approve edits",
 	"set.autoApprove.desc": "Skip the diff approval dialog and let the agent write to notes directly. Not recommended; you can also choose 'Approve all in this chat' in the diff dialog, which the chat shows while it is on.",
+	"set.gardenLearning.name": "Learn from how I handle vault suggestions",
+	"set.gardenLearning.desc": "/garden remembers, on this device only: a suggestion whose diff you turn down with Reject is not made again (closing the dialog is not remembered); links you repoint (through it or by hand) teach it where a renamed folder's notes went; and the sections you act on come first. Each report says what it applied, and every change is still a diff you approve. Forget clears all of it.",
+	"set.gardenLearning.forget": "Forget",
 	"set.preSearch.name": "Search before the first reply",
 	"set.preSearch.desc": "For a question, the plugin searches your notes itself and gives the model the passages with your message, so it answers in one step and never from memory. Requests to change notes, questions about the vault's structure and messages with a [[note]] attached are left to the model as before. Needs the embedding index.",
 	"set.warmUp.name": "Get the model ready while you type",
@@ -155,6 +158,7 @@ const en = {
 	"cmd.editSelection": "Edit the selected text with an instruction",
 	"cmd.daily": "Process my daily notes (compile inboxes into topic notes)",
 	"cmd.garden": "Suggest vault improvements (report in the chat)",
+	"cmd.gardenForget": "Forget what Vault suggestions learned from my choices",
 	"cmd.undoLast": "Undo the agent's last change",
 	"cmd.undoTurn": "Undo every change from the agent's last message",
 	"cmd.history": "Show change history (undo any approved change)",

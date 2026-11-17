@@ -2,7 +2,24 @@ import { FileSystemAdapter, MarkdownView, Notice, Platform, Plugin, TFile, Works
 import { Agent, type AgentConfig } from "./agent";
 import { ApprovalModal } from "./approval-modal";
 import { BusyGate } from "./busy";
-import { LEGACY_SUGGESTIONS_NOTE, gardenFixes, gardenVault, planGardenAction, renderGardenChat, renderPlanResult, type GardenAction, type GardenReport, type PlannedChange } from "./gardener";
+import { CHAT_CAP, GARDEN_SECTIONS, LEGACY_SUGGESTIONS_NOTE, capReport, gardenFixes, gardenVault, planGardenAction, renderGardenChat, renderPlanResult, type GardenAction, type GardenReport, type GardenSection, type PlannedChange } from "./gardener";
+import {
+	cloneMemory,
+	describeMemory,
+	dropBaseline,
+	emptyMemory,
+	forgetDismissal,
+	forgetMessage,
+	learnAndApply,
+	learnFromRefusal,
+	parseMemory,
+	pruneExcluded,
+	recordButton,
+	recordDecision,
+	restoreMessage,
+	unlearnRename,
+	type GardenMemory,
+} from "./garden-memory";
 import { GistCache, type GistData, type GistStatus } from "./gists";
 import { SemanticIndex, weakMatchThreshold, type IndexData, type IndexManifest, type IndexStatus, type StoredFile } from "./index";
 import { ObsidianVault, excludedMessage, findEditorView } from "./obsidian-vault";
@@ -172,6 +189,8 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		};
 		this.undo.load(await readJson(historyPath));
 		this.pending.load(await readJson(pendingPath));
+		this.gardenMemoryPath = `${pluginDir}/garden-memory.json`;
+		this.gardenMemory = parseMemory(await readJson(this.gardenMemoryPath));
 		let historyTimer: number | null = null;
 		this.register(
 			this.undo.onChange(() => {
@@ -306,6 +325,11 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			id: "suggest-improvements",
 			name: t("cmd.garden"),
 			callback: () => void this.suggestImprovements(),
+		});
+		this.addCommand({
+			id: "forget-garden-learning",
+			name: t("cmd.gardenForget"),
+			callback: () => void this.forgetGardenLearningNotice(),
 		});
 		this.addCommand({
 			id: "undo-last-change",
@@ -778,14 +802,91 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		if (!target) return;
 		const hasIndex = this.settings.semanticSearch && this.index.ready;
 		const conventions = this.settings.conventionsNote.trim() ? this.vault.resolve(this.settings.conventionsNote) : null;
-		const report = await gardenVault(this.vault, {
+		const learning = this.settings.gardenLearning;
+		let report = await gardenVault(this.vault, {
 			dailyFolder: this.dailyFolder,
 			inboxHeading: this.settings.dailyInboxHeading,
 			// The conventions note is read on every message; it needs no links to be in use.
 			exclude: (p) => isExcluded(p, this.settings.excludedFolders) || p === conventions,
 			noteVectors: hasIndex ? this.index.noteVectors() : undefined,
+			// With learning, the lists are cut after what was turned down is left out (`capReport` below).
+			uncapped: learning,
 		});
-		await target.showGardenReport(renderGardenChat(report, { hasIndex }), gardenFixes(report), report, this.app.vault.getFileByPath(LEGACY_SUGGESTIONS_NOTE) !== null);
+		// What earlier runs taught: fixes made by hand since the last report, suggestions turned down,
+		// folder renames. The report says what it applied; the learning never changes a note by itself.
+		let order: GardenSection[] | undefined;
+		let learned: string[] | undefined;
+		// Worked out on a copy: the view may refuse the report (it is busy), and a report nobody saw
+		// must not count as shown, nor use up what there was to say about the fixes since the last one.
+		const before = this.gardenMemory;
+		let draft: GardenMemory | null = null;
+		if (learning) {
+			draft = cloneMemory(before);
+			// The excluded folders are a boundary here too: nothing learned about them is applied or named.
+			pruneExcluded(draft, (p) => isExcluded(p, this.settings.excludedFolders));
+			const out = learnAndApply(draft, report, this.vault, localDate(new Date()), CHAT_CAP, GARDEN_SECTIONS, capReport);
+			({ report, order } = out);
+			learned = out.said;
+		} else {
+			// A report made with learning off is not what the next one with learning compares itself to.
+			await this.dropGardenBaseline();
+		}
+		const shown = await target.showGardenReport(renderGardenChat(report, { hasIndex, order, learned }), gardenFixes(report), report, this.app.vault.getFileByPath(LEGACY_SUGGESTIONS_NOTE) !== null);
+		// Not when the memory was replaced meanwhile ("/garden-forget"): what was forgotten stays forgotten.
+		if (shown && draft && this.gardenMemory === before) {
+			this.gardenMemory = draft;
+			await this.saveGardenMemory();
+		}
+	}
+
+	/** What /garden has learned (garden-memory.json in the plugin folder; never sent anywhere). */
+	gardenMemory: GardenMemory = emptyMemory();
+	private gardenMemoryPath = "";
+
+	private async saveGardenMemory(): Promise<void> {
+		if (!this.gardenMemoryPath) return;
+		try {
+			await this.app.vault.adapter.write(this.gardenMemoryPath, JSON.stringify(this.gardenMemory));
+		} catch (err) {
+			log.warn(`could not save what /garden learned: ${(err as Error).message}`);
+		}
+	}
+
+	/**
+	 * "/garden-forget": forgets everything /garden learned and says what that was (`plain` for a
+	 * notice). What it had learned about folders that are excluded now goes unnamed: the answer
+	 * joins the chat, which the model reads.
+	 */
+	async forgetGardenLearning(plain = false): Promise<string> {
+		pruneExcluded(this.gardenMemory, (p) => isExcluded(p, this.settings.excludedFolders));
+		const was = describeMemory(this.gardenMemory);
+		// A new object, so a report that is being worked out right now does not bring the old one back.
+		this.gardenMemory = emptyMemory();
+		await this.saveGardenMemory();
+		return forgetMessage(was, plain);
+	}
+
+	/** The same from the command palette and the settings button: a notice that lists what was forgotten. */
+	async forgetGardenLearningNotice(): Promise<void> {
+		new Notice(await this.forgetGardenLearning(true), 12000);
+	}
+
+	/** "/garden-restore": the suggestions that were turned down come back; learned renames and the order stay. */
+	async restoreGardenSuggestions(): Promise<string> {
+		const count = forgetDismissal(this.gardenMemory);
+		if (count > 0) await this.saveGardenMemory();
+		return restoreMessage(count);
+	}
+
+	/** Learning was turned off, or a report was made without it: the next report with learning has no previous one to compare with. */
+	async dropGardenBaseline(): Promise<void> {
+		if (dropBaseline(this.gardenMemory)) await this.saveGardenMemory();
+	}
+
+	/** A report button that hands over to the model or to "Process my daily notes" was used: its section counts as acted on. */
+	async gardenButtonUsed(action: GardenAction): Promise<void> {
+		if (!this.settings.gardenLearning || !recordButton(this.gardenMemory, action)) return;
+		await this.saveGardenMemory();
 	}
 
 	/**
@@ -800,6 +901,10 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		const applied: PlannedChange[] = [];
 		let approveAll = this.settings.autoApproveEdits;
 		let stopped = false;
+		const learning = this.settings.gardenLearning;
+		const today = localDate(new Date());
+		const notes: string[] = [];
+		let closed = false;
 		for (const change of plan.changes) {
 			if (!approveAll) {
 				const modal = new ApprovalModal(this.app, { tool: change.tool, path: change.path, before: change.before, after: change.after, summary: change.summary }, "batch");
@@ -807,16 +912,27 @@ export default class LocalVaultAgentPlugin extends Plugin {
 				const decision = await modal.result;
 				if (decision === "reject") {
 					stopped = true;
+					// Only the Reject button is a verdict on the suggestion: that is not suggested again, and
+					// the chat says so. Esc, the X and a click outside leave the dialog, which is also how
+					// a batch is put off until later; nothing is learned from that.
+					closed = modal.closedWithoutChoice;
+					if (learning) notes.push(...learnFromRefusal(this.gardenMemory, change, closed, today));
 					break;
 				}
 				if (decision === "approve-all") approveAll = true;
 			}
 			if (change.tool === "delete_file") await this.vault.trash(change.path);
 			else await this.vault.modify(change.path, change.after);
-			this.undo.push({ tool: change.tool, path: change.path, before: change.before, after: change.after, time: Date.now(), turn, chat, summary: change.summary });
+			// Kept on the undo record only when the approval is learned from: only that can be taken back.
+			const repoints = learning ? (change.findings ?? []).flatMap((f) => (f.from && f.to ? [{ from: f.from, to: f.to }] : [])) : [];
+			this.undo.push({ tool: change.tool, path: change.path, before: change.before, after: change.after, time: Date.now(), turn, chat, summary: change.summary, ...(repoints.length ? { repoints } : {}) });
 			applied.push(change);
+			// Recorded only once the change is really in the vault.
+			if (learning) recordDecision(this.gardenMemory, change, "approve", today);
 		}
-		return renderPlanResult(applied, plan, stopped);
+		if (learning) await this.saveGardenMemory();
+		const result = renderPlanResult(applied, plan, stopped, closed);
+		return notes.length ? `${result}\n\n${notes.join("\n\n")}` : result;
 	}
 
 	/** Moves the checklist note older versions wrote to the trash (its open checkboxes show up in task queries). */
@@ -884,6 +1000,15 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			return false;
 		}
 		this.undo.markUndone(change.id);
+		// A repoint that is taken back was the wrong fix: it no longer counts for the folder rename it
+		// taught, or the next report would propose that folder for every other link "from your earlier
+		// fixes". Whatever the setting is now; the record the undo leaves carries no repoints, so
+		// undoing the undo changes nothing here.
+		if (change.repoints?.length) {
+			let unlearned = false;
+			for (const r of change.repoints) unlearned = unlearnRename(this.gardenMemory, r.from, r.to) || unlearned;
+			if (unlearned) await this.saveGardenMemory();
+		}
 		const base = { time: Date.now(), turn: change.turn, chat: change.chat, summary: plan.summary };
 		if (change.tool === "create_note") this.undo.push({ ...base, tool: "delete_file", path: change.path, before: plan.before, after: "" });
 		else if (change.tool === "delete_file") {

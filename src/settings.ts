@@ -32,6 +32,8 @@ export interface LocalVaultAgentSettings {
 	autoApproveEdits: boolean;
 	/** When the model stops to ask "shall I proceed?", answer yes for the user (a few times per turn). */
 	autoContinue: boolean;
+	/** /garden learns from approved, rejected and hand-made fixes (garden-memory.json in the plugin folder). */
+	gardenLearning: boolean;
 	keepAlive: string;
 	/** Load the model and have it read the system prompt when the chat box is first focused, before a message is sent. */
 	warmUp: boolean;
@@ -107,6 +109,7 @@ export const DEFAULT_SETTINGS: LocalVaultAgentSettings = {
 	maxToolResultChars: 12000,
 	autoApproveEdits: false,
 	autoContinue: true,
+	gardenLearning: true,
 	keepAlive: "10m",
 	warmUp: true,
 	preSearch: true,

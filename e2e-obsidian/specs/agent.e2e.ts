@@ -140,6 +140,55 @@ describe("Local Vault Agent in Obsidian", function () {
 		await browser.waitUntil(async () => (await browser.$$(".lva-fixes .lva-chip")).length >= 3, { timeout: 20000, timeoutMsg: "the sample questions were not shown" });
 	});
 
+	it("vault suggestions learn a folder rename from an approved fix", async function () {
+		// Garden/Old was renamed to Garden/New. x1 exists once (the report can place it); x2 exists
+		// twice, so its link has no suggestion until the rename is learned from the x1 fix.
+		const body = "Enough words here that this note is not a stub at all, really quite a few of them in a row. ";
+		await browser.executeObsidian(
+			async ({ app }, body) => {
+				const notes: Record<string, string> = {
+					"Garden/New/x1.md": body,
+					"Garden/New/x2.md": body,
+					"Garden/Other/x2.md": `${body}A different note that happens to share the name.`,
+					"Garden/A.md": `${body}[[Garden/Old/x1]]`,
+					"Garden/B.md": `${body}[[Garden/Old/x2]]`,
+				};
+				for (const dir of ["Garden", "Garden/New", "Garden/Other"]) if (!app.vault.getAbstractFileByPath(dir)) await app.vault.createFolder(dir);
+				for (const [path, text] of Object.entries(notes)) if (!app.vault.getFileByPath(path)) await app.vault.create(path, text);
+			},
+			body,
+		);
+		const read = (path: string) => browser.executeObsidian(async ({ app }, p) => app.vault.adapter.read(p), path);
+		const unresolved = (path: string) => browser.executeObsidian(({ app }, p) => Object.keys(app.metadataCache.unresolvedLinks[p] ?? {}), path);
+		await browser.waitUntil(async () => (await unresolved("Garden/A.md")).length === 1 && (await unresolved("Garden/B.md")).length === 1, { timeout: 20000, timeoutMsg: "the new notes were not indexed" });
+		const chatText = () => browser.execute(() => Array.from(document.querySelectorAll(".lva-assistant .lva-markdown")).map((el) => el.textContent ?? "").join("\n"));
+
+		await browser.executeObsidianCommand("local-vault-agent:suggest-improvements");
+		const chip = browser.$("//button[contains(@class,'lva-chip') and starts-with(normalize-space(.),'Repoint') and not(@disabled)]");
+		await chip.waitForExist({ timeout: 20000 });
+		expect(await chatText()).not.toContain("from your earlier fixes");
+		await chip.click();
+		const modal = browser.$(".lva-approval-modal");
+		await modal.waitForExist({ timeout: 20000 });
+		await modal.$("button.mod-cta").click();
+		await browser.waitUntil(async () => (await read("Garden/A.md")).includes("[[Garden/New/x1]]"), { timeout: 20000, timeoutMsg: "the moved link was not repointed" });
+		expect(await read("Garden/B.md")).toContain("[[Garden/Old/x2]]");
+		await browser.waitUntil(async () => (await unresolved("Garden/A.md")).length === 0, { timeout: 20000 });
+
+		// The second report places the link it could not place before, and says where that came from.
+		await browser.waitUntil(async () => !(await browser.$(".lva-approval-modal").isExisting()), { timeout: 10000 });
+		await browser.executeObsidianCommand("local-vault-agent:suggest-improvements");
+		await browser.waitUntil(async () => (await chatText()).includes("it is now Garden/New/x2 (from your earlier fixes)") || (await chatText()).includes("(from your earlier fixes)"), {
+			timeout: 20000,
+			timeoutMsg: "the second report did not use the learned rename",
+		});
+		const memory = await browser.executeObsidian(({ app }) => {
+			const plugin = (app as unknown as { plugins: { plugins: Record<string, { gardenMemory?: { renames: { from: string; to: string }[] } }> } }).plugins.plugins["local-vault-agent"];
+			return plugin?.gardenMemory?.renames ?? [];
+		});
+		expect(memory.some((r) => r.from === "Garden/Old" && r.to === "Garden/New")).toBe(true);
+	});
+
 	it("the settings page renders, with the provider and the report button", async function () {
 		await browser.executeObsidian(({ app }) => {
 			const setting = (app as unknown as { setting: { open(): void; openTabById(id: string): void } }).setting;

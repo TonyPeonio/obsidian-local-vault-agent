@@ -124,8 +124,16 @@ export class ApprovalModal extends Modal {
 		}
 	}
 
+	/**
+	 * True until one of the dialog's own choices was made. A dialog closed any other way (Esc, the
+	 * X, a click outside) still resolves "reject", because nothing may be written; but the user
+	 * said nothing about the change, and whoever learns from rejections asks here first.
+	 */
+	closedWithoutChoice = true;
+
 	private finish(decision: ApprovalDecision): void {
 		this.decision = decision;
+		this.closedWithoutChoice = false;
 		this.close();
 	}
 
