@@ -1,5 +1,6 @@
-import { allChecksOn, checkedList, notCheckedLine, type GardenCheck } from "./garden-checks";
+import { allChecksOn, checkedList, checkedNoteList, notCheckedLine, type GardenCheck } from "./garden-checks";
 import { copyKey, mentionKey, repointKey, type Finding } from "./garden-memory";
+import type { GardenScope } from "./garden-scope";
 import { cosine } from "./index";
 import { extractSection } from "./tools";
 import type { VaultAccess } from "./types";
@@ -478,20 +479,40 @@ export const GARDEN_SECTIONS: GardenSection[] = SECTIONS.map((s) => s.id);
  * `off` are the checks the user turned off; `r` is then already without their findings
  * (`applyChecks`). A report with nothing left says "clean" about what it did check, and every
  * report names what it did not, so nothing is hidden silently.
+ *
+ * `scope` is for "Check this note" and "Check this folder" (garden-scope.ts): `r` then holds the
+ * findings of that note or folder only, and the first line names it instead of the vault.
  */
-export function renderGardenChat(r: GardenReport, opts: { hasIndex?: boolean; order?: GardenSection[]; learned?: string[]; off?: GardenCheck[] } = {}): string {
+export function renderGardenChat(r: GardenReport, opts: { hasIndex?: boolean; order?: GardenSection[]; learned?: string[]; off?: GardenCheck[]; scope?: GardenScope } = {}): string {
 	const out: string[] = [];
-	const off = opts.off ?? [];
+	const scope = opts.scope;
 	const on = allChecksOn();
-	for (const c of off) on[c] = false;
-	const checked = checkedList(on);
+	for (const c of opts.off ?? []) on[c] = false;
+	// One note is not asked about its inbox (garden-scope.ts), so that check is not named as left out for it.
+	const off = (opts.off ?? []).filter((c) => !(scope?.kind === "note" && c === "inboxes"));
 	const total = r.broken.length + r.orphans.length + r.mentions.length + r.stubs.length + r.inboxes.length + r.duplicates.length;
-	if (total === 0 && !checked) {
+	const acting = "Nothing has been changed or written. The buttons below act on what is listed here (each change is shown as a diff first), or tell me what to do with any of it.";
+	if (scope?.kind === "note" && total === 0) {
+		// A clean note is one line: what was looked at, what the memory left out, and what is not checked.
+		const head = `**Check of ${link(scope.path)}**`;
+		const checkedHere = checkedNoteList(on, { daily: scope.daily, exact: opts.hasIndex === false });
+		const line = checkedHere ? `${head} — nothing to suggest: ${checkedHere}.` : `${head} — nothing was checked: every check that applies to one note is turned off.`;
+		return [line, ...(opts.learned ?? []), ...(off.length ? [notCheckedLine(off, true)] : [])].join(" ");
+	}
+	const checked = checkedList(on);
+	if (scope?.kind === "note") {
+		out.push(`**Check of ${link(scope.path)}** — ${acting}`);
+	} else if (scope) {
+		const head = `**Check of the folder \`${scope.path || "/"}\`** —`;
+		if (total === 0 && !checked) out.push(`${head} nothing was checked: every check is turned off.`);
+		else if (total === 0) out.push(`${head} checked ${plural(r.notes, "note")} and found nothing to suggest: no ${checked}. The folder is clean.`);
+		else out.push(`${head} checked ${plural(r.notes, "note")}. ${acting}`);
+	} else if (total === 0 && !checked) {
 		out.push("**Vault suggestions** — nothing was checked: every check is turned off.");
 	} else if (total === 0) {
 		out.push(`**Vault suggestions** — checked ${r.notes} notes and found nothing to suggest: no ${checked}. Your vault is clean.`);
 	} else {
-		out.push(`**Vault suggestions** — checked ${r.notes} notes. Nothing has been changed or written. The buttons below act on what is listed here (each change is shown as a diff first), or tell me what to do with any of it.`);
+		out.push(`**Vault suggestions** — checked ${r.notes} notes. ${acting}`);
 	}
 	// What was learned from how earlier suggestions were handled, said up front so nothing is hidden silently.
 	if (opts.learned?.length) out.push("", ...opts.learned.map((l) => `*${l}*`));
@@ -503,7 +524,7 @@ export function renderGardenChat(r: GardenReport, opts: { hasIndex?: boolean; or
 		const head = s.id === "broken" && !on.ghost ? MOVED_ONLY : s.id === "broken" && !on.moved ? GHOST_ONLY : s;
 		out.push("", `**${head.title} (${lines.length})** — ${head.about}`, "");
 		for (const l of lines.slice(0, CHAT_CAP)) out.push(`- ${l}`);
-		if (lines.length > CHAT_CAP) out.push(`- …and ${lines.length - CHAT_CAP} more; run /garden again once these are dealt with.`);
+		if (lines.length > CHAT_CAP) out.push(`- …and ${lines.length - CHAT_CAP} more; ${scope ? "check again" : "run /garden again"} once these are dealt with.`);
 	}
 	if (opts.hasIndex === false && on.duplicates) {
 		out.push("", "Only exact copies are detected without semantic search; turn it on (settings → Search) to also find notes that mostly repeat another.");

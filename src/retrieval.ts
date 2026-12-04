@@ -1,4 +1,5 @@
-import { queryTerms, tokenize } from "./search";
+import { STOP, queryTerms, tokenize } from "./search";
+import type { Passage } from "./types";
 
 /**
  * The word-matching half of passage search. Embeddings find passages that mean the same as the
@@ -25,6 +26,27 @@ export function lexTokens(text: string): string[] {
 /** The terms a question is searched by: stop words dropped, stemmed, each once. */
 export function lexQueryTerms(query: string): string[] {
 	return Array.from(new Set(queryTerms(query).map(stem)));
+}
+
+/**
+ * Words that say nothing about a subject, in the form `lexQueryTerms` yields them: what is left of
+ * "What can you do?" or "Hello, how are you?" once the stop words are gone. Any vault has a section
+ * with "can" and "you" in it; that section does not make the message a question about the notes.
+ */
+const FILLER = new Set([
+	"can", "could", "would", "should", "will", "shall", "may", "might", "must", "you", "your", "we", "our", "they", "them", "their",
+	"he", "she", "his", "her", "there", "here", "today", "now", "hello", "hi", "hey", "thank", "thanks", "please", "tell", "show",
+	"give", "help", "know", "think", "want", "need", "get", "make", "go", "doing", "done", "been", "being", "am", "im", "if", "so",
+	"but", "just", "very", "well", "ok", "okay", "good", "fine", "yes", "no", "don", "doesn", "isn", "ll", "re", "ve",
+]);
+
+/**
+ * The terms of a question that carry meaning: `lexQueryTerms` without the filler words, and without
+ * the stop words it falls back to when a message has nothing else ("What do I have?"). Empty for
+ * small talk; a passage that has "every word" of such a message has said nothing by it.
+ */
+export function meaningfulTerms(query: string): string[] {
+	return lexQueryTerms(query).filter((t) => !FILLER.has(t) && !STOP.has(t));
 }
 
 /** How many letters of a word decide whether the notes have it (see `LexicalIndex.absentWords`). */
@@ -416,4 +438,59 @@ export function dateTerms(query: string, now: Date): string[] {
 		for (let i = 0; i < n; i++) add(iso(addDays(now, -i)));
 	}
 	return Array.from(out);
+}
+
+/**
+ * Whether passages ranked by meaning are no close match for the question: the best of them scores
+ * under `below` (the measured threshold of the embedding model, see `weakMatchThreshold`) and none
+ * has every word of the question. A search by meaning always returns its nearest passages, however
+ * far they are; this is the one test of "the vault has nothing on this" (the model is told so,
+ * the chat shows no cards for them, `/find` says nothing matches). Never true for passages found
+ * by their words, whose score is no cosine, and never without a threshold: an embedding model the
+ * threshold was not measured on scores on another scale, and nothing is claimed about it.
+ *
+ * `query` is the question the passages were found for. A passage with every word of it vouches for
+ * the match only when the question has a word that carries meaning (`meaningfulTerms`): the words
+ * left of "What can you do?" are "can" and "you", and a section with both is no match for anything.
+ * Without `query` the words count as before.
+ */
+export function weakMatch(passages: Passage[], below: number | undefined, query?: string): boolean {
+	if (below === undefined || passages.length === 0 || passages.every((p) => p.by === "words")) return false;
+	const wordsCount = query === undefined || meaningfulTerms(query).length > 0;
+	if (wordsCount && passages.some((p) => p.words && p.words.matched === p.words.terms)) return false;
+	return Math.max(...passages.map((p) => p.score)) < below;
+}
+
+/**
+ * Passage search by words alone, for when there is no embedding to ask (no embedding model, an
+ * index that is switched off or not built yet, a server that does not answer) or none may be
+ * asked (the model is busy). The chunks of `lex` that best match the question's words and the
+ * days it names, best first, at most `perNote` from one note, with their text from `chunkOf`.
+ * A passage's `score` is the share of the question's words it has (0 to 1), not a cosine, and
+ * `by` says so. Needs no model.
+ */
+export function wordPassages(
+	lex: LexicalIndex,
+	query: string,
+	limit: number,
+	perNote: number,
+	chunkOf: (path: string, idx: number) => { heading: string; crumb?: string; text: string } | undefined,
+	opts: { skip?: (path: string) => boolean; now?: Date } = {},
+): Passage[] {
+	if (limit <= 0) return [];
+	const dates = dateTerms(query, opts.now ?? new Date());
+	// More than asked for, so that a note with many matching sections does not use up the result.
+	const hits = lex.search(query, Math.max(limit * 4, 24), (path, idx) => chunkOf(path, idx)?.text, dates, opts.skip);
+	const taken = new Map<string, number>();
+	const out: Passage[] = [];
+	for (const h of hits) {
+		if (out.length >= limit) break;
+		const n = taken.get(h.path) ?? 0;
+		if (n >= perNote) continue;
+		const chunk = chunkOf(h.path, h.idx);
+		if (!chunk) continue;
+		taken.set(h.path, n + 1);
+		out.push({ path: h.path, heading: chunk.heading, crumb: chunk.crumb, text: chunk.text, score: h.terms > 0 ? h.matched / h.terms : 0, words: { matched: h.matched, terms: h.terms }, by: "words" });
+	}
+	return out;
 }

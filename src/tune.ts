@@ -51,6 +51,24 @@ export function spillFraction(m: TuneMeasurement): number | undefined {
 	return Math.max(0, Math.min(1, (m.sizeBytes - m.vramBytes) / m.sizeBytes));
 }
 
+/** How fast the model writes, in the words of the advice: "unknown" when nothing was measured. */
+export type SpeedClass = "unknown" | "tooSlow" | "slow" | "ok";
+
+/**
+ * The one classification of writing speed: under 8 tokens/s multi-step tasks are painful, under 20
+ * the machine is slow. `recommend` words its verdict from it, and the slow-machine set-up is offered by it.
+ */
+export function speedClass(tokensPerSecond: number): SpeedClass {
+	if (!(tokensPerSecond > 0)) return "unknown";
+	return tokensPerSecond < 8 ? "tooSlow" : tokensPerSecond < 20 ? "slow" : "ok";
+}
+
+/** A machine `recommend` calls slow or too slow (a measurement of nothing is not slow). */
+export function isSlowSpeed(tokensPerSecond: number): boolean {
+	const c = speedClass(tokensPerSecond);
+	return c === "slow" || c === "tooSlow";
+}
+
 function gb(bytes: number): string {
 	return `${(bytes / 1e9).toFixed(1)} GB`;
 }
@@ -90,8 +108,8 @@ export function recommend(m: TuneMeasurement, installed: ModelInfo[] = []): Tune
 		advice.headline = `${m.model} does not support tool calling; the agent cannot work with it.`;
 	}
 
-	const tooSlow = gen > 0 && gen < 8;
-	const slow = gen > 0 && gen < 20;
+	const tooSlow = speedClass(gen) === "tooSlow";
+	const slow = isSlowSpeed(gen);
 	if (!advice.headline) {
 		if (spill !== undefined && spill > 0.02) {
 			if (tooSlow) {

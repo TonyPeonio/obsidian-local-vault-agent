@@ -144,16 +144,19 @@ export interface SlashCommand {
 }
 
 export const SLASH_COMMANDS: SlashCommand[] = [
+	{ id: "find", name: "/find", description: "Find passages in your notes: /find and the words to look for. Shows the passages only; no model writes an answer, so there is no waiting for one" },
 	{ id: "reformat", name: "/reformat", description: "Reformat the current note into clean markdown (diff-approved)" },
 	{ id: "summarize", name: "/summarize", description: "Summarize the current note in the chat" },
 	{ id: "edit", name: "/edit", description: "Rewrite the text selected in the open note from a one-line instruction (diff-approved)" },
 	{ id: "daily", name: "/daily", description: "Process my daily notes: compile inbox sections into topic notes, leave the timelines" },
+	{ id: "check", name: "/check", description: "Check the open note without the model: broken links, names it mentions without a link, whether it is an orphan, a stub or a copy (writes nothing)" },
 	{ id: "garden", name: "/garden", description: "Suggest vault improvements in the chat: broken links, full inboxes, unlinked mentions, duplicates, orphans, stubs (writes nothing)" },
 	{ id: "garden-forget", name: "/garden-forget", description: "Forget what /garden learned from your choices: turned-down suggestions come back, learned folder renames are dropped" },
 	{ id: "garden-restore", name: "/garden-restore", description: "Bring back the suggestions of /garden you turned down; the folder renames it learned are kept" },
 	{ id: "garden-checks", name: "/garden-checks", description: "Which checks of /garden are on and which you turned off (say: I don't care about orphans / check orphans again)" },
 	{ id: "quiz", name: "/quiz", description: "Quiz me on a topic or course since a date; missed questions go to a review note (or type: quiz me on … since …)" },
 	{ id: "concepts", name: "/concepts", description: "Suggest concept links for the open note: link the concept notes it mentions, optionally as parent/child properties" },
+	{ id: "related", name: "/related", description: "Related notes for the open note, each with its reason, without the model; a button adds them under its Related section (diff-approved)" },
 	{ id: "history", name: "/history", description: "Change history: every approved change, with its diff and Undo" },
 	{ id: "review", name: "/review", description: "Review the changes scheduled jobs queued (nightly daily notes, weekly digest)" },
 	{ id: "undo", name: "/undo", description: "Undo the agent's last change" },
@@ -164,9 +167,15 @@ export const SLASH_COMMANDS: SlashCommand[] = [
 	{ id: "help", name: "/help", description: "What the agent can do and how to use mentions and commands" },
 ];
 
+/**
+ * The commands for the `/` list: those whose name begins with what was typed, then those that
+ * only contain it; each group in the order of the list above.
+ */
 export function matchCommands(query: string): SlashCommand[] {
 	const q = query.trim().replace(/^\//, "").toLowerCase();
-	return SLASH_COMMANDS.filter((c) => c.id.startsWith(q) || c.id.includes(q));
+	const begins = SLASH_COMMANDS.filter((c) => c.id.startsWith(q));
+	const contains = SLASH_COMMANDS.filter((c) => !c.id.startsWith(q) && c.id.includes(q));
+	return [...begins, ...contains];
 }
 
 /** The command a message like "/undo" or "/reformat please" names, or null. */
@@ -176,12 +185,207 @@ export function parseSlash(text: string): SlashCommand | null {
 	return SLASH_COMMANDS.find((c) => c.id === m[1].toLowerCase()) ?? null;
 }
 
+/** A message that begins like a command and names none ("/gardn"). */
+export interface UnknownSlash {
+	/** What was typed as the command, slash included ("/gardn", "/help?"). */
+	typed: string;
+	/** The one or two commands nearest to it, nearest first; empty when none is near. */
+	nearest: SlashCommand[];
+	/** Whether more words follow it: then it may have been meant as a message. */
+	more: boolean;
+}
+
+/**
+ * A slash, a word that starts with a letter (letters, digits, "-" and "_" after it, 30 at most),
+ * perhaps closing punctuation, and then a space or the end. Anything else glued to the word
+ * ("/home/user", "/notes.md", "/foo.*bar/") makes it something other than a command.
+ */
+const SLASH_WORD = /^\/([a-z][a-z0-9_-]{0,29})[.,;:!?]*(?=\s|$)/i;
+
+/**
+ * Words after a slash that are for the model, not for the plugin: the switches some models (Qwen)
+ * read in the message itself to think or not to think about it. Where the server does not take the
+ * setting, a message that begins with one is the way to say it, and it must arrive as it was typed.
+ */
+const MODEL_SWITCHES = new Set(["think", "no_think", "nothink"]);
+
+/**
+ * Whether a message is a mistyped command: a single line that starts with "/" and a word no
+ * command has. The plugin answers such a message itself (`unknownSlashReply`); sent to the model
+ * it costs a whole turn, and the model cannot run commands. Null for everything that goes to the
+ * model as before: a command that exists, a message of several lines, a path ("/home/user/x"), a
+ * date or a number ("/2026"), a lone slash, a comment or a regular expression, a word that is not
+ * in Latin letters, a switch that is the model's to read ("/no_think what did I write about…"),
+ * and a word with more words after it when `inVault` says it is the name of a folder or note of
+ * the vault ("/Inbox has too many notes").
+ */
+export function unknownSlash(text: string, inVault?: (word: string) => boolean): UnknownSlash | null {
+	const line = text.trim();
+	if (!line.startsWith("/") || /[\r\n]/.test(line)) return null;
+	if (parseSlash(line)) return null;
+	const m = SLASH_WORD.exec(line);
+	if (!m) return null;
+	const word = m[1].toLowerCase();
+	if (MODEL_SWITCHES.has(word)) return null;
+	const more = line.length > m[0].length;
+	if (more && inVault?.(word)) return null;
+	return { typed: m[0], nearest: nearestCommands(word), more };
+}
+
+/** What follows the first word of a message, on one line: "gantry voltage" of "/fnd gantry voltage", "" when nothing does. */
+export function wordsAfter(text: string): string {
+	return text.trim().replace(/^\S+/, "").replace(/\s+/g, " ").trim();
+}
+
+/**
+ * The commands that use the words typed after them: `/find` searches for them, and `/quiz` takes
+ * them as its topic and date ("/quiz biology since monday"). Every other command takes none.
+ */
+const TAKES_WORDS = new Set(["find", "quiz"]);
+
+/**
+ * What the button for one of the nearest commands sends, under the answer to a mistyped command:
+ * the command, and with it the words that followed the mistyped one when the command uses them
+ * ("/fnd gantry voltage" is "/find gantry voltage", not "/find" alone, which would only say how
+ * it is used; "/quz biology since monday" is "/quiz biology since monday", not the empty dialog).
+ */
+export function correctedCommand(command: SlashCommand, text: string): string {
+	const rest = wordsAfter(text);
+	return TAKES_WORDS.has(command.id) && rest ? `${command.name} ${rest}` : command.name;
+}
+
+/**
+ * The commands whose names are everyday words that open a sentence as easily as they name a
+ * command ("/check my essay for typos", "/related to the last lecture, what did we cover?").
+ * They take no words: when words follow one, the command is run and the chat says that the words
+ * were not used, with a button that sends the line as a message (`unusedWords`).
+ */
+const SAYS_UNUSED = new Set(["check", "related"]);
+
+/** The words typed after such a command, with the command, or null when there is nothing to say. */
+export function unusedWords(text: string): { command: SlashCommand; words: string } | null {
+	const command = parseSlash(text);
+	if (!command || !SAYS_UNUSED.has(command.id)) return null;
+	const words = wordsAfter(text);
+	return words ? { command, words } : null;
+}
+
+/** What the chat says under such a command: that its words were not used, and the way to send them. */
+export function unusedWordsReply(unused: { command: SlashCommand; words: string }): string {
+	return `\`${unused.command.name}\` takes no words after it, so “${unused.words}” was not used and nothing was sent to the model. If it was a message for the agent, send it without the slash at the start.`;
+}
+
+/** Whether a word is the name of a folder or of a note in the vault, in any case ("inbox" for Inbox/ or Inbox.md). */
+export function namesInVault(word: string, notes: NoteInfo[]): boolean {
+	const w = word.toLowerCase();
+	if (!w) return false;
+	return notes.some((n) => n.basename.toLowerCase() === w || n.folder.toLowerCase().split("/").includes(w));
+}
+
+/**
+ * The commands a mistyped word most likely meant, two at most, nearest first: a command the word
+ * is the beginning of ("/gard"); then one that is one or two slips away ("/gardn", "/hlep"; a
+ * slip is a letter missing, added or wrong, or two neighbours swapped); then one that the word
+ * begins with ("/undoing", "/gardening"); then one that starts with the same four letters
+ * ("/summary"). Two slips count only in a word long enough that they are not most of it, so
+ * "/inbox" is not taken for "/index".
+ */
+export function nearestCommands(word: string): SlashCommand[] {
+	const w = word.toLowerCase();
+	// The command itself, typed with a mark after it ("/undo!"): that one, not also "/undo-all".
+	const exact = SLASH_COMMANDS.find((c) => c.id === w);
+	if (exact) return [exact];
+	const scored: { c: SlashCommand; cost: number }[] = [];
+	for (const c of SLASH_COMMANDS) {
+		if (c.id.startsWith(w)) {
+			scored.push({ c, cost: 0 });
+			continue;
+		}
+		const d = slips(w, c.id);
+		if (d <= 2 && d * 3 <= Math.max(w.length, c.id.length)) scored.push({ c, cost: d });
+		else if (w.startsWith(c.id)) scored.push({ c, cost: 3 });
+		else if (sharedStart(w, c.id) >= 4) scored.push({ c, cost: 4 });
+	}
+	// A command that merely starts alike is named only when nothing nearer was found ("/gardn" is
+	// "/garden", not "/garden or /garden-forget"), and one the word begins with comes before one
+	// that shares four letters with it ("/gardening" is "/garden", not also "/garden-forget").
+	const best = Math.min(...scored.map((s) => s.cost));
+	const near = scored.filter((s) => (best < 3 ? s.cost < 3 : s.cost === best));
+	// The sort is stable: commands equally near stay in the order of the list.
+	return near
+		.sort((a, b) => a.cost - b.cost)
+		.slice(0, 2)
+		.map((s) => s.c);
+}
+
+/** How many letters two words have in common at their start. */
+function sharedStart(a: string, b: string): number {
+	let n = 0;
+	while (n < a.length && n < b.length && a[n] === b[n]) n++;
+	return n;
+}
+
+/** How many slips turn one word into the other: a letter missing, added or wrong, or two neighbours swapped, each counted as one. */
+function slips(a: string, b: string): number {
+	let before: number[] = [];
+	let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+	for (let i = 1; i <= a.length; i++) {
+		const row = [i];
+		for (let j = 1; j <= b.length; j++) {
+			let d = Math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+			if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d = Math.min(d, before[j - 2] + 1);
+			row.push(d);
+		}
+		before = prev;
+		prev = row;
+	}
+	return prev[b.length];
+}
+
+/** What the plugin answers to a mistyped command: that it is none, the nearest ones, and where the list is. */
+export function unknownSlashReply(unknown: UnknownSlash): string {
+	const [first, second] = unknown.nearest.map((c) => `\`${c.name}\``);
+	const parts = [`\`${unknown.typed}\` is not a command, so nothing was sent to the model.`];
+	if (first) parts.push(second ? `Did you mean ${first} or ${second}?` : `Did you mean ${first}?`);
+	parts.push("Type `/help` for the list of commands.");
+	if (unknown.more) parts.push("If this was a message for the agent, send it again without the slash at the start.");
+	return parts.join(" ");
+}
+
+/**
+ * The commands that ask a model, and which one. Every command that is not named here is done by
+ * the plugin itself, and `/help` says so: a new command that asks a model must be added here.
+ */
+const COMMAND_MODEL = new Map<string, "chat" | "embedding">([
+	["reformat", "chat"],
+	["summarize", "chat"],
+	["edit", "chat"],
+	["daily", "chat"],
+	["quiz", "chat"],
+	["gists", "chat"],
+	["index", "embedding"],
+]);
+
+/** The model a command asks (the chat model or the embedding model), or null when the plugin does it all itself. */
+export function commandModel(command: SlashCommand): "chat" | "embedding" | null {
+	return COMMAND_MODEL.get(command.id) ?? null;
+}
+
+const commandNames = (model: "chat" | "embedding" | null) =>
+	SLASH_COMMANDS.filter((c) => commandModel(c) === model)
+		.map((c) => `\`${c.name}\``)
+		.join(", ");
+
 export const HELP_TEXT = [
 	"**What I can do:** answer questions from your notes (with citations), compile topics into new notes, reformat, edit, move or delete notes and attachments, and clean up across many notes in one go. Every write is shown as a diff for approval and can be undone.",
 	"",
 	"**Mentions:** type `@` to pick a note; it is attached to your message as `[[Note]]` so I read it without a tool call.",
 	"",
-	"**Commands:** " + SLASH_COMMANDS.map((c) => `\`${c.name}\``).join(", "),
+	"**Commands:** type `/` to pick one. A mistyped one is answered here, not sent to the model.",
+	"",
+	`- Without the model, so there is no waiting for it: ${commandNames(null)}`,
+	`- With the chat model, so as slow as a reply: ${commandNames("chat")} (\`/gists\` works through every note in the background)`,
+	`- With the embedding model, in the background: ${commandNames("embedding")}`,
 	"",
 	"**Tips:** a conventions note (Settings → Conventions note) is given to me on every message; `Approve all in this chat` in the diff dialog lets a long clean-up run uninterrupted; the footer shows context use.",
 ].join("\n");

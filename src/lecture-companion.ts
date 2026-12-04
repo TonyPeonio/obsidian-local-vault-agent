@@ -23,6 +23,18 @@ export interface LocalVaultAgentApi {
 	/** Opens the chat with the note attached as context and a prompt to ask about it. */
 	openChatAbout(path: string): Promise<void>;
 	ollama(): { url: string; model: string };
+	/**
+	 * The passages of the notes that best match `query`, best first, found without the chat model
+	 * (what `/find` shows). Since 0.12.0 and optional: check that it is there before calling it.
+	 * `paths` narrows the search to those notes or folders, `limit` is 6 unless given (20 at most).
+	 * Notes in excluded folders are never returned. `score` is the passage's closeness to the query
+	 * by meaning (a cosine, 1 at most) when the search went by meaning and words, and the share of
+	 * the query's words the passage has (0 to 1) when it went by words only; the two are not
+	 * comparable. The order also counts the words, so it is not always the order of `score`: keep
+	 * the order given. Passages found by meaning are returned only when one is a close match;
+	 * otherwise the words decide, and the list is empty when no note has them.
+	 */
+	searchPassages?(query: string, opts?: { paths?: string[]; limit?: number }): Promise<{ path: string; heading: string; text: string; score: number }[]>;
 }
 
 /**

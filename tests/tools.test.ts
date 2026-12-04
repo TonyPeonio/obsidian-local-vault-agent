@@ -486,7 +486,9 @@ describe("search_passages", () => {
 		ctx.searchPassages = async () => [{ path: "a.md", heading: "", text: "x", score: 0.7 }];
 		expect(await searchPassages.execute({ query: "q" }, ctx)).not.toMatch(/close match/);
 		ctx.searchPassages = async () => [{ path: "a.md", heading: "", text: "x", score: 0.5, words: { matched: 2, terms: 2 } }];
-		expect(await searchPassages.execute({ query: "q" }, ctx)).not.toMatch(/close match/);
+		// (A question with two words that carry meaning: "q" has none, and filler words vouch for no passage.)
+		expect(await searchPassages.execute({ query: "gantry supply" }, ctx)).not.toMatch(/close match/);
+		expect(await searchPassages.execute({ query: "What can you do?" }, ctx)).toMatch(/None of these is a close match \(best score 0\.50\)/);
 		ctx.weakMatchBelow = undefined;
 		ctx.searchPassages = async () => [{ path: "a.md", heading: "", text: "x", score: 0.2 }];
 		expect(await searchPassages.execute({ query: "q" }, ctx)).not.toMatch(/close match/);

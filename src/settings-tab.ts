@@ -4,10 +4,11 @@ import { App, Notice, PluginSettingTab, Setting, normalizePath, requireApiVersio
 import { GARDEN_CHECKS, normalizeChecks } from "./garden-checks";
 import { hasKey, t, type I18nKey } from "./i18n";
 import type LocalVaultAgentPlugin from "./main";
-import { TuneModal } from "./prompt-modals";
+import { TuneModal, type SlowMachineUi } from "./prompt-modals";
 import { conventionsTemplate } from "./prompts";
 import { DEFAULT_SETTINGS } from "./settings";
-import { measure, recommend } from "./tune";
+import { PASSAGE_CHOICES, measuredSlow, normalizeOutlineSize, normalizePassages, slowOffer } from "./slow-machine";
+import { genTokPerSec, measure, recommend } from "./tune";
 
 /** One settings row: its name and description (also what settings search matches) and how to fill it. */
 interface Row {
@@ -23,6 +24,9 @@ interface Group {
 	about?: string;
 	rows: Row[];
 }
+
+/** How long the excluded folders must be left alone before the index is compared with the vault again. */
+export const SCOPE_SYNC_MS = 2000;
 
 /**
  * The settings, written once as data: Obsidian 1.13+ renders them declaratively (so every setting
@@ -71,6 +75,22 @@ export class LocalVaultAgentSettingTab extends PluginSettingTab {
 				r.render(s);
 			}
 		}
+	}
+
+	private scopeSync: number | null = null;
+
+	/**
+	 * Compares the index with the vault once the excluded folders have not been edited for a moment.
+	 * Until it has, the index does not vouch for the vault (`SemanticIndex.whole`) and searches go
+	 * by words; without it they would until the next start. Not at every key: a folder half typed
+	 * must not throw away and re-embed the notes of every folder whose name starts that way.
+	 */
+	private syncScopeSoon(): void {
+		if (this.scopeSync !== null) window.clearTimeout(this.scopeSync);
+		this.scopeSync = window.setTimeout(() => {
+			this.scopeSync = null;
+			void this.plugin.index.syncAll();
+		}, SCOPE_SYNC_MS);
 	}
 
 	/** Re-renders after a change that alters which rows exist or what they say. */
@@ -335,6 +355,7 @@ export class LocalVaultAgentSettingTab extends PluginSettingTab {
 								// Notes that were out of view may now be in it, unread by the index (see SemanticIndex.scopeChanged).
 								p.index.scopeChanged();
 								await save();
+								this.syncScopeSoon();
 							}),
 						),
 					),
@@ -407,6 +428,31 @@ export class LocalVaultAgentSettingTab extends PluginSettingTab {
 								s.preSearch = v;
 								await save();
 							}),
+						),
+					),
+					// The two below are also what "Set up for a slow machine" changes, so each is read when the
+					// row is drawn, not when the rows were built.
+					this.row("set.passages", (st) =>
+						st.addDropdown((d) => {
+							const now = p.settings.preSearchPassages;
+							const choices = [...PASSAGE_CHOICES];
+							if (!choices.includes(now)) choices.push(now);
+							for (const n of choices) d.addOption(String(n), String(n));
+							d.setValue(String(now)).onChange(async (v) => {
+								p.settings.preSearchPassages = normalizePassages(Number(v));
+								await save();
+							});
+						}),
+					),
+					this.row("set.outline", (st) =>
+						st.addDropdown((d) =>
+							d
+								.addOptions({ full: t("set.outline.full"), short: t("set.outline.short") })
+								.setValue(p.settings.outlineSize)
+								.onChange(async (v) => {
+									p.settings.outlineSize = normalizeOutlineSize(v);
+									await save();
+								}),
 						),
 					),
 					this.row("set.warmUp", (st) =>
@@ -664,7 +710,24 @@ export class LocalVaultAgentSettingTab extends PluginSettingTab {
 			const measured = await measure(p.client, s.model, s.numCtx, s.keepAlive);
 			working.hide();
 			const advice = recommend(measured, models);
-			const modal = new TuneModal(this.app, advice, connection);
+			// Remembered so the setup checklist can offer the set-up for a slow machine too, also after a restart.
+			s.speedTest = { model: measured.model, tokensPerSecond: genTokPerSec(measured) };
+			await p.saveSettings();
+			// Offered next to the result, never applied by itself; each press redraws the rows behind the dialog.
+			const slow: SlowMachineUi = {
+				offer: () => slowOffer(p.settings, measuredSlow(p.settings.speedTest, measured.model)),
+				apply: async () => {
+					const lines = await p.setUpForSlowMachine();
+					this.refresh();
+					return lines;
+				},
+				putBack: async () => {
+					const lines = await p.putBackSlowMachine();
+					this.refresh();
+					return lines;
+				},
+			};
+			const modal = new TuneModal(this.app, advice, connection, slow);
 			modal.open();
 			const choice = await modal.result;
 			if (!choice) return;

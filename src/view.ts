@@ -10,9 +10,10 @@ import { MAX_IMAGES_PER_MESSAGE, attachmentName, checkImage, withImages, type Re
 import { ComposerSuggest } from "./composer-suggest";
 import { checkLabel, parseCheckRequest, type GardenCheck } from "./garden-checks";
 import type { GardenFix, GardenReport } from "./gardener";
-import { addLinksLabel, type OrphanHome } from "./orphan-homes";
-import { HELP_TEXT, attachMentions, matchCommands, matchNotes, parseSlash } from "./mentions";
-import { MessageQueue, queuePreview, restoredDraft, type QueuedMessage } from "./message-queue";
+import { addLinksLabel, type OrphanHome, type OrphanProposal } from "./orphan-homes";
+import { addRelatedLabel, addableRelated, type RelatedProposal } from "./related";
+import { HELP_TEXT, attachMentions, correctedCommand, matchCommands, matchNotes, namesInVault, parseSlash, unknownSlash, unknownSlashReply, unusedWords, unusedWordsReply, wordsAfter, type UnknownSlash } from "./mentions";
+import { MessageQueue, queuePreview, restoredDraft, withDraft, type QueuedMessage } from "./message-queue";
 import { conversationToMarkdown } from "./transcript";
 import { QuizSession, isNonAnswer, parseQuizRequest, questionMarkdown, renderReview, resultMarkdown, reviewNotePath, selectQuizNotes } from "./quiz";
 import { VoiceRecorder } from "./voice";
@@ -21,15 +22,29 @@ import { log } from "./log";
 import { SAMPLE_QUESTIONS } from "./sample";
 import { ScrollFollow } from "./scroll-follow";
 import { StreamRenderer, nextRenderDelay } from "./stream-blocks";
-import { describeCall, describeResult, iconFor } from "./tool-cards";
+import { describeCall, describePassage, describeResult, iconFor } from "./tool-cards";
 import { safeMarkdown } from "./safe-markdown";
 import { TurnProgress, formatDuration, formatTokens, phaseText, shouldNotify, summaryText } from "./turn-progress";
 import { stillApplied } from "./undo";
-import type { ChangeRecord, ChatMessage, ToolCall, UsageInfo } from "./types";
+import type { ChangeRecord, ChatMessage, FoundBlock, FoundCard, ToolCall, UsageInfo } from "./types";
+import { FIND_LIMIT, cardTarget, findWords, foundBlock, foundLinks, readFound, restoredFound } from "./found";
 
 export const VIEW_TYPE = "local-vault-agent-view";
 
 const SUGGESTIONS: I18nKey[] = ["view.chip.written", "view.chip.compile", "view.chip.cleanup", "view.chip.reformat"];
+
+/**
+ * The commands whose answer is a message of the conversation that takes work to make (or, for
+ * `/help`, is simply long): picked from the `/` list while a reply is being written, they wait in
+ * the queue for it (see `runSlash`).
+ */
+const ANSWERS_IN_CHAT = new Set(["help", "check", "related", "garden"]);
+
+/** Homes for orphans as the plugin hands them over: the proposal, and the optional question to the model about those without one. */
+export interface OrphanOffer {
+	proposal: OrphanProposal | null;
+	ask: { label: string; prompt: string } | null;
+}
 
 export class AgentView extends ItemView {
 	private conversation: Conversation = newConversation();
@@ -57,6 +72,8 @@ export class AgentView extends ItemView {
 	/** Messages sent while the model was busy; they go out, in order, when it is free. */
 	private queue = new MessageQueue();
 	private queueEl!: HTMLElement;
+	/** What `/find` showed while a turn was running: it joins the saved chat when the turn is over, so the turn's own messages stay together. */
+	private asides: ChatMessage[] = [];
 	/** Vault paths of pictures pasted or dropped into the message box, sent with the next message. */
 	private pendingImages: string[] = [];
 	private pendingEl!: HTMLElement;
@@ -80,6 +97,8 @@ export class AgentView extends ItemView {
 	private follow = new ScrollFollow();
 	private jumpBtn!: HTMLButtonElement;
 	private resized: ResizeObserver | null = null;
+	/** The saved chat being read and drawn when the panel opens; whatever adds to the conversation waits for it (`whenRestored`). */
+	private restored: Promise<void> | null = null;
 
 	constructor(
 		leaf: WorkspaceLeaf,
@@ -180,7 +199,7 @@ export class AgentView extends ItemView {
 		});
 		this.jumpBtn.hide();
 		this.renderWelcome();
-		void this.restoreChat();
+		this.beginRestore();
 
 		// "Approve all" is never silent: while changes are written without a diff, this bar says so.
 		this.approveAllEl = root.createDiv({ cls: "lva-approve-all", attr: { role: "status" } });
@@ -310,9 +329,14 @@ export class AgentView extends ItemView {
 		this.resized = null;
 	}
 
-	/** Put text into the composer and focus it (used by commands). */
-	prefill(text: string): void {
-		this.inputEl.value = text;
+	/**
+	 * Put text into the composer and focus it (used by commands). With `keepDraft`, what is being
+	 * typed there stays, after the new text (`withDraft`): for what is started from outside the
+	 * chat, such as an entry of a right-click menu, where a half-typed question would be lost with
+	 * no way back.
+	 */
+	prefill(text: string, keepDraft = false): void {
+		this.inputEl.value = keepDraft ? withDraft(text, this.inputEl.value) : text;
 		this.autoGrow();
 		this.inputEl.focus();
 	}
@@ -323,6 +347,22 @@ export class AgentView extends ItemView {
 	 */
 	async send(text: string, attachMentioned = true): Promise<void> {
 		await this.accept(text.trim(), attachMentioned);
+	}
+
+	/**
+	 * Resolves when the chat saved by the last session has been read and drawn (at once when there
+	 * was none, or the panel has long been open). A panel opened by a command is handed to that
+	 * command while the file is still being read: a message sent then started a turn in an empty
+	 * conversation, the saved one was never drawn, and the end of the turn wrote over it.
+	 */
+	async whenRestored(): Promise<void> {
+		await this.restored;
+	}
+
+	/** Starts reading the saved chat; called once, when the panel opens. */
+	private beginRestore(): void {
+		// A chat that cannot be read is no reason to keep every later message waiting.
+		this.restored = this.restoreChat().catch((err: unknown) => log.warn(`The saved chat could not be drawn: ${err instanceof Error ? err.message : String(err)}`));
 	}
 
 	private modelListRequest = 0;
@@ -413,6 +453,17 @@ export class AgentView extends ItemView {
 				}
 			} else if (m.role === "assistant") {
 				const root = this.messagesEl.createDiv({ cls: "lva-msg lva-assistant" });
+				// The passages the plugin found itself, as the cards they were (without "That's enough": nothing is running).
+				const found = restoredFound(m, (path) => this.plugin.vault.exists(path));
+				if (m.aside) {
+					// A `/find`: the cards are the reply; the line saved with them is for the copied conversation.
+					// It names every note that was found, as links. When no card is left (each note deleted,
+					// renamed or excluded since) that line is not drawn in their place: a click on one of its
+					// links would create the missing note, and it names the notes of a folder excluded since.
+					const allGone = !found && readFound(m.found) !== null;
+					await this.drawFind(root, allGone ? t("find.allGone") : m.content, found);
+					continue;
+				}
 				if (m.content.trim()) {
 					await this.renderMarkdown(m.content, root.createDiv({ cls: "lva-bubble lva-markdown" }));
 					addAnswerActions(this, root, m.content);
@@ -429,6 +480,7 @@ export class AgentView extends ItemView {
 						if (change && change.chat === this.conversation.id) addUndoButton(this.plugin, card, change);
 					}
 				}
+				if (found) renderFound(this, root, found);
 			}
 		}
 		this.messagesEl.createDiv({ cls: "lva-msg lva-note", text: t("view.restored") });
@@ -438,6 +490,7 @@ export class AgentView extends ItemView {
 		this.stop();
 		this.quiz = null;
 		this.quizSources.clear();
+		this.asides = [];
 		void this.plugin.clearChat();
 		this.conversation = newConversation();
 		this.syncApproveAll();
@@ -474,16 +527,31 @@ export class AgentView extends ItemView {
 
 	/** Whether a message has to wait: this chat is busy, or (for anything that needs the model) something else has it. */
 	private mustWait(text: string, images = 0): boolean {
+		// `/find` asks no model and changes nothing a running turn uses: it is answered at once, whatever else is going on.
+		if (parseSlash(text)?.id === "find") return false;
 		if (this.running || this.gardening || this.quizBusy) return true;
 		if (!this.plugin.busy.busy) return false;
-		// Commands, ending a quiz and turning a check of /garden off or on need no model: they run while a scheduled job has it.
+		// Commands, a mistyped command, ending a quiz and turning a check of /garden off or on need no model: they run while a scheduled job has it.
 		// With a picture such a sentence is for the model, as `deliver` has it; the two must agree, or it would jump the queue only to be put back.
-		return !parseSlash(text) && !(this.quiz !== null && QUIZ_END.test(text)) && !(this.quiz === null && images === 0 && parseCheckRequest(text) !== null);
+		return !parseSlash(text) && !this.mistypedCommand(text) && !(this.quiz !== null && QUIZ_END.test(text)) && !(this.quiz === null && images === 0 && parseCheckRequest(text) !== null);
+	}
+
+	/**
+	 * A single line that begins like a command and names none ("/gardn"): the plugin answers it
+	 * itself. Null for anything that is a message for the model, a path or the name of a folder or
+	 * note of this vault with more words after it among them. During a quiz the message is an answer
+	 * unless a command is near: "/hlep" is a slip, "/etc" may be what was asked for.
+	 */
+	private mistypedCommand(text: string): UnknownSlash | null {
+		const unknown = unknownSlash(text, (word) => namesInVault(word, this.plugin.vault.listNotes()));
+		return unknown && this.quiz !== null && unknown.nearest.length === 0 ? null : unknown;
 	}
 
 	/** Takes a message: sends it now, or queues it (visibly) while the model is busy. */
 	private async accept(text: string, attach: boolean, images: string[] = []): Promise<void> {
 		if (!text) return;
+		// After the saved chat is in place: a message that overtook it lost that chat (see `whenRestored`).
+		if (this.restored) await this.restored;
 		if (this.mustWait(text, images.length)) {
 			this.queue.add(text, attach, images);
 			this.renderQueue();
@@ -690,7 +758,21 @@ export class AgentView extends ItemView {
 	/** Runs a `/command` from the composer. */
 	async runSlash(id: string): Promise<void> {
 		this.suggest?.close();
+		if (this.restored) await this.restored;
+		// Picked from the list while a reply is being written, a command whose answer joins the
+		// conversation waits for the reply like the same command typed and sent: its messages must not
+		// land inside the turn's. (Run at once, /check and /related read the whole vault and then
+		// threw the result away, because the chat was busy; nothing was shown and nothing waited.)
+		if (ANSWERS_IN_CHAT.has(id) && (this.running || this.gardening || this.quizBusy)) {
+			this.queue.add(`/${id}`, false);
+			this.renderQueue();
+			return;
+		}
 		switch (id) {
+			case "find":
+				// Picked from the list: the words are still to come. Sent with words, it is `runFind`.
+				this.prefill("/find ");
+				break;
 			case "reformat":
 				await this.plugin.reformatCurrentNote(this);
 				break;
@@ -702,6 +784,9 @@ export class AgentView extends ItemView {
 				break;
 			case "daily":
 				await this.plugin.processDailyNotes(this);
+				break;
+			case "check":
+				await this.plugin.checkNote(this);
 				break;
 			case "garden":
 				await this.plugin.suggestImprovements(this);
@@ -724,6 +809,9 @@ export class AgentView extends ItemView {
 			case "concepts":
 				await this.plugin.suggestConceptLinks();
 				break;
+			case "related":
+				await this.plugin.relatedNotes(this);
+				break;
 			case "history":
 				this.plugin.showHistory();
 				break;
@@ -744,30 +832,171 @@ export class AgentView extends ItemView {
 				new Notice("Rebuilding the semantic index…");
 				void this.plugin.index.syncAll(true);
 				break;
-			case "help": {
-				this.messagesEl.querySelector(".lva-welcome")?.remove();
-				const el = this.messagesEl.createDiv({ cls: "lva-msg lva-assistant" });
-				await this.renderMarkdown(HELP_TEXT, el.createDiv({ cls: "lva-bubble lva-markdown" }));
-				this.scrollToBottom(true);
+			case "help":
+				await this.appendExchange("/help", HELP_TEXT, true);
 				break;
-			}
 			default:
 				new Notice(`Unknown command /${id}. Type / to see the list.`);
 		}
 	}
 
-	/** Adds a user line and an assistant reply that the plugin itself produced (no model call) to the chat and its history. */
-	private async appendExchange(userText: string, markdown: string): Promise<HTMLElement> {
+	/**
+	 * Answers a mistyped command ("/gardn") in the chat without the model: that it is no command,
+	 * the nearest one or two as buttons that run them, and "/help" for the list. When words follow
+	 * the word it may have been a message after all: one more button sends it without the slash,
+	 * with the pictures that came with it if they still wait at the message box.
+	 */
+	private async answerMistyped(text: string, unknown: UnknownSlash, images: string[] = []): Promise<void> {
+		const root = await this.appendExchange(text, unknownSlashReply(unknown), true);
+		if (unknown.nearest.length === 0 && !unknown.more) return;
+		const row = root.createDiv({ cls: "lva-fixes" });
+		for (const command of unknown.nearest) {
+			const btn = row.createEl("button", { cls: "lva-chip", text: command.name });
+			btn.setAttribute("aria-label", command.description);
+			btn.addEventListener("click", () => {
+				btn.disabled = true;
+				// Like the command typed and sent: it waits while a reply is being written. A command
+				// that uses the words after it gets the ones that were typed ("/fnd gantry" is "/find gantry").
+				void this.send(correctedCommand(command, text), false);
+			});
+		}
+		if (unknown.more) this.addSendAsMessage(row, text, images);
+		this.scrollToBottom();
+	}
+
+	/**
+	 * The button "Send it as a message" under a line that began with a slash and was not sent: it
+	 * sends the line to the agent without the slash, with the pictures that came with it if they
+	 * still wait at the message box.
+	 */
+	private addSendAsMessage(row: HTMLElement, text: string, images: string[]): void {
+		const btn = row.createEl("button", { cls: "lva-chip", text: "Send it as a message" });
+		btn.setAttribute("aria-label", "Sends it to the agent without the slash at the start.");
+		btn.addEventListener("click", () => {
+			btn.disabled = true;
+			const mine = images.filter((p) => this.pendingImages.includes(p));
+			if (mine.length) {
+				this.pendingImages = this.pendingImages.filter((p) => !mine.includes(p));
+				this.renderPending();
+			}
+			// Like the message typed and sent: it waits while the model is busy.
+			void this.accept(text.trim().slice(1).trim(), true, mine);
+		});
+	}
+
+	/**
+	 * Words typed after a command that takes none ("/check my essay for typos"): the command has
+	 * run on the open note, and the words went nowhere. The chat says so under it, with the button
+	 * that sends the line as a message. Shown only; it is no part of the conversation.
+	 */
+	private async sayUnusedWords(text: string, unused: NonNullable<ReturnType<typeof unusedWords>>, images: string[]): Promise<void> {
+		const root = this.messagesEl.createDiv({ cls: "lva-msg lva-assistant" });
+		await this.renderMarkdown(unusedWordsReply(unused), root.createDiv({ cls: "lva-bubble lva-markdown" }));
+		this.addSendAsMessage(root.createDiv({ cls: "lva-fixes" }), text, images);
+		this.scrollToBottom();
+	}
+
+	/**
+	 * Adds a user line and an assistant reply that the plugin itself produced (no model call) to the
+	 * chat and its history. `about` marks what the plugin says about itself (`/help`, the answer to
+	 * a mistyped command): the model reads it with the next message like the rest, but the question
+	 * that follows is still the first of the conversation (`ChatMessage.about`).
+	 */
+	private async appendExchange(userText: string, markdown: string, about = false): Promise<HTMLElement> {
+		if (this.restored) await this.restored;
 		this.messagesEl.querySelector(".lva-welcome")?.remove();
 		const user = this.messagesEl.createDiv({ cls: "lva-msg lva-user" });
 		user.createDiv({ cls: "lva-bubble", text: userText });
 		const root = this.messagesEl.createDiv({ cls: "lva-msg lva-assistant" });
 		await this.renderMarkdown(markdown, root.createDiv({ cls: "lva-bubble lva-markdown" }));
 		// History must start with a user message, hence the pair.
-		this.conversation.messages.push({ role: "user", content: userText }, { role: "assistant", content: markdown });
+		const mark = about ? { about: true } : {};
+		this.conversation.messages.push({ role: "user", content: userText, ...mark }, { role: "assistant", content: markdown, ...mark });
 		this.saveChat();
 		this.scrollToBottom(true);
 		return root;
+	}
+
+	/**
+	 * `/find <words>`: the passages of the notes that match, as cards, and nothing else. The plugin
+	 * searches itself: no model is loaded or asked, so it answers at once, also while a turn or a
+	 * scheduled job has the model (then not even the embedding model is asked, and the passages are
+	 * found by their words). What it shows is the user's to read: it is saved with the chat and
+	 * drawn again, and never sent to the model.
+	 */
+	private async runFind(text: string): Promise<void> {
+		const words = findWords(text) ?? "";
+		let found: FoundBlock | null = null;
+		let reply = t("find.usage");
+		if (words) {
+			try {
+				// Only what is a close match: by meaning there is always a nearest passage, and six cards
+				// about something else are not "found" (the line below says that nothing matches).
+				const res = await this.plugin.findPassages(words, { limit: FIND_LIMIT, wordsOnly: this.plugin.busy.busy, closeOnly: true });
+				found = foundBlock(res.passages, words, res.kind);
+			} catch (err) {
+				new Notice(t("find.failed", { error: (err as Error).message ?? String(err) }), 8000);
+				return;
+			}
+			reply = found ? t("find.found", { words, kind: t(found.kind === "words" ? "found.kind.words" : "found.kind.meaning"), links: foundLinks(found) }) : t("find.none", { words });
+		}
+		const user: ChatMessage = { role: "user", content: words ? `/find ${words}` : "/find", aside: true };
+		const answer: ChatMessage = { role: "assistant", content: reply, aside: true };
+		if (found) answer.found = found;
+		await this.showFind(user.content, reply, found);
+		this.keepAside([user, answer]);
+	}
+
+	/** Draws a `/find` and its reply at the end of the chat. */
+	private async showFind(userText: string, reply: string, found: FoundBlock | null): Promise<void> {
+		this.messagesEl.querySelector(".lva-welcome")?.remove();
+		this.messagesEl.createDiv({ cls: "lva-msg lva-user" }).createDiv({ cls: "lva-bubble", text: userText });
+		await this.drawFind(this.messagesEl.createDiv({ cls: "lva-msg lva-assistant" }), reply, found);
+		this.scrollToBottom(true);
+	}
+
+	/** The reply to a `/find`: its cards, or the one line that says nothing was found (or, in a chat drawn again, that what was found is gone). */
+	private async drawFind(root: HTMLElement, reply: string, found: FoundBlock | null): Promise<void> {
+		if (found) renderFound(this, root, found);
+		else if (reply.trim()) await this.renderMarkdown(reply, root.createDiv({ cls: "lva-bubble lva-markdown" }));
+	}
+
+	/**
+	 * Puts messages that are only shown (a `/find` and its reply) into the saved chat. While a turn
+	 * runs they wait: the agent is adding its own messages, and a tool call must stay next to its
+	 * result. They follow when the turn is over (`flushAsides`).
+	 */
+	private keepAside(messages: ChatMessage[]): void {
+		if (this.running) {
+			this.asides.push(...messages);
+			return;
+		}
+		this.conversation.messages.push(...messages);
+		this.saveChat();
+	}
+
+	/** What `/find` showed during the turn that just ended joins the conversation; the caller saves it. Returns whether there was any. */
+	private flushAsides(): boolean {
+		if (this.asides.length === 0) return false;
+		this.conversation.messages.push(...this.asides);
+		this.asides = [];
+		return true;
+	}
+
+	/** The same after a quiz step, which saves the chat only when it has an answer to keep. */
+	private endAsides(): void {
+		if (this.flushAsides()) this.saveChat();
+	}
+
+	/** A click on a found passage: the note, at the heading the passage is under. */
+	openFound(card: FoundCard, newLeaf = false): void {
+		// A link to a note that is not there makes Obsidian create it: a note deleted, renamed or
+		// excluded since the search must not come into being by a click.
+		if (!this.plugin.vault.exists(card.path)) {
+			new Notice(t("found.gone"));
+			return;
+		}
+		void this.app.workspace.openLinkText(cardTarget(card), "", newLeaf);
 	}
 
 	/**
@@ -776,14 +1005,25 @@ export class AgentView extends ItemView {
 	 * Nothing is written to the vault until a button is used, and then each change is a diff.
 	 * Returns whether the report was shown: not while the chat is busy, and then the caller must
 	 * not record it as seen.
+	 *
+	 * `scoped` is for the check of one note or folder: `user` is the line the chat shows as what was
+	 * asked, and `homes` the proposal for a note that is an orphan, which `markdown` then already
+	 * holds, so its buttons follow the report's own.
 	 */
-	async showGardenReport(markdown: string, fixes: GardenFix[], report: GardenReport, legacyNote: boolean, dismissable: GardenCheck[] = []): Promise<boolean> {
+	async showGardenReport(
+		markdown: string,
+		fixes: GardenFix[],
+		report: GardenReport,
+		legacyNote: boolean,
+		dismissable: GardenCheck[] = [],
+		scoped?: { user: string; homes?: OrphanOffer },
+	): Promise<boolean> {
 		if (this.running || this.gardening) {
 			new Notice(t("notice.wait"));
 			return false;
 		}
-		const root = await this.appendExchange("/garden", markdown);
-		if (!fixes.length && !legacyNote && !dismissable.length) return true;
+		const root = await this.appendExchange(scoped?.user ?? "/garden", markdown);
+		if (!fixes.length && !legacyNote && !dismissable.length && !scoped?.homes) return true;
 		const row = root.createDiv({ cls: "lva-fixes" });
 		for (const fix of fixes) {
 			const btn = row.createEl("button", { cls: "lva-chip", text: fix.label });
@@ -816,6 +1056,7 @@ export class AgentView extends ItemView {
 				void this.plugin.deleteLegacySuggestions().then((done) => new Notice(done ? "Vault Suggestions moved to the trash." : "Vault Suggestions is already gone."));
 			});
 		}
+		if (scoped?.homes) this.addOrphanButtons(root, scoped.homes);
 		// A second, quieter row: one button per kind of finding listed above, for the kinds the user
 		// has on purpose and does not want to hear about. It turns that check off and says how to undo it.
 		if (dismissable.length) {
@@ -860,29 +1101,7 @@ export class AgentView extends ItemView {
 		try {
 			const out = await this.plugin.proposeOrphanLinks(report);
 			const root = await this.appendExchange(fix.label, out.markdown);
-			const homes = out.proposal?.homes ?? [];
-			const label = out.proposal ? addLinksLabel(out.proposal) : "";
-			if (label) {
-				const btn = root.createDiv({ cls: "lva-fixes" }).createEl("button", { cls: "lva-chip", text: label });
-				btn.setAttribute("aria-label", "Adds the links listed above. Each note that gets one is shown as a diff first; /undo-all takes them back.");
-				btn.addEventListener("click", () => {
-					if (this.running || this.gardening) return;
-					btn.disabled = true;
-					void this.runOrphanLinks(label, homes);
-				});
-			}
-			const ask = out.ask;
-			if (ask) {
-				const btn = root.createDiv({ cls: "lva-fixes lva-garden-checks" }).createEl("button", { cls: "lva-chip", text: ask.label });
-				btn.setAttribute("aria-label", "Asks the model to choose among the candidates worked out here; it is told not to search or read. Takes a while on a slow machine.");
-				btn.addEventListener("click", () => {
-					if (this.running || this.gardening) return;
-					btn.disabled = true;
-					// This one hands over to the model, which is acting on the section.
-					void this.plugin.gardenButtonUsed("orphans");
-					void this.send(ask.prompt, false);
-				});
-			}
+			this.addOrphanButtons(root, out);
 			this.scrollToBottom();
 		} catch (err) {
 			new Notice((err as Error).message ?? String(err), 8000);
@@ -892,12 +1111,78 @@ export class AgentView extends ItemView {
 		}
 	}
 
+	/** The buttons under a proposal of homes for orphans: the one that adds the links, and the quieter question to the model about those without a home. */
+	private addOrphanButtons(root: HTMLElement, out: OrphanOffer): void {
+		const homes = out.proposal?.homes ?? [];
+		const label = out.proposal ? addLinksLabel(out.proposal) : "";
+		if (label) {
+			const btn = root.createDiv({ cls: "lva-fixes" }).createEl("button", { cls: "lva-chip", text: label });
+			btn.setAttribute("aria-label", "Adds the links listed above. Each note that gets one is shown as a diff first; /undo-all takes them back.");
+			btn.addEventListener("click", () => {
+				if (this.running || this.gardening) return;
+				btn.disabled = true;
+				void this.runOrphanLinks(label, homes);
+			});
+		}
+		const ask = out.ask;
+		if (ask) {
+			const btn = root.createDiv({ cls: "lva-fixes lva-garden-checks" }).createEl("button", { cls: "lva-chip", text: ask.label });
+			btn.setAttribute("aria-label", "Asks the model to choose among the candidates worked out here; it is told not to search or read. Takes a while on a slow machine.");
+			btn.addEventListener("click", () => {
+				if (this.running || this.gardening) return;
+				btn.disabled = true;
+				// This one hands over to the model, which is acting on the section.
+				void this.plugin.gardenButtonUsed("orphans");
+				void this.send(ask.prompt, false);
+			});
+		}
+	}
+
 	/** "Add these N links": planned from the proposal that was shown, so nothing is added that was not listed. No model call. */
 	private async runOrphanLinks(label: string, homes: OrphanHome[]): Promise<void> {
 		this.gardening = true;
 		try {
 			// The same turn number the changes are recorded under, so /undo-all takes back exactly this batch.
 			await this.appendExchange(label, await this.plugin.applyOrphanLinks(homes, this.conversation.messages.length, this.conversation.id));
+		} catch (err) {
+			new Notice((err as Error).message ?? String(err), 8000);
+		} finally {
+			this.gardening = false;
+			this.scheduleDrain();
+		}
+	}
+
+	/**
+	 * "/related": the plugin's own list of notes close to the open one as a reply, at once and without
+	 * the model, with a button that adds them under the note's Related section (one diff). Returns
+	 * whether it was shown: not while the chat is busy.
+	 */
+	async showRelated(markdown: string, proposal: RelatedProposal): Promise<boolean> {
+		if (this.running || this.gardening) {
+			new Notice(t("notice.wait"));
+			return false;
+		}
+		const root = await this.appendExchange("/related", markdown);
+		const label = addRelatedLabel(proposal);
+		if (!label) return true;
+		const others = addableRelated(proposal);
+		const btn = root.createDiv({ cls: "lva-fixes" }).createEl("button", { cls: "lva-chip", text: label });
+		btn.setAttribute("aria-label", "Adds links to the notes listed above under the note's Related section. The change is shown as a diff first; /undo-all takes it back.");
+		btn.addEventListener("click", () => {
+			if (this.running || this.gardening) return;
+			btn.disabled = true;
+			void this.runRelatedLinks(label, proposal.note, others);
+		});
+		this.scrollToBottom();
+		return true;
+	}
+
+	/** "Add these N to Related": planned from the list that was shown, so nothing is added that was not listed. No model call. */
+	private async runRelatedLinks(label: string, note: string, others: string[]): Promise<void> {
+		this.gardening = true;
+		try {
+			// The same turn number the change is recorded under, so /undo-all takes back exactly this one.
+			await this.appendExchange(label, await this.plugin.applyRelatedLinks(note, others, this.conversation.messages.length, this.conversation.id));
 		} catch (err) {
 			new Notice((err as Error).message ?? String(err), 8000);
 		} finally {
@@ -938,7 +1223,26 @@ export class AgentView extends ItemView {
 		const slash = parseSlash(text);
 		if (slash) {
 			keepImages();
-			await this.runSlash(slash.id);
+			if (slash.id === "find") await this.runFind(text);
+			// "/quiz biology since monday": the quiz on that, as "Quiz me on biology since monday" starts
+			// it. Before, the dialog opened empty and the words were dropped without a word. "/quiz"
+			// alone still opens the dialog. (`startQuiz` says so itself when the model is taken.)
+			else if (slash.id === "quiz" && wordsAfter(text)) await this.startQuiz(`Quiz me on ${wordsAfter(text)}`, this.plugin.settings.quizQuestions);
+			else {
+				await this.runSlash(slash.id);
+				// "/check my essay for typos": the check ran on the open note, and the words went nowhere.
+				// Before 0.12.0 neither word was a command and the line reached the model: say so, and offer to send it.
+				const unused = unusedWords(text);
+				if (unused) await this.sayUnusedWords(text, unused, images);
+			}
+			return;
+		}
+		// "/gardn": a command that does not exist. Sent on, it would cost a whole turn of the model,
+		// which cannot run commands; the plugin says so itself and names the nearest ones.
+		const mistyped = this.mistypedCommand(text);
+		if (mistyped) {
+			keepImages();
+			await this.answerMistyped(text, mistyped, images);
 			return;
 		}
 		// "I don't care about orphans", "check stubs again": a check of /garden turned off or on. The
@@ -978,6 +1282,8 @@ export class AgentView extends ItemView {
 		const made: ChangeRecord[] = [];
 		/** The reply being drawn; null between the model's steps. In an object so the code after the turn can reach it. */
 		const live: { turn: TurnRenderer | null } = { turn: null };
+		/** "That's enough" on the passages found before the model's reply: there while the turn runs. */
+		const shown: { enough: HTMLElement | null } = { enough: null };
 		const started = Date.now();
 		let calls = 0;
 		let failed = false;
@@ -1118,6 +1424,12 @@ export class AgentView extends ItemView {
 						live.turn?.toolDone(call, result, ok);
 						this.scrollToBottom();
 					},
+					// The plugin's own search found passages: shown now, while the model has yet to read
+					// its prompt. "That's enough" is the Stop button by another name; the cards stay.
+					onFound: (block) => {
+						shown.enough = live.turn?.showFound(block, () => this.stop()) ?? null;
+						this.scrollToBottom();
+					},
 					onChange: (change, call) => {
 						made.push(change);
 						// The first write after "Approve all" was granted: show the bar at once.
@@ -1159,6 +1471,8 @@ export class AgentView extends ItemView {
 			lease.release();
 			this.lease = null;
 			if (ticker !== null) window.clearInterval(ticker);
+			// Nothing is left to stop.
+			shown.enough?.remove();
 			if (lease.stopped) {
 				// What was being drawn when Stop was pressed is left as it is, not as if it were still coming.
 				live.turn?.abandon();
@@ -1174,6 +1488,7 @@ export class AgentView extends ItemView {
 			log.info(`Turn ${lease.stopped ? "stopped" : failed ? "failed" : "finished"}: ${calls} tool calls, ${summary.steps} model calls${stats ? `, ${stats}` : ` in ${formatDuration(summary.totalMs)}`}`);
 			if (!lease.stopped) this.notifyIfAway(summary.totalMs, failed);
 			this.setSendState(false);
+			this.flushAsides();
 			this.saveChat();
 			void this.plugin.checkPlacementOnce();
 			// The picker says which model is loaded; after a reply that is the one just used.
@@ -1406,6 +1721,7 @@ export class AgentView extends ItemView {
 				this.scrollToBottom();
 			} else this.notifyIfAway(Date.now() - started, failed);
 			this.setSendState(false);
+			this.endAsides();
 			this.updateStatus();
 			this.turnEnded(lease.stopped, failed);
 		}
@@ -1464,6 +1780,7 @@ export class AgentView extends ItemView {
 				this.scrollToBottom();
 			}
 			this.setSendState(false);
+			this.endAsides();
 			this.updateStatus();
 			this.turnEnded(lease.stopped, failed);
 		}
@@ -1684,6 +2001,11 @@ class TurnRenderer {
 		this.toolCards.set(call, createToolCard(this.root, call, "lva-tool-running"));
 	}
 
+	/** The passages the plugin found before the model's reply, under the card of that search. Returns the "That's enough" button. */
+	showFound(block: FoundBlock, onEnough: () => void): HTMLElement | null {
+		return renderFound(this.view, this.root, block, onEnough);
+	}
+
 	/**
 	 * The turn was stopped while this reply was being drawn: show the text that had arrived without
 	 * the "still writing" cursor, and mark tool calls that never answered as stopped instead of running.
@@ -1732,6 +2054,42 @@ function addAnswerActions(view: AgentView, root: HTMLElement, content: string): 
 	const insert = actions.createEl("button", { cls: "clickable-icon lva-icon-btn", attr: { "aria-label": t("view.insert") } });
 	setIcon(insert, "file-input");
 	insert.addEventListener("click", () => view.insertAtCursor(content));
+}
+
+/**
+ * The "Found in your notes" block: a line that says how the passages were found, then one card per
+ * passage (the note's name, the heading, two lines of the passage). A card is a button: a click
+ * opens the note at that heading. With `onEnough` the block also has the quiet "That's enough"
+ * button of a turn that is still running; it is returned so the turn can take it away.
+ */
+function renderFound(view: AgentView, parent: HTMLElement, block: FoundBlock, onEnough?: () => void): HTMLElement | null {
+	const el = parent.createDiv({ cls: "lva-found", attr: { role: "group", "aria-label": t("found.title") } });
+	const head = el.createDiv({ cls: "lva-found-head" });
+	setToolIcon(head.createSpan({ cls: "lva-found-icon" }), "search_passages");
+	head.createSpan({ cls: "lva-found-title", text: t("found.title") });
+	const words = block.kind === "words";
+	head.createSpan({ cls: "lva-found-kind", text: t(words ? "found.kind.words" : "found.kind.meaning"), attr: { "aria-label": t(words ? "found.kind.words.hint" : "found.kind.meaning.hint") } });
+	let enough: HTMLButtonElement | null = null;
+	if (onEnough) {
+		const btn = head.createEl("button", { cls: "lva-found-enough", text: t("found.enough"), attr: { "aria-label": t("found.enough.hint") } });
+		btn.addEventListener("click", () => {
+			btn.disabled = true;
+			onEnough();
+		});
+		enough = btn;
+	}
+	const list = el.createDiv({ cls: "lva-found-cards" });
+	for (const card of block.cards) {
+		const { note, where } = describePassage(card);
+		// No label of its own: what the button holds (note, heading, passage) is what a screen reader reads.
+		const btn = list.createEl("button", { cls: "lva-found-card" });
+		const top = btn.createDiv({ cls: "lva-found-card-top" });
+		top.createSpan({ cls: "lva-found-note", text: note });
+		if (where) top.createSpan({ cls: "lva-found-heading", text: where });
+		btn.createDiv({ cls: "lva-found-snippet", text: card.snippet });
+		btn.addEventListener("click", (e) => view.openFound(card, e.ctrlKey || e.metaKey));
+	}
+	return enough;
 }
 
 /** A collapsed card for one tool call: icon, sentence, room for the result summary, and the raw arguments inside. */

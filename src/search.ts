@@ -6,7 +6,7 @@ import type { NoteInfo, SearchHit, VaultAccess } from "./types";
  * fusion in `hybridSearch`.
  */
 
-const STOP = new Set([
+export const STOP = new Set([
 	"the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "is", "are", "was", "were",
 	"my", "me", "i", "it", "this", "that", "with", "about", "what", "which", "who", "how", "do",
 	"does", "did", "from", "by", "at", "as", "be", "have", "has", "had", "not", "all", "any",

@@ -113,6 +113,8 @@ export interface SetupActions {
 	buildIndex(): Promise<void>;
 	openSettings(): void;
 	trySample(): Promise<void>;
+	/** "Set up for a slow machine" (true) or "Put it back" (false); resolves to what it changed, one line each. */
+	slowMachine(apply: boolean): Promise<string[]>;
 	initialTier: MachineTier;
 }
 
@@ -121,6 +123,8 @@ export class SetupModal extends Modal {
 	private tier: MachineTier;
 	private listEl!: HTMLElement;
 	private busy = false;
+	/** What the last press of "Set up for a slow machine" or "Put it back" changed, one line each. */
+	private slowResult: string[] = [];
 
 	constructor(
 		app: App,
@@ -163,7 +167,7 @@ export class SetupModal extends Modal {
 		this.listEl.createDiv({ cls: "lva-setup-checking", text: t("setup.checking") });
 		const steps = await this.actions.evaluate(this.tier);
 		this.listEl.empty();
-		const names: Record<SetupStep["id"], string> = { server: t("setup.server"), chat: t("setup.chat"), embed: t("setup.embed"), index: t("setup.index") };
+		const names: Record<SetupStep["id"], string> = { server: t("setup.server"), chat: t("setup.chat"), embed: t("setup.embed"), index: t("setup.index"), speed: t("setup.speed") };
 		for (const step of steps) {
 			const row = this.listEl.createDiv({ cls: `lva-setup-step lva-setup-${step.state}`, attr: { role: "listitem" } });
 			const icon = step.state === "ok" ? "✓" : step.state === "warn" ? "!" : step.state === "unknown" ? "…" : "✗";
@@ -174,12 +178,17 @@ export class SetupModal extends Modal {
 			row.setAttribute("aria-label", `${names[step.id]}: ${step.state}. ${step.detail}`);
 			if (step.fix) {
 				const fix = step.fix;
-				const label = fix.kind === "pull" ? t("setup.pull", { model: fix.model }) : fix.kind === "use" ? t("setup.useModel", { model: fix.model }) : fix.kind === "index" ? t("setup.buildIndex") : t("setup.openSettings");
+				const label =
+					fix.kind === "pull" ? t("setup.pull", { model: fix.model }) : fix.kind === "use" ? t("setup.useModel", { model: fix.model }) : fix.kind === "index" ? t("setup.buildIndex") : fix.kind === "slow" ? t("setup.slow") : fix.kind === "slowBack" ? t("setup.slowBack") : t("setup.openSettings");
 				const btn = row.createEl("button", { text: label, cls: step.state === "missing" ? "mod-cta" : "" });
 				btn.addEventListener("click", () => void this.runFix(fix, btn, detail));
 			}
 		}
 		if (setupComplete(steps)) this.listEl.createDiv({ cls: "lva-setup-done", text: t("setup.done") });
+		if (this.slowResult.length > 0) {
+			const result = this.listEl.createDiv({ cls: "lva-setup-slow-result" });
+			for (const line of this.slowResult) result.createDiv({ cls: "lva-setup-detail", text: line });
+		}
 	}
 
 	private async runFix(fix: NonNullable<SetupStep["fix"]>, btn: HTMLButtonElement, detail: HTMLElement): Promise<void> {
@@ -193,6 +202,8 @@ export class SetupModal extends Modal {
 				await this.actions.use(fix.model, fix.role);
 			} else if (fix.kind === "use") await this.actions.use(fix.model, fix.role);
 			else if (fix.kind === "index") await this.actions.buildIndex();
+			// What it changed, old value → new value: shown under the list when it is drawn again.
+			else if (fix.kind === "slow" || fix.kind === "slowBack") this.slowResult = await this.actions.slowMachine(fix.kind === "slow");
 			else {
 				this.actions.openSettings();
 				this.close();

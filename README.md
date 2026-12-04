@@ -189,19 +189,25 @@ Things to try:
 | Open chat | Opens the sidebar chat |
 | Ask about the selected text | Opens the chat with your selection quoted, ready for a question |
 | Edit the selected text with an instruction | One-line instruction, then a diff of exactly the passage you selected (`/edit`) |
-| Reformat the current note | Asks the agent to tidy the open note into clean markdown (diff-approved) |
-| Summarize the current note | Bullet-point summary of the open note |
+| Reformat the current note | Asks the agent to tidy the open note into clean markdown (diff-approved) (`/reformat`) |
+| Summarize the current note | Bullet-point summary of the open note (`/summarize`) |
 | Process my daily notes | Compiles the inbox sections of your daily notes into topic notes with source links and leaves a link behind (`/daily`) |
 | Suggest vault improvements | Reports in the chat, with a button per section: broken links, full inboxes, unlinked mentions, duplicates, orphans, stubs (`/garden`). Writes nothing itself; the mechanical fixes need no model |
 | Forget what Vault suggestions learned from my choices | Clears what `/garden` learned: turned-down suggestions come back, learned folder renames are dropped (`/garden-forget`) |
 | *(chat only)* `/garden-checks` | Lists the checks of `/garden` and which of them you turned off. Turn one off by saying so in the chat ("I don't care about orphan notes"), and on again with "check orphans again" |
-| Rebuild semantic index | Re-embeds every note from scratch |
-| Rebuild note gists | Regenerates the one-sentence gist of every note |
-| Undo the agent's last change | Reverts the most recent approved write (diff-approved) |
-| Undo every change from the agent's last message | Reverts that message's writes, newest first |
+| *(chat only)* `/garden-restore` | Brings back the suggestions of `/garden` you turned down; the folder renames it learned are kept |
+| Check this note | The same checks for the open note only: its broken links, names it mentions without a link, whether it is an orphan (and where its home would be), a stub or a copy of another note (`/check`). No model; writes nothing itself. Also in the right-click menu of a note, and *Check this folder* in the menu of a folder |
+| *(chat only)* `/new` | Starts a new chat, like the **New chat** button |
+| *(chat only)* `/help` | What the agent can do, how mentions work, and the commands, sorted by whether they need the model. The answer is a message of the chat and is still there after a restart |
+| Rebuild semantic index | Re-embeds every note from scratch (`/index`) |
+| Rebuild note gists | Regenerates the one-sentence gist of every note (`/gists`) |
+| Undo the agent's last change | Reverts the most recent approved write (diff-approved) (`/undo`) |
+| Undo every change from the agent's last message | Reverts that message's writes, newest first (`/undo-all`) |
 | Show change history | Every approved change, newest first, with its diff and an Undo button (`/history`) |
 | Quiz me on a topic or course | Topic, since when, how many questions; the quiz runs in the chat (`/quiz`, or type *quiz me on … since …*) |
+| *(chat only)* `/find` and the words to look for | Shows the passages of your notes that match, as cards that open the note at the heading. The chat model is not loaded or asked, so it answers while the model is busy with something else |
 | Suggest concept links for this note | Concept notes the open note mentions or is close to, linked in one diff, optionally as `parent`/`child` properties (`/concepts`) |
+| Related notes for this note | Up to five notes close to the open one, each with its reason, in the chat; a button adds them under the note's `## Related` as one diff. No model is used (`/related`) |
 | Review changes from scheduled jobs | Walks the changes the nightly and weekly jobs queued, as diffs (`/review`) |
 | Draft the conventions note from this vault | Writes what can be counted in the vault (folders, naming, sections, properties, tags) into the conventions note, between its own markers, as a diff you approve; no model is used |
 | Setup checklist | Live status of server, models and index, with a fix button for each |
@@ -376,10 +382,67 @@ reported as before. `/garden-checks` lists the checks and which are off. With on
 kinds of broken link off, a link counts as moved once it has a suggested new home, a learned one
 included; a link whose new home you turned down has none, so it is listed with the other kind.
 
+**Check this note.** *Check this note* (`/check`, or right-click a note → *Local Vault Agent* →
+*Check this note*) runs the same checks for one note and reports in the chat, without the model:
+its broken links (moved, and links to notes that do not exist), names of other notes it writes
+without linking them, whether it is an orphan, a stub, or a copy of another note. The findings
+come from the same look at the whole vault that `/garden` takes (whether a note is an orphan or a
+copy can only be said with the rest of the vault in view) and are then cut down to that note, so
+it lists what `/garden` would list about it and nothing about any other note. The buttons are the
+same and act on what is listed: *Repoint moved links*, *Link mentions*, *Remove identical
+copies*, each change a diff you approve, with `/undo-all`. A note that is an orphan is told where
+its home would be at once (the proposal of *Suggest links for orphans*, for this one note), with
+*Add this link* under it. A note with nothing to report gets one line that names what was looked
+at: *nothing to suggest: no broken links, no unlinked mentions, not an orphan, not a stub and not
+a copy of another note* (without semantic search: *not an exact copy*). With no note open, a
+notice says so.
+
+It respects what `/garden` respects: checks you turned off are left out and named, notes in
+*Excluded folders* are not checked (a notice says why), and suggestions you rejected before are
+not made again (the check says how many it left out); a folder rename it learned gives a broken
+link its new home here too. **Reject** and **Approve** on a diff from a check are learned from
+exactly as under `/garden`. A check is not counted as a report, though: it does not move a
+finding towards "seen in three reports", is not what the next `/garden` compares itself with to
+see what you fixed by hand, and its sections come in the standard order, not the learned one. A
+single note is not asked about its daily inbox, and a daily note is not called an orphan or a
+stub, as in `/garden`.
+
+*Check this folder* (right-click a folder) is the `/garden` report for the notes of that folder,
+at any depth, with the same buttons; it says how many notes it checked. A duplicate is listed
+when either of its two notes is in the folder.
+
+**Right-click menus.** In the file explorer (and wherever else Obsidian shows a file's menu, such
+as a tab's title), a note has one line, *Local Vault Agent*, that opens a submenu: *Ask about
+this note* (opens the chat with the note attached), *Check this note*, *Summarize this note*. A
+folder has *Local Vault Agent: Check this folder*. In the editor, with text selected, the same
+submenu holds *Ask about the selection* and *Edit the selection with an instruction*. They act on
+the note or folder you clicked, not on the note that is open, and on the editor you clicked in.
+Other files, and an editor with nothing selected, get nothing. An editor that does not show a
+note (a card on a canvas, a view with no file) is offered *Ask about the selection* only: the
+edit is made in a note. The two *Ask* entries put their text into the message box before whatever
+you were typing there, so a half-written message is kept. On a phone, and in an Obsidian
+whose menus have no submenus, the entries are in the menu itself, each beginning with *Local Vault
+Agent:*.
+
 **Test connection and speed.** The settings button runs a short generation at your context size
 and asks Ollama how much of the model is on the GPU. You get a verdict in plain words and a
 button for what to do: a larger context when there is room, a smaller one or a smaller installed
 model when it is spilling into RAM, and a warning if the chosen model cannot call tools.
+
+**Set up for a slow machine.** When that test measures a slow machine (the model writes fewer
+than 20 tokens a second, the test's own line between "slow" and "fast enough"), the result has one
+more button, *Set up for a slow machine*, and so has the setup checklist from then on. It gives
+the model less to read with every message by changing three settings, each only if it is larger
+now: the context window to 16384, the vault outline to *Short*, and the passages from the search
+before the first reply to 3. The dialog lists exactly what it changed, old value → new value.
+The old values are saved with the settings, so *Put it back* restores them exactly, also after a
+restart; a value you changed by hand in between is left as you set it. Pressing it twice changes
+nothing more. It is never applied by itself, and it asks the model nothing. How much faster it
+makes a machine was not measured, so no figure is promised, and neither was what the shorter
+outline and the third passage cost in answers. The list of tools sent to the model is not reduced:
+which tools a small model can do without needs a benchmark first. Answers are not made shorter
+either: the model is already told to keep them concise, and there is no setting for it. The
+speed test, and so the offer, is for Ollama only.
 
 **Not getting stuck.** Small models loop: they grep the same pattern again and again, or read
 `Daily/<every date>` hoping one exists. The agent refuses a read-only call it has already run with
@@ -434,6 +497,40 @@ becomes a wikilink, the related ones go under `## Related concepts`, and optiona
 recorded as `parent` (or `child`) link properties, the shape Branching Table of Contents reads,
 so a concept collects the lectures of every course that discusses it. One diff for the whole change.
 
+**Related notes.** *Related notes for this note* (`/related`) lists up to five notes close to the
+open one, at once and without the model, each with its reason in plain words:
+
+- **mentions this note by name** / **this note mentions it** — one of the two writes the other's
+  name in its prose, by the strict matching of *Link mentions* (a single ordinary word is not a
+  name, a name two notes share is nobody's, a tag or a heading is not a mention);
+- **close by meaning (NN%)** — with semantic search on and its index ready, from 60% similarity of
+  the stored note vectors, and only when it stands out;
+- **shares N links** — the two link to the same notes, at least two of them.
+
+Notes that name each other come first, then the closest by meaning, then the ones that share the
+most links. A note the open one already links to, or that links to it, is left out; when nothing
+else is found those are listed instead, and the list says so. Notes in excluded folders, the
+conventions note, daily notes and a note whose name a link cannot carry are never listed.
+
+Notes made from one template (lectures from one slide deck, person notes) all score high against
+each other, so "close by meaning" has to stand out, as an orphan's home has to: a note is given
+that reason only while fewer than five other notes are within 5 points of it. A group about equally
+near that fits in the list is listed whole; a larger one would be cut at an arbitrary place, so
+none of it is listed for its meaning, and the list says so: *a family rather than relatives*. A
+note of such a family that names the open note, or shares links with it, is still listed for that.
+Notes you turned down and notes already linked still count as near. A family of five or fewer is
+not caught by this. The 60% and the 5 points are reasoned, not measured.
+
+With semantic search off, the index not ready or the open note not indexed yet, the list is made
+from names and shared links alone and says that meaning was not used. Under the list, *Add these N
+to Related* adds the links as list items under the note's `## Related` heading (or its *Related
+notes*, *See also*, *Links* or *Related concepts* section; created at the end when there is none),
+as one diff you approve, recorded for undo (`/undo-all`). **Reject** on that diff is remembered
+like the other fixes of `/garden`: those notes are not listed for that note again, the next list
+says how many it left out, and `/garden-restore` (or `/garden-forget`) brings them back. Closing
+the dialog teaches nothing, and with *Learn from how I handle vault suggestions* off nothing is
+remembered or applied.
+
 **Scheduled jobs.** In settings, a nightly *Process my daily notes* and a weekly digest note
 (the notes you created or changed that week, summarised by theme with links, plus the full list).
 Obsidian has no background service, so a job runs when Obsidian is open at or after its time,
@@ -478,8 +575,36 @@ button. Settings show a button to use Lecture Companion's Ollama URL and model, 
 share one Ollama and one model in memory.
 
 **Composer.** `@` picks a note to attach to your message (its content is included, so no tool call
-is needed); `/` lists commands (`/reformat`, `/summarize`, `/undo`, `/undo-all`, `/new`, `/gists`,
-`/index`, `/quiz`, `/concepts`, `/history`, `/review`, `/help`; `/garden-checks` lists which checks of `/garden` are on). The header has a **Copy conversation** button that copies the whole chat,
+is needed); `/` lists the commands, those whose name begins with what you typed first, then those
+that only contain it. These work without the model, so there is no waiting for it: `/find` (and
+some words: shows the matching passages of your notes), `/garden`,
+`/garden-forget`, `/garden-restore`, `/garden-checks` (which checks of `/garden` are on),
+`/check` (the checks of `/garden` for the open note only), `/concepts`, `/related` (the notes
+closest to the open note), `/history`, `/review`, `/undo`, `/undo-all`, `/new` and `/help`. These ask the chat model
+and are as slow as a reply: `/reformat`, `/summarize`, `/edit`, `/daily`, `/quiz` and `/gists` (which
+works through every note in the background). `/index` uses the embedding model, in the background.
+`/help` shows the same three groups; its answer is a message of the chat like any other, saved with
+it and still there after a restart. A mistyped command (`/gardn`) is answered by the plugin itself
+and is not sent to the model: it says that this is not a command, names the nearest one or two
+(*Did you mean `/garden`?*) with a button for each that runs it, and points to `/help`. The
+buttons for `/find` and `/quiz` keep the words you typed (`/fnd gantry voltage` runs
+`/find gantry voltage`, `/quz biology since monday` runs `/quiz biology since monday`); `/quiz`
+with words after it starts the quiz on them as *quiz me on … since …* does, and `/quiz` alone
+opens the dialog.
+Only a message of one line that starts with a slash and a word in Latin letters is read this way.
+A path (`/home/user/x`, `/notes.md`), a date or number (`/2026`), a lone slash, and a message of
+several lines go to the model as before, and so do a word that is the name of a folder or note of
+your vault when more words follow it (`/Inbox has too many notes`) and the switches some models
+read in the message itself (`/no_think`, `/think`). When words follow a word that is
+no command and no such name (`/shrug no idea`), the answer has one more button, **Send it as a
+message**, which sends it to the agent without the slash. During a quiz a slash and a word with no
+command near it (`/etc`) is your answer to the question. `/check` and `/related` take no words:
+typed with words after them (`/check my essay for typos`) they still run on the open note, and a
+line under the result says that the words were not used, with the same **Send it as a message**
+button. A command that answers in the chat (`/help`, `/check`, `/related`, `/garden`), picked
+from the list while a reply is being written, waits in the queue for that reply. What `/help`
+and the answer to a mistyped command say is read by the model with your next message, but that
+message still counts as the first question of the chat (see *Search before the first reply*). The header has a **Copy conversation** button that copies the whole chat,
 including tool calls and results, as markdown. The footer shows index and gist status and the
 context used by the last model call. The chat is saved and restored when you reopen the panel or
 restart Obsidian; **New chat** clears it.
@@ -496,6 +621,48 @@ while you are at its end; scroll up and it stays where you put it, with a **Jump
 button. A message you send while a reply is being written is not lost: it waits in a queue above
 the message box (each entry can be taken back) and is sent when the turn has ended. **Stop** also
 empties the queue, back into the message box.
+
+**Found in your notes.** When the plugin has made the first search itself (see *Search before the
+first reply* below), the passages it found are shown at once, before the model has written a
+word: a block **Found in your notes** with one card per passage (note name, heading, two lines of
+the passage around your words). A click on a card opens the note at that heading; Ctrl/Cmd+click
+opens it in a new tab. While the model is still working the block has a button **That's enough**:
+it stops the turn exactly as **Stop** does and the cards stay. Otherwise the answer follows under
+them as before. The block says how the passages were found: *by meaning and words* with the
+semantic index, *by words only* without it or while it is still being built. The cards are kept
+with the chat and drawn again when it is restored (a card whose note has since been deleted or put
+into an excluded folder is left out); they are for you only and are not sent to the model as extra
+text. There is no block when the search found nothing or was not made, and none when no passage
+is a close match ("What can you do?"): a search by meaning always has a nearest passage, so the
+plugin applies the test it already uses to tell the model that none is close (the threshold
+measured for `nomic-embed-text`, and no passage with every word of the question; words that say
+nothing about a subject, like *can* and *you*, do not count as the question's words for this, so a
+section that happens to hold them is no match for "What can you do?"). The model is
+still given those passages with that remark; they are just not shown as found. With another
+embedding model there is no measured threshold, and the cards are shown whatever their distance.
+
+**`/find`.** `/find gantry supply` shows the same cards and nothing else: the chat model is not
+loaded and not asked, so on a slow laptop it answers in the time a search takes. It works while a reply
+is being written or a scheduled job has the model (a question typed then waits in the queue;
+`/find` does not), and it says so plainly when nothing matches. With the semantic index it ranks
+by meaning and words (one request to the embedding model for your words); without the index, or
+while something else has the model, it goes by the words alone and asks no model anything. For
+that the notes are read once at the first search and only the changed ones after that. While the
+index is being built or rebuilt (`/index`, a new embedding model, semantic search just switched
+on) it holds only part of the vault, so until its last note is in it `/find`, the search before
+the first reply, `searchPassages` of the API and the agent's `search_notes` go by the words of
+the whole vault (the first three say *by words only*). The same holds when the build was
+cancelled or the embedding model stopped answering before the end, from the start of Obsidian
+until the stored index has been compared with the vault, and after the excluded folders were
+edited, until the index has been compared with the vault again (about two seconds after the last
+key) and has embedded the notes that came into view. Only notes created since in an index that was complete are allowed for: while they are no
+more than about one note in twenty, the search stays by meaning. By meaning there is always a nearest passage, so `/find` shows
+passages found by meaning only when one is a close match (the same test as under *Found in your
+notes*, measured for `nomic-embed-text` only); otherwise the words decide, and when no note has
+them it says that nothing matches. Excluded folders are left out as in every other search. What
+`/find` showed stays in the chat and is saved with it, but the model is not given it, with your
+next message or at the end of a long turn. In a restored chat a `/find` whose notes are all gone
+or excluded since is one plain line saying so.
 
 Semantic search chunks each note by heading, embeds the chunks with the embedding model, and
 stores the vectors in the plugin's folder (`index-shards/`, see [Large vaults](#large-vaults)).
@@ -542,13 +709,25 @@ the question's words together.
   laptop GPU.
 - **Search before the first reply** — on by default. For a question about what your notes say,
   the plugin makes the first search itself and gives the model the passages with your message:
-  one model call fewer, and no answer from memory. It needs the semantic index (with
-  *Semantic search* off, or before the index is built, the model starts as before) and hands
-  over four passages. Requests to change notes, questions about the vault's structure,
+  one model call fewer, and no answer from memory. It hands over four passages (**Passages
+  from that search**, 2 to 8; the set-up for a slow machine makes it 3), and the chat
+  shows them as cards while the model reads (see *Found in your notes* above). With the
+  semantic index they are ranked by meaning and words; with *Semantic search* off, or while
+  the index is still being built, they are found by the words of the question alone, over the
+  whole vault (until 0.11.0 the model started without passages then), and the model is told so.
+  A question asked right after `/help` or after the answer to a mistyped command is still the
+  first question. Requests to change notes, questions about the vault's structure,
   messages with a `[[note]]` attached, messages of more than one line, follow-ups that lean
   on the conversation and, with Lecture Companion installed, questions about what was said
   in a lecture or meeting go to the model as before. A question about open tasks ("which
   action items are still open?") gets a search for every unchecked box instead.
+- **Vault outline** — *Full* by default: the list of your notes in the system prompt gets 12% of
+  the context window (18% with gists). *Short* gets half of that, so in a larger vault it shows
+  fewer headings, or bare note names, or only the folders with their number of notes, and the
+  model calls `list_notes` when it needs a folder. Less to read at the start of a conversation
+  on a slow machine; what it costs in answers was not benchmarked. *Set up for a slow machine*
+  (see [Test connection and speed](#how-it-works)) sets it together with the context window and
+  the passages.
 - **Vault suggestions: check …** — seven toggles under *Agent*, all on by default: moved
   links, links to notes that do not exist, daily inboxes, unlinked mentions, duplicates, orphans,
   stubs. One that is off is left out of `/garden`, and each report says so. The same as saying
@@ -941,8 +1120,24 @@ interface LocalVaultAgentApi {
   /** The server URL and chat model this plugin uses, for sharing one setup. `provider` (added in
       0.8.0) is "ollama" or "openai"; with "openai" the URL is an OpenAI-compatible /v1 base. */
   ollama(): { url: string; model: string; provider: "ollama" | "openai" };
+  /** Optional (added in 0.12.0; check that it is there before calling). The passages of the
+      vault that best match the query, best first, verbatim. `paths` narrows the search to those
+      notes or folders, `limit` is 1 to 20 (default 6). Excluded folders are never returned. No
+      chat model is loaded or asked. */
+  searchPassages?(query: string, opts?: { paths?: string[]; limit?: number }): Promise<{ path: string; heading: string; text: string; score: number }[]>;
 }
 ```
+
+`searchPassages` ranks by meaning and words when the semantic index holds the vault. `score` is
+then the passage's similarity to the query by meaning alone (a cosine), while the order also
+counts the words, so the scores need not fall down the list: a passage with every word of the
+query can come before one with a higher score. Do not sort or cut the result by `score`. It
+searches by the words alone otherwise: without the index, while the index is still being built,
+or while a reply or a job has the model (`score` is then the share of the query's words the
+passage has, 0 to 1). The two scores are not comparable with each other. Like `/find`, it
+returns passages found by meaning only when one is a close match, and an empty list when nothing
+matches. `heading` is the heading the passage stands under, empty for the
+text before the first heading. An empty `paths` list finds nothing.
 
 It uses Lecture Companion's API (`app.plugins.plugins["lecture-companion"].api`, `version: 1`)
 when present:
@@ -1017,10 +1212,21 @@ own code, not Obsidian's renderer.
 Obsidian with [wdio-obsidian-service](https://github.com/jesse-r-s-hines/wdio-obsidian-service),
 against a scripted stand-in for Ollama: ask in the chat → the diff dialog (nothing written yet) →
 approve → the note is changed; reject → unchanged; undo → restored; the change history; the
-setup checklist; the sample notes; vault suggestions that learn a folder rename from an approved
+setup checklist; the set-up for a slow machine offered in the checklist after a slow speed test,
+applied and put back, with no request to the model; the sample notes; vault suggestions that learn a folder rename from an approved
 fix and use it in the next report; a check of vault suggestions turned off and on by a sentence in
 the chat, with no request to the model; links for orphans proposed and added without the model (an
-orphan beside an index note gets its link under `## Related`, with no request to the model); the
+orphan beside an index note gets its link under `## Related`, with no request to the model); a
+mistyped command answered in the chat with the nearest command as a button that runs it, and
+`/help` as a reply that is saved with the chat, with no request to the model for either;
+`/find` showing a passage as a card, the click on the card opening the note, and the plain line
+when nothing matches, with no request to the model;
+*Check this note* on an open note (the report names that note's moved link and not another note's
+broken link, the button of that report repoints it after one approval, no request to the model);
+the right-click menus (the menu Obsidian builds for a note holds the plugin's entry, the one for a
+folder holds *Check this folder*, and using it reports that folder in the chat);
+related notes listed for the open note and added under `## Related` (a note that writes another's
+name, with no request to the model); the
 settings page; and
 *Report a problem* (the report has the versions, has no note text, chat text or vault path, and
 no request is made). A second spec (`streaming.e2e.ts`) uses a stand-in that streams slowly, like a
@@ -1030,13 +1236,14 @@ stays where the reader scrolled, a pasted picture is saved as an attachment, rea
 markdown rendered while streaming is measured against redrawing everything every 120 ms. It has its
 own `package.json`, so the plugin's lockfile and release build do not carry the test runner. It runs in GitHub Actions under a virtual display
 (`.github/workflows/e2e-obsidian.yml`) on a push to `main` or to a branch named `e2e/**` that touches the plugin; the workflow fails
-unless the report says the twelve specs of the first file passed and none failed. Locally it opens an
+unless the report says the eighteen specs of the first file passed and none failed. Locally it opens an
 Obsidian window, which is why it is not part of `npm test`. The window is drawn in software
 (`--disable-gpu`). That switch was added on a desktop whose graphics card was running a model:
 5 of the 9 specs there were then passed without it and 9 of 9 with it, on one occasion
 (2026-11-17). The local run was not repeated on the final code of 0.9.0, and the tenth spec (vault
 suggestions, 0.10.0), the eleventh (turning a check off in the chat, 0.11.0) and the twelfth (links
 for orphans, 0.11.0) have not been run locally at all; the workflow in GitHub Actions is the run to rely on.
+The six specs added in 0.12.0 (the set-up for a slow machine; a mistyped command and `/help`; `/find`; *Check this note*; the right-click menus; related notes) have not been run anywhere yet, not locally and not in the workflow.
 
 The benchmark (`scripts/e2e-large.ts`) runs 30 scenarios on a generated 336-note vault
 (`scripts/make-vault.mjs`, with `scripts/large-facts.json` recording the facts the checks look

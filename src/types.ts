@@ -35,6 +35,44 @@ export interface ChatMessage {
 	ok?: boolean;
 	/** For role === "tool": ids in the change history of the writes the call made (the Undo buttons of a restored chat); not sent to the model. */
 	changes?: number[];
+	/**
+	 * For role === "assistant": the passages the plugin found itself (its search before the model's
+	 * first reply, or `/find`), as the cards the chat shows. Kept so a restored chat draws them
+	 * again; not sent to the model (the model has the search result as a tool message, or nothing).
+	 */
+	found?: FoundBlock;
+	/**
+	 * A message the chat shows that is no part of the conversation with the model: a `/find` and
+	 * what it found. Saved with the chat and drawn again, never sent.
+	 */
+	aside?: boolean;
+	/**
+	 * What the plugin said about itself, and the line that asked for it: `/help`, and the answer to
+	 * a mistyped command. Part of the conversation and sent to the model like any other message,
+	 * but no turn of it: the question that follows is still the first one (see `Agent.run`). Not
+	 * sent as a field.
+	 */
+	about?: boolean;
+}
+
+/** How passages were found: by meaning and words together (the embedding index), or by their words alone. */
+export type FoundKind = "meaning" | "words";
+
+/** One passage as the chat shows it: a card that opens the note at its heading. */
+export interface FoundCard {
+	path: string;
+	/** The heading the passage sits directly under ("" before the first heading): where a click goes. */
+	heading: string;
+	/** The heading with the headings above it, when that says more; what the card shows. */
+	crumb?: string;
+	/** A short excerpt around the question's words. */
+	snippet: string;
+}
+
+/** The "Found in your notes" block of one search. */
+export interface FoundBlock {
+	kind: FoundKind;
+	cards: FoundCard[];
 }
 
 /**
@@ -140,6 +178,8 @@ export interface Passage {
 	score: number;
 	/** How many of the question's words the passage contains, when word matching ran and found it. */
 	words?: { matched: number; terms: number };
+	/** "words" when the passage was found by its words alone (no embedding was asked for): `score` is then the share of the question's words it has, not a cosine. */
+	by?: "words";
 }
 
 export interface UsageInfo {
@@ -261,6 +301,8 @@ export interface AgentCallbacks {
 	onAssistantDone?(message: ChatMessage): void;
 	onToolStart?(call: ToolCall): void;
 	onToolDone?(call: ToolCall, result: string, ok: boolean): void;
+	/** The agent's own search before the model's first reply found these passages; called before the model is asked. */
+	onFound?(block: FoundBlock): void;
 	onStatus?(text: string): void;
 	/** The agent answered the model's "shall I proceed?" for the user; `text` is the injected user turn. */
 	onAutoContinue?(text: string): void;

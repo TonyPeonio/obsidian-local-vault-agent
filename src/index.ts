@@ -1,6 +1,6 @@
 import { chunkMarkdown, unchunkedText } from "./chunker";
 import type { OllamaClient } from "./ollama";
-import { LexicalIndex, absentFrom, dateTerms, fuseKeyed } from "./retrieval";
+import { LexicalIndex, absentFrom, dateTerms, fuseKeyed, wordPassages } from "./retrieval";
 import { queryTerms, snippetNear } from "./search";
 import type { Passage, SearchHit, VaultAccess } from "./types";
 
@@ -161,6 +161,15 @@ const STALE_MTIME = -1;
 export const UNREAD_CHECK_NOTES = 100;
 export const UNREAD_CHECK_CHARS = 2_000_000;
 
+/**
+ * The index counts as holding the vault while at most one note in this many of those it holds is
+ * still missing from it (see `SemanticIndex.whole`): a note or two just created, not the nine
+ * tenths of a vault that a first index has yet to reach. The allowance is for notes created in an
+ * index that was complete; it is never given to a build, a rebuild or a change of model, whose
+ * last notes are as much the vault as its first.
+ */
+export const WHOLE_SHARE = 20;
+
 export interface PassageSearchOptions {
 	/** false: embeddings only, as before 0.9.0. Default: embeddings and word matching together. */
 	lexical?: boolean;
@@ -172,6 +181,8 @@ export interface PassageSearchOptions {
 	coverBonus?: number;
 	/** false: do not look for days the question names. */
 	dates?: boolean;
+	/** Only passages of the notes this says true for (a search within some notes or folders). */
+	only?: (path: string) => boolean;
 }
 
 interface MemFile {
@@ -234,6 +245,14 @@ export class SemanticIndex {
 	private unreadSeq = 0;
 	/** Whether the index has been compared with the vault (`syncAll`) since it was loaded or switched on: before that, what it lacks is unknown. */
 	private compared = false;
+	/**
+	 * The index is known not to hold the vault: it was emptied (a rebuild, another embedding model),
+	 * or a comparison with the vault found more missing than `WHOLE_SHARE` allows, or a pass that
+	 * followed a comparison ended (cancelled, the server down) before it had embedded every note.
+	 * It stays so until no note is missing, however few are left: the tail of a build is not "a
+	 * note or two just created".
+	 */
+	private short = false;
 	private processing = false;
 	/**
 	 * The note the indexing pass is reading or embedding now, and whether it was deleted, renamed or
@@ -330,7 +349,15 @@ export class SemanticIndex {
 		this.dims = 0;
 		this.model = this.opts.getModel();
 		this.dirty = true;
+		this.short = true;
 		for (let i = 0; i < SHARDS; i++) this.dirtyShards.add(i);
+	}
+
+	/** How many notes are waiting to be read with no entry in the index at all (an edited note has its earlier text there and is not one). */
+	private missingCount(): number {
+		let missing = 0;
+		for (const path of this.unread.keys()) if (!this.files.has(path)) missing++;
+		return missing;
 	}
 
 	private adopt(files: Record<string, StoredFile>): void {
@@ -408,6 +435,31 @@ export class SemanticIndex {
 		return this.opts.isEnabled() && this.files.size > 0;
 	}
 
+	/**
+	 * Whether the index holds the vault, all but a few notes of it. `ready` is true from the first
+	 * note that was embedded: while a first index, a rebuild or a change of embedding model is under
+	 * way, most of the vault is not in the index yet, and a search of it is a search of that part
+	 * which says nothing of the rest. A search that has to cover the vault (`/find`, the search
+	 * before the first reply) asks here and goes by the words of the whole vault until this is true.
+	 * A note counts as missing when it is waiting to be read and the index has no entry for it; one
+	 * that was edited since is in the index with its earlier text and does not count.
+	 *
+	 * Never true before the index has been compared with the vault (just loaded, or the excluded
+	 * folders were edited: what it lacks is unknown then), and never during a build, a rebuild or a
+	 * change of model until its last note is embedded (`short`, and any pass that follows a
+	 * comparison): the one-in-`WHOLE_SHARE` allowance is only for notes created since in an index
+	 * that was complete.
+	 */
+	get whole(): boolean {
+		if (!this.ready || !this.compared || this.short) return false;
+		const allowed = this.building ? 0 : this.files.size / WHOLE_SHARE;
+		let missing = 0;
+		for (const path of this.unread.keys()) {
+			if (!this.files.has(path) && ++missing > allowed) return false;
+		}
+		return true;
+	}
+
 	/** The indexed text of a note (its chunks joined), when its index entry is current; for keyword search without a disk read. `size` is the note's size as the vault lists it now. */
 	textFor(path: string, mtime: number, size?: number): string | undefined {
 		const f = this.files.get(path);
@@ -452,6 +504,9 @@ export class SemanticIndex {
 		}
 		this.compared = true;
 		this.building = this.queue.size > 0;
+		const missing = this.missingCount();
+		if (missing === 0) this.short = false;
+		else if (this.files.size === 0 || missing > this.files.size / WHOLE_SHARE) this.short = true;
 		this.emit();
 		await this.process();
 	}
@@ -610,7 +665,9 @@ export class SemanticIndex {
 		}
 		dense.sort((x, y) => y.dense - x.dense);
 		// A note that is still in the index and no longer to be indexed is left out of the ranking itself, so the notes in view fill the result.
-		const inView = this.inView();
+		const indexed = this.inView();
+		const only = opts.only;
+		const inView = only ? (path: string) => indexed(path) && only(path) : indexed;
 		let ranked: Cand[];
 		if (opts.lexical === false) ranked = this.firstInView(dense, limit, inView);
 		else {
@@ -699,6 +756,22 @@ export class SemanticIndex {
 			const chunk = this.files.get(r.path)?.chunks[r.idx];
 			if (!chunk) return [];
 			return [{ path: r.path, heading: chunk.heading, crumb: chunk.crumb, text: chunk.text, score: r.dense, words: r.words }];
+		});
+	}
+
+	/**
+	 * Passage search by words alone over the sections this index holds: no embedding is asked for
+	 * (see `wordPassages`). For when the embedding model does not answer, or must not be asked
+	 * because the chat model is at work. The same notes are in view as for `searchPassages`.
+	 */
+	async searchWords(query: string, limit: number, perNote = 3, opts: Pick<PassageSearchOptions, "only"> = {}): Promise<Passage[]> {
+		if (!this.ready) return [];
+		await this.ensureLex();
+		const indexed = this.inView();
+		const only = opts.only;
+		return wordPassages(this.lex, query, limit, perNote, (path, idx) => this.files.get(path)?.chunks[idx], {
+			skip: (path) => !indexed(path) || (only !== undefined && !only(path)),
+			now: this.opts.now?.(),
 		});
 	}
 
@@ -859,6 +932,11 @@ export class SemanticIndex {
 		} finally {
 			this.inHand = null;
 			this.processing = false;
+			// Every note is in the index: it holds the vault again. A pass that followed a comparison
+			// and ended with notes still missing (cancelled, the server not answering) leaves a build
+			// unfinished, whatever share is left.
+			if (this.missingCount() === 0) this.short = false;
+			else if (this.building) this.short = true;
 			this.building = false;
 			this.abort = null;
 			this.emit();

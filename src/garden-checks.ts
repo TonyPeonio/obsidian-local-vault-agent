@@ -119,6 +119,24 @@ export function checkedList(checks: GardenChecks): string {
 }
 
 /**
+ * The same for the check of one note ("no broken links, not an orphan and not a stub"); "" when
+ * none of the checks that apply to a single note is on. No note is asked about its inbox here, and
+ * a daily note is never an orphan or a stub to /garden, so those are not named for one. `exact`:
+ * without the semantic index only exact copies are found.
+ */
+export function checkedNoteList(checks: GardenChecks, opts: { daily?: boolean; exact?: boolean } = {}): string {
+	const broken = checks.moved && checks.ghost ? "no broken links" : checks.moved ? "no moved links" : checks.ghost ? "no links to notes that do not exist" : null;
+	const items = [
+		broken,
+		checks.mentions ? "no unlinked mentions" : null,
+		checks.orphans && !opts.daily ? "not an orphan" : null,
+		checks.stubs && !opts.daily ? "not a stub" : null,
+		checks.duplicates ? `not ${opts.exact ? "an exact" : "a"} copy of another note` : null,
+	];
+	return sentenceList(items.filter((x): x is string => x !== null));
+}
+
+/**
  * The line every report carries while a check is off: what was not looked at, and how to bring it
  * back. Longer under a clean report, where it is the only thing left to read; "" when all are on.
  */

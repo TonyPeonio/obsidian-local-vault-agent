@@ -10,6 +10,7 @@ import { applyTextEdit } from "../diff";
 import { imageEmbeds } from "../embeds";
 import { queryTerms, tokenize } from "../search";
 import { hasFrontmatter } from "../prompts";
+import { weakMatch } from "../retrieval";
 
 /**
  * The tools the model can call. Each tool returns plain text for the model; the
@@ -509,10 +510,16 @@ export const searchPassages: ToolDefinition = {
 		// When nothing is close in meaning and no passage has the question's words, say so: six
 		// plausible-looking passages otherwise read as "the answer is in here somewhere".
 		const best = Math.max(...passages.map((p) => p.score));
-		const weak = ctx.weakMatchBelow !== undefined && best < ctx.weakMatchBelow && !passages.some((p) => p.words && p.words.matched === p.words.terms);
-		const note = weak
-			? `\nNone of these is a close match (best score ${best.toFixed(2)}): the vault may have nothing on this. If no passage answers the question, say the notes do not cover it rather than guessing; try grep_vault with an exact word if there is one.`
-			: "";
+		// Found by their words alone (no embedding index, or it could not be asked): the score is
+		// the share of the question's words a passage has, so the cosine threshold does not apply,
+		// and the model is told what kind of match these are.
+		const wordsOnly = passages.every((p) => p.by === "words");
+		const weak = weakMatch(passages, ctx.weakMatchBelow, query);
+		const note = wordsOnly
+			? "\nThese were found by matching the question's words only (no semantic index was used; each score is the share of those words the passage has), so a passage can share words with the question without answering it. If no passage answers the question, try grep_vault with an exact word, or say the notes do not cover it rather than guessing."
+			: weak
+				? `\nNone of these is a close match (best score ${best.toFixed(2)}): the vault may have nothing on this. If no passage answers the question, say the notes do not cover it rather than guessing; try grep_vault with an exact word if there is one.`
+				: "";
 		// A word of the question that no note contains at all is the strongest sign the notes do not
 		// cover it: the passages are then about the question's other words. It has to be true of the
 		// vault as it is, not of the index as it was: the provider checks the notes not yet indexed.

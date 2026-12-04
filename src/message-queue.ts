@@ -65,6 +65,18 @@ export function restoredDraft(returned: readonly QueuedMessage[], current: strin
 	return [...returned.map((m) => m.text.trim()), current.trim()].filter((s) => s.length > 0).join("\n\n");
 }
 
+/**
+ * The text for the message box when a command puts something into it while a message is being
+ * typed there: the new text, then the draft, so the draft reads on from it ("About [[Note]]: " and
+ * the question that was half typed). The draft alone when there is nothing to add, or when it
+ * already begins with the new text (the same entry used twice).
+ */
+export function withDraft(text: string, draft: string): string {
+	if (!draft.trim()) return text;
+	if (!text || draft.startsWith(text)) return draft;
+	return text + draft;
+}
+
 /** One line of a queued message for the list above the message box. */
 export function queuePreview(text: string, max = 120): string {
 	const line = text.replace(/\s+/g, " ").trim();

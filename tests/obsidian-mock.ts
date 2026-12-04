@@ -26,6 +26,46 @@ export class Notice {
 	}
 }
 export class TFile {}
+export class TFolder {}
+/**
+ * A menu that keeps what was put into it, so a test can read the titles and click an entry.
+ * `Menu.submenus = false` stands in for an Obsidian whose menu items have no `setSubmenu`.
+ */
+export class MenuItem {
+	title = "";
+	icon = "";
+	submenu: Menu | null = null;
+	private handler: (() => unknown) | null = null;
+	setSubmenu?: () => Menu = () => (this.submenu = new Menu());
+	constructor() {
+		if (!Menu.submenus) delete this.setSubmenu;
+	}
+	setTitle(title: string): this {
+		this.title = title;
+		return this;
+	}
+	setIcon(icon: string): this {
+		this.icon = icon;
+		return this;
+	}
+	onClick(handler: () => unknown): this {
+		this.handler = handler;
+		return this;
+	}
+	click(): void {
+		this.handler?.();
+	}
+}
+export class Menu {
+	static submenus = true;
+	items: MenuItem[] = [];
+	addItem(fill: (item: MenuItem) => unknown): this {
+		const item = new MenuItem();
+		this.items.push(item);
+		fill(item);
+		return this;
+	}
+}
 export class MarkdownView {}
 export class WorkspaceLeaf {}
 export const MarkdownRenderer = { render: async () => {} };

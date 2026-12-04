@@ -126,6 +126,12 @@ export function describeCall(call: ToolCall): string {
 	}
 }
 
+/** What a card of a found passage says first: the note's name, then the heading path when there is one ("Chess Robot › Decisions"). */
+export function describePassage(card: { path: string; heading: string; crumb?: string }): { note: string; where: string } {
+	const name = (card.path.split("/").pop() ?? card.path).replace(/\.md$/i, "");
+	return { note: name, where: (card.crumb ?? card.heading).trim() };
+}
+
 /** A few words about what came back, for the card's right-hand side. */
 export function describeResult(call: ToolCall, result: string): string {
 	switch (call.function.name) {

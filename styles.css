@@ -199,6 +199,98 @@
 	border-radius: var(--radius-s);
 }
 
+/* "Found in your notes": the passages the plugin found itself, each a card that opens its note */
+.lva-found {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	font-size: var(--font-ui-smaller);
+}
+.lva-found-head {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px;
+	color: var(--text-muted);
+}
+.lva-found-icon {
+	display: inline-flex;
+}
+.lva-found-icon svg {
+	width: 14px;
+	height: 14px;
+}
+.lva-found-title {
+	color: var(--text-normal);
+	font-weight: var(--font-semibold);
+}
+.lva-found-kind {
+	color: var(--text-faint);
+}
+/* "That's enough": quiet, at the end of the line */
+.lva-found-enough {
+	margin-left: auto;
+	height: auto;
+	padding: 2px 8px;
+	background: transparent;
+	box-shadow: none;
+	border: 1px solid var(--background-modifier-border);
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	cursor: pointer;
+}
+.lva-found-enough:hover {
+	color: var(--text-normal);
+}
+.lva-found-cards {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+.lva-found-card {
+	display: block;
+	width: 100%;
+	height: auto;
+	padding: 6px 8px;
+	text-align: left;
+	white-space: normal;
+	background: var(--background-primary);
+	box-shadow: none;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-s);
+	cursor: pointer;
+}
+.lva-found-card:hover {
+	border-color: var(--interactive-accent);
+}
+.lva-found-card-top {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	align-items: baseline;
+}
+.lva-found-note {
+	color: var(--text-accent);
+	font-weight: var(--font-semibold);
+}
+.lva-found-heading {
+	color: var(--text-muted);
+}
+/* Two lines of the passage, the rest cut */
+.lva-found-snippet {
+	margin-top: 2px;
+	color: var(--text-muted);
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	line-clamp: 2;
+	overflow: hidden;
+	overflow-wrap: anywhere;
+}
+.is-mobile .lva-found-enough {
+	min-height: 36px;
+}
+
 .lva-actions {
 	display: flex;
 	gap: 2px;
@@ -475,6 +567,11 @@
 .lva-options-modal .lva-tune-lines li {
 	margin-bottom: var(--size-4-1);
 }
+/* "Set up for a slow machine", under the speed test's result */
+.lva-options-modal .lva-slow-setup:not(:empty) {
+	border-top: 1px solid var(--background-modifier-border);
+	padding-top: var(--size-4-2);
+}
 
 .lva-fixes {
 	display: flex;
@@ -615,6 +712,9 @@
 .lva-setup-done {
 	padding: var(--size-4-3) 0;
 	color: var(--text-success);
+}
+.lva-setup-slow-result {
+	padding: var(--size-4-2) 0;
 }
 
 /* First-run actions, survey, error actions */

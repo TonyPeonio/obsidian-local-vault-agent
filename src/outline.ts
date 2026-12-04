@@ -141,12 +141,18 @@ function largest(max: number, ok: (n: number) => boolean): number {
 	return lo;
 }
 
+/** The outline setting: "full" is the share `outlineBudget` gives, "short" half of it (less to read on a slow machine; not benchmarked). */
+export type OutlineSize = "full" | "short";
+
+/** How much of the full outline's budget the short outline gets. */
+export const SHORT_OUTLINE_SHARE = 0.5;
+
 /**
  * Share of the context window (in characters, ~3.2 per token) spent on the outline: 12%
  * for names and headings, 18% when gists are available (measured: 30% at 32k left too little room for
- * a long task's tool results).
+ * a long task's tool results). A short outline gets half of that.
  */
-export function outlineBudget(numCtx: number, withGists = false): number {
+export function outlineBudget(numCtx: number, withGists = false, size: OutlineSize = "full"): number {
 	// Capped like the history: above 32k a larger window bought a longer outline to read on every cold start and nothing measurable else.
-	return Math.floor(Math.min(numCtx, 32768) * 3.2 * (withGists ? 0.18 : 0.12));
+	return Math.floor(Math.min(numCtx, 32768) * 3.2 * (withGists ? 0.18 : 0.12) * (size === "short" ? SHORT_OUTLINE_SHARE : 1));
 }

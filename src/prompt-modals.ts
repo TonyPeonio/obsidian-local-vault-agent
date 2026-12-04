@@ -1,6 +1,17 @@
 import { App, Modal, Setting } from "obsidian";
 import type { ProcessDailyOptions } from "./prompts";
 import type { TuneAdvice } from "./tune";
+import { t } from "./i18n";
+import type { SlowOffer } from "./slow-machine";
+
+/** The set-up for a slow machine, as the speed test's dialog offers it. */
+export interface SlowMachineUi {
+	/** What to say and which buttons to offer now; null for a machine that is not slow with nothing to put back. */
+	offer(): SlowOffer | null;
+	/** "Set up for a slow machine" and "Put it back": each resolves to what it changed, one line each. */
+	apply(): Promise<string[]>;
+	putBack(): Promise<string[]>;
+}
 
 /** Shows the auto-tune verdict with one-click buttons for what it suggests. */
 export class TuneModal extends Modal {
@@ -12,6 +23,7 @@ export class TuneModal extends Modal {
 		app: App,
 		private advice: TuneAdvice,
 		private connection: string,
+		private slow?: SlowMachineUi,
 	) {
 		super(app);
 		this.result = new Promise((res) => (this.resolve = res));
@@ -25,6 +37,7 @@ export class TuneModal extends Modal {
 		contentEl.createEl("p", { cls: "lva-tune-headline", text: this.advice.headline });
 		const list = contentEl.createEl("ul", { cls: "lva-tune-lines" });
 		for (const line of this.advice.lines) list.createEl("li", { text: line });
+		this.renderSlow(contentEl.createDiv({ cls: "lva-slow-setup", attr: { "aria-live": "polite" } }));
 		const buttons = new Setting(contentEl);
 		if (this.advice.suggestedNumCtx) {
 			const n = this.advice.suggestedNumCtx;
@@ -40,6 +53,37 @@ export class TuneModal extends Modal {
 			buttons.addButton((b) => b.setButtonText(`Switch to ${name}`).onClick(() => this.finish({ model: name })));
 		}
 		buttons.addButton((b) => b.setButtonText("Close").onClick(() => this.finish(null)));
+	}
+
+	/**
+	 * The set-up for a slow machine, next to the result: what a press would change and the button,
+	 * or what is in place and "Put it back". After a press the dialog stays open and lists exactly
+	 * what that press changed. Nothing is shown for a machine that is not slow with nothing to put back.
+	 */
+	private renderSlow(box: HTMLElement, result: string[] = []): void {
+		box.empty();
+		const slow = this.slow;
+		const offer = slow?.offer() ?? null;
+		if (!slow || (!offer && result.length === 0)) return;
+		const lines = result.length > 0 ? result : (offer?.lines ?? []);
+		const list = box.createEl("ul", { cls: "lva-tune-lines lva-slow-lines" });
+		for (const line of lines) list.createEl("li", { text: line });
+		if (!offer || (!offer.apply && !offer.putBack)) return;
+		const row = new Setting(box);
+		let busy = false;
+		const press = (act: () => Promise<string[]>) => async () => {
+			if (busy) return;
+			busy = true;
+			let changed: string[];
+			try {
+				changed = await act();
+			} catch (err) {
+				changed = [(err as Error).message];
+			}
+			this.renderSlow(box, changed);
+		};
+		if (offer.apply) row.addButton((b) => b.setButtonText(t("setup.slow")).setCta().onClick(press(() => slow.apply())));
+		if (offer.putBack) row.addButton((b) => b.setButtonText(t("setup.slowBack")).onClick(press(() => slow.putBack())));
 	}
 
 	private finish(choice: { numCtx?: number; model?: string } | null): void {

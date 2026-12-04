@@ -1,4 +1,5 @@
 import { sameModel, type ModelInfo } from "./ollama";
+import { describeChange, measuredSlow, slowBundlePlan, slowOffer, type SlowSettings, type SpeedTest } from "./slow-machine";
 
 /**
  * The first-run checklist: is the model server there, is there a chat model that can call tools,
@@ -9,11 +10,11 @@ import { sameModel, type ModelInfo } from "./ollama";
 export type StepState = "ok" | "missing" | "warn" | "unknown";
 
 export interface SetupStep {
-	id: "server" | "chat" | "embed" | "index";
+	id: "server" | "chat" | "embed" | "index" | "speed";
 	state: StepState;
 	detail: string;
-	/** The fix to offer: download a model, switch to an installed one, build the index, open settings. */
-	fix?: { kind: "pull"; model: string; role: "chat" | "embed" } | { kind: "use"; model: string; role: "chat" | "embed" } | { kind: "index" } | { kind: "settings" };
+	/** The fix to offer: download a model, switch to an installed one, build the index, open settings, set up for a slow machine or put that back. */
+	fix?: { kind: "pull"; model: string; role: "chat" | "embed" } | { kind: "use"; model: string; role: "chat" | "embed" } | { kind: "index" } | { kind: "settings" } | { kind: "slow" } | { kind: "slowBack" };
 }
 
 export type MachineTier = "24" | "12" | "8" | "cpu";
@@ -99,9 +100,37 @@ export interface SetupInput {
 	index: { indexedFiles: number; building: boolean; pending: number; lastError?: string | null };
 	notes: number;
 	tier: MachineTier;
+	/** The settings the set-up for a slow machine works on, and what the last speed test measured. Without it the checklist has its four steps. */
+	slow?: SlowSettings & { speedTest: SpeedTest | null };
+}
+
+/**
+ * A fifth step, only when there is something to press: the last speed test (with the chat model
+ * now chosen) measured a slow machine and the set-up would change something, or the set-up is in
+ * place and can be put back. A machine that was not measured, or not slow, gets no such step.
+ */
+export function speedStep(i: Pick<SetupInput, "chatModel" | "slow">): SetupStep | null {
+	if (!i.slow) return null;
+	const speed = i.slow.speedTest;
+	const slow = measuredSlow(speed, i.chatModel);
+	const offer = slowOffer(i.slow, slow);
+	if (!offer || (!offer.apply && !offer.putBack)) return null;
+	if (offer.putBack) return { id: "speed", state: "ok", detail: `Set up for a slow machine. It changed: ${i.slow.slowMachine.map(describeChange).join("; ")}.`, fix: { kind: "slowBack" } };
+	return {
+		id: "speed",
+		state: "warn",
+		detail: `The last speed test measured about ${Math.round(speed?.tokensPerSecond ?? 0)} tokens a second with ${speed?.model ?? i.chatModel}: a slow machine. One press gives the model less to read with every message (${slowBundlePlan(i.slow).map(describeChange).join("; ")}). How much faster that makes it was not measured, and you can put it back.`,
+		fix: { kind: "slow" },
+	};
 }
 
 export function evaluateSetup(i: SetupInput): SetupStep[] {
+	const steps = evaluateBasics(i);
+	const speed = speedStep(i);
+	return speed ? [...steps, speed] : steps;
+}
+
+function evaluateBasics(i: SetupInput): SetupStep[] {
 	const steps: SetupStep[] = [];
 	const pullable = i.provider === "ollama";
 	if (!i.models) {

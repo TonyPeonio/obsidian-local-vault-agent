@@ -132,6 +132,62 @@ describe("Local Vault Agent in Obsidian", function () {
 		await modal.waitForExist({ reverse: true, timeout: 10000 });
 	});
 
+	it("the setup checklist offers the set-up for a slow machine and puts it back, without the model", async function () {
+		const chats = mock.chats.length;
+		// What a speed test on a slow machine leaves behind (the chat model, at 9 tokens a second). No
+		// speed test is run here, and the three settings start at their defaults.
+		const seed = (speed: { model: string; tokensPerSecond: number } | null) =>
+			browser.executeObsidian(
+				async ({ app }, { speed }) => {
+					const plugin = (app as unknown as { plugins: { plugins: Record<string, unknown> } }).plugins.plugins["local-vault-agent"] as PluginUnderTest;
+					Object.assign(plugin.settings, { numCtx: 32768, outlineSize: "full", preSearchPassages: 4, slowMachine: [], speedTest: speed });
+					await plugin.saveSettings();
+				},
+				{ speed },
+			);
+		const three = () =>
+			browser.executeObsidian(({ app }) => {
+				const s = ((app as unknown as { plugins: { plugins: Record<string, unknown> } }).plugins.plugins["local-vault-agent"] as PluginUnderTest).settings;
+				return [s.numCtx, s.outlineSize, s.preSearchPassages, Array.isArray(s.slowMachine) ? s.slowMachine.length : -1];
+			});
+		await seed({ model: "mock-model", tokensPerSecond: 9 });
+		const modal = browser.$(".lva-setup-modal");
+		try {
+			await browser.executeObsidianCommand("local-vault-agent:setup-checklist");
+			await modal.waitForExist({ timeout: 20000 });
+			// The fifth step is the speed step. The list is drawn again after every press, so its button
+			// is looked up anew each time and waited for by its label: the button clicked is the new one.
+			const button = () => modal.$(".lva-setup-list > .lva-setup-step:nth-child(5) button");
+			const offers = (label: string) => async () => {
+				try {
+					return (await button().isExisting()) && (await button().getText()) === label;
+				} catch {
+					return false;
+				}
+			};
+			await browser.waitUntil(offers("Set up for a slow machine"), { timeout: 20000, timeoutMsg: "the checklist did not offer the set-up for a slow machine" });
+			// Offered, not applied.
+			expect(await three()).toEqual([32768, "full", 4, 0]);
+
+			await button().click();
+			await browser.waitUntil(offers("Put it back"), { timeout: 20000, timeoutMsg: "the checklist did not offer to put the set-up back" });
+			expect(await three()).toEqual([16384, "short", 3, 3]);
+			await expect(modal.$(".lva-setup-slow-result")).toHaveText(expect.stringContaining("Context window: 32768 → 16384"));
+
+			await button().click();
+			await browser.waitUntil(offers("Set up for a slow machine"), { timeout: 20000, timeoutMsg: "the set-up for a slow machine was not put back" });
+			expect(await three()).toEqual([32768, "full", 4, 0]);
+			await expect(modal.$(".lva-setup-slow-result")).toHaveText(expect.stringContaining("Context window: 16384 → 32768"));
+			// Neither button asked the model anything.
+			expect(mock.chats.length).toBe(chats);
+		} finally {
+			// Whatever happened, the specs after this one get the checklist of four steps and the default settings.
+			if (await modal.isExisting()) await browser.keys("Escape");
+			await seed(null);
+		}
+		await modal.waitForExist({ reverse: true, timeout: 10000 });
+	});
+
 	it("try it on sample notes creates the notes and offers three questions", async function () {
 		await browser.executeObsidianCommand("local-vault-agent:try-sample");
 		const sampleCount = () => browser.executeObsidian(({ app }) => app.vault.getMarkdownFiles().filter((f) => f.path.startsWith("Local Vault Agent sample/")).length);
@@ -278,6 +334,264 @@ describe("Local Vault Agent in Obsidian", function () {
 			{ timeout: 20000, interval: 500, timeoutMsg: "the remaining diffs could not be closed" },
 		);
 		// Neither the proposal nor the links were asked of the model.
+		expect(mock.chats.length).toBe(chats);
+	});
+
+	it("a mistyped command and /help are answered in the chat, without the model", async function () {
+		const lastReply = () =>
+			browser.execute(() => {
+				const all = document.querySelectorAll(".lva-assistant .lva-markdown");
+				return all.length ? (all[all.length - 1]?.textContent ?? "") : "";
+			});
+		const say = async (text: string) => {
+			const input = browser.$(".lva-input");
+			await input.waitForExist({ timeout: 20000 });
+			await input.click();
+			await input.setValue(text);
+			await browser.keys("Enter");
+		};
+		await browser.executeObsidianCommand("local-vault-agent:open-chat");
+		const chats = mock.chats.length;
+
+		// Two letters swapped: no command has this name, so the plugin answers and names the nearest one.
+		await say("/garden-chekcs");
+		await browser.waitUntil(async () => (await lastReply()).includes("/garden-chekcs is not a command"), { timeout: 20000, timeoutMsg: "the chat did not say that the mistyped command is no command" });
+		expect(await lastReply()).toContain("Did you mean /garden-checks?");
+		// The button under that answer, which is the last message of the chat now: buttons of earlier
+		// messages are not looked at.
+		const run = browser.$("(//div[contains(@class,'lva-msg') and contains(@class,'lva-assistant')])[last()]//button[contains(@class,'lva-chip') and normalize-space(.)='/garden-checks' and not(@disabled)]");
+		await run.waitForExist({ timeout: 20000 });
+		await run.click();
+		await browser.waitUntil(async () => (await lastReply()).includes("What /garden checks"), { timeout: 20000, timeoutMsg: "the button under the answer did not run /garden-checks" });
+
+		await say("/help");
+		await browser.waitUntil(async () => (await lastReply()).includes("Without the model"), { timeout: 20000, timeoutMsg: "the help text was not shown as a reply" });
+		// The help is part of the saved chat, which is what a restart draws again.
+		await browser.waitUntil(
+			async () =>
+				browser.executeObsidian(async ({ app }) => {
+					const plugin = (app as unknown as { plugins: { plugins: Record<string, { loadChat?(): Promise<{ role: string; content: string }[] | null> }> } }).plugins.plugins["local-vault-agent"];
+					const saved = (await plugin?.loadChat?.()) ?? [];
+					const at = saved.findIndex((m) => m.role === "user" && m.content === "/help");
+					return at >= 0 && saved[at + 1]?.role === "assistant" && (saved[at + 1]?.content ?? "").includes("Without the model");
+				}),
+			{ timeout: 20000, timeoutMsg: "the help text was not saved with the chat" },
+		);
+		// None of the three was sent to the model.
+		expect(mock.chats.length).toBe(chats);
+	});
+
+	it("/find shows the passages as cards and opens the note, without the model", async function () {
+		await browser.executeObsidian(async ({ app }) => {
+			if (!app.vault.getAbstractFileByPath("Find")) await app.vault.createFolder("Find");
+			if (!app.vault.getFileByPath("Find/Gantry.md")) await app.vault.create("Find/Gantry.md", "# Gantry\n\n## Decisions\n\nSwitch the gantry supply to 24V after the brownouts in March.\n");
+		});
+		// Through the view, as a command does: typed into the box, the `/` would open the list of commands first.
+		const send = (text: string) =>
+			browser.executeObsidian(({ app }, text) => {
+				const view = app.workspace.getLeavesOfType("local-vault-agent-view")[0]?.view as unknown as { send(text: string): Promise<void> };
+				void view.send(text);
+			}, text);
+		// What the newest reply of the chat shows: its cards, or its text.
+		const latest = () =>
+			browser.execute(() => {
+				const replies = document.querySelectorAll(".lva-msg.lva-assistant");
+				const last = replies.length ? replies[replies.length - 1] : null;
+				return {
+					cards: Array.from(last?.querySelectorAll(".lva-found-card") ?? []).map((c) => c.textContent ?? ""),
+					kind: last?.querySelector(".lva-found-kind")?.textContent ?? "",
+					text: last?.textContent ?? "",
+				};
+			});
+		await browser.executeObsidianCommand("local-vault-agent:open-chat");
+		await browser.$(".lva-input").waitForExist({ timeout: 20000 });
+		const chats = mock.chats.length;
+
+		await send("/find gantry brownouts");
+		await browser.waitUntil(async () => (await latest()).cards.some((c) => c.includes("brownouts")), { timeout: 20000, timeoutMsg: "the passage was not shown as a card" });
+		const shown = await latest();
+		// The note's name and the heading are on the card with the passage.
+		const passage = shown.cards.find((c) => c.includes("brownouts")) ?? "";
+		expect(passage).toContain("Gantry");
+		expect(passage).toContain("Decisions");
+		// Semantic search is off in this vault: the passages were found by their words.
+		expect(shown.kind).toBe("by words only");
+
+		// The card of the newest reply, not one an earlier search left behind.
+		const card = browser.$("(//div[contains(@class,'lva-msg') and contains(@class,'lva-assistant')])[last()]//button[contains(@class,'lva-found-card') and contains(.,'brownouts')]");
+		await card.waitForExist({ timeout: 20000 });
+		await card.click();
+		await browser.waitUntil(
+			() =>
+				browser.executeObsidian(({ app }) =>
+					app.workspace.getLeavesOfType("markdown").some((leaf) => (leaf.view as unknown as { file?: { path?: string } | null }).file?.path === "Find/Gantry.md"),
+				),
+			{ timeout: 20000, timeoutMsg: "the note of the card was not opened" },
+		);
+
+		await send("/find zeppelinquark");
+		await browser.waitUntil(async () => (await latest()).text.includes("Nothing in your notes matches"), { timeout: 20000, timeoutMsg: "the chat did not say that nothing was found" });
+		expect((await latest()).cards).toEqual([]);
+		// Neither search was sent to the model.
+		expect(mock.chats.length).toBe(chats);
+	});
+
+	it("check this note reports the open note only and repairs its link without the model", async function () {
+		// Two notes with a broken link each: the one that is checked has a link whose note moved.
+		const body = "Enough words here that this note is not a stub at all, really quite a few of them in a row. ";
+		await browser.executeObsidian(
+			async ({ app }, body) => {
+				const notes: Record<string, string> = {
+					"Checked/New/check-target.md": `${body}[[Checked/Mine]] [[Checked/Other]]`,
+					"Checked/Mine.md": `${body}[[Checked/Old/check-target]]`,
+					"Checked/Other.md": `${body}[[Checked/Gone/never-written]]`,
+				};
+				for (const dir of ["Checked", "Checked/New"]) if (!app.vault.getAbstractFileByPath(dir)) await app.vault.createFolder(dir);
+				for (const [path, text] of Object.entries(notes)) if (!app.vault.getFileByPath(path)) await app.vault.create(path, text);
+			},
+			body,
+		);
+		const read = (path: string) => browser.executeObsidian(async ({ app }, p) => app.vault.adapter.read(p), path);
+		const unresolved = (path: string) => browser.executeObsidian(({ app }, p) => Object.keys(app.metadataCache.unresolvedLinks[p] ?? {}), path);
+		await browser.waitUntil(async () => (await unresolved("Checked/Mine.md")).length === 1 && (await unresolved("Checked/Other.md")).length === 1, { timeout: 20000, timeoutMsg: "the new notes were not indexed" });
+		const lastReply = () =>
+			browser.execute(() => {
+				const all = document.querySelectorAll(".lva-assistant .lva-markdown");
+				return all.length ? (all[all.length - 1]?.textContent ?? "") : "";
+			});
+		const chats = mock.chats.length;
+
+		await browser.executeObsidian(async ({ app }, path) => app.workspace.openLinkText(path, "", false), "Checked/Mine.md");
+		await browser.waitUntil(async () => (await browser.executeObsidian(({ app }) => app.workspace.getActiveFile()?.path ?? "")) === "Checked/Mine.md", { timeout: 20000, timeoutMsg: "the note was not opened" });
+		// The chat may still be finishing the fix of the spec before, and then it shows nothing: the
+		// command is run again until the check of this note is the latest reply.
+		await browser.waitUntil(
+			async () => {
+				if ((await lastReply()).includes("Check of Checked/Mine")) return true;
+				await browser.executeObsidianCommand("local-vault-agent:check-current-note");
+				await browser.pause(1500);
+				return (await lastReply()).includes("Check of Checked/Mine");
+			},
+			{ timeout: 30000, interval: 500, timeoutMsg: "the check of the open note was not shown" },
+		);
+		// The other note's broken link is not this note's finding.
+		const reply = await lastReply();
+		expect(reply).toContain("Checked/Old/check-target");
+		expect(reply).not.toContain("Checked/Other");
+		expect(reply).not.toContain("never-written");
+
+		// The button of the latest reply, which is this check: earlier reports left the same button behind.
+		const chip = browser.$("(//div[contains(concat(' ', normalize-space(@class), ' '), ' lva-assistant ')])[last()]//button[contains(@class,'lva-chip') and normalize-space(.)='Repoint 1 moved link' and not(@disabled)]");
+		await chip.waitForExist({ timeout: 20000 });
+		await chip.click();
+		const modal = browser.$(".lva-approval-modal");
+		await modal.waitForExist({ timeout: 20000 });
+		await modal.$("button.mod-cta").click();
+		await browser.waitUntil(async () => (await read("Checked/Mine.md")).includes("[[Checked/New/check-target]]"), { timeout: 20000, timeoutMsg: "the moved link of the checked note was not repointed" });
+		expect(await read("Checked/Other.md")).toContain("[[Checked/Gone/never-written]]");
+		await browser.waitUntil(async () => (await lastReply()).includes("Done, without the model"), { timeout: 20000, timeoutMsg: "the chat did not say what was changed" });
+		// Neither the check nor the fix was asked of the model.
+		expect(mock.chats.length).toBe(chats);
+	});
+
+	it("the right-click menus offer the plugin's entries, and Check this folder reports that folder", async function () {
+		await browser.executeObsidian(async ({ app }) => {
+			const text = "Enough words here that this note is not a stub at all, really quite a few of them in a row. ";
+			if (!app.vault.getAbstractFileByPath("Menus")) await app.vault.createFolder("Menus");
+			if (!app.vault.getFileByPath("Menus/First.md")) await app.vault.create("Menus/First.md", `${text}[[Menus/Second]]`);
+			if (!app.vault.getFileByPath("Menus/Second.md")) await app.vault.create("Menus/Second.md", `${text}[[Menus/First]] and back.`);
+		});
+		// The menu Obsidian builds for a file or folder, as a right-click in the file explorer asks for it.
+		const openMenu = (path: string) =>
+			browser.executeObsidian(({ app, obsidian }, p) => {
+				const file = app.vault.getAbstractFileByPath(p);
+				if (!file) throw new Error(`not in the vault: ${p}`);
+				const menu = new obsidian.Menu();
+				app.workspace.trigger("file-menu", menu, file, "file-explorer-context-menu");
+				menu.showAtPosition({ x: 60, y: 60 });
+				(window as unknown as { lvaTestMenu?: { hide(): void } }).lvaTestMenu = menu;
+				// Read at once as well: the titles are then known even if the menu were to close by itself.
+				return Array.from(document.querySelectorAll(".menu .menu-item-title")).map((el) => (el.textContent ?? "").trim());
+			}, path);
+		const closeMenu = async () => {
+			// hide() returns the menu, which the driver cannot send back: nothing is returned.
+			await browser.execute(() => {
+				(window as unknown as { lvaTestMenu?: { hide(): void } }).lvaTestMenu?.hide();
+			});
+			await browser.waitUntil(async () => !(await browser.$(".menu").isExisting()), { timeout: 10000, timeoutMsg: "the menu did not close" });
+		};
+		const titles = () => browser.execute(() => Array.from(document.querySelectorAll(".menu .menu-item-title")).map((el) => (el.textContent ?? "").trim()));
+		const lastReply = () =>
+			browser.execute(() => {
+				const all = document.querySelectorAll(".lva-assistant .lva-markdown");
+				return all.length ? (all[all.length - 1]?.textContent ?? "") : "";
+			});
+		const chats = mock.chats.length;
+
+		// A note: one line that opens the submenu, or, where this Obsidian has no submenus, the entries themselves.
+		const atOnce = await openMenu("Menus/First.md");
+		await browser.waitUntil(async () => [...atOnce, ...(await titles())].some((t) => t === "Local Vault Agent" || t === "Local Vault Agent: Check this note"), {
+			timeout: 20000,
+			timeoutMsg: "the note's menu has no entry of the plugin",
+		});
+		await closeMenu();
+
+		// A folder: one entry, and using it reports that folder in the chat.
+		await openMenu("Menus");
+		const entry = browser.$("//div[contains(concat(' ', normalize-space(@class), ' '), ' menu-item ')][.//div[contains(@class,'menu-item-title') and normalize-space(.)='Local Vault Agent: Check this folder']]");
+		await entry.waitForExist({ timeout: 20000 });
+		expect((await titles()).filter((t) => t.startsWith("Local Vault Agent"))).toEqual(["Local Vault Agent: Check this folder"]);
+		await entry.click();
+		await browser.waitUntil(async () => (await lastReply()).includes("Check of the folder Menus"), { timeout: 20000, timeoutMsg: "the check of the folder was not shown" });
+		expect(await lastReply()).toContain("checked 2 notes");
+		if (await browser.$(".menu").isExisting()) await closeMenu();
+		expect(mock.chats.length).toBe(chats);
+	});
+
+	it("related notes are listed and added without the model", async function () {
+		// A note that writes the name of another, which is the one reason that needs neither links nor an index.
+		const NOTE_PATH = "0 Related/Kite Design.md";
+		await browser.executeObsidian(async ({ app }, path) => {
+			if (!app.vault.getAbstractFileByPath("0 Related")) await app.vault.createFolder("0 Related");
+			if (!app.vault.getFileByPath(path)) await app.vault.create(path, "# Kite Design\n\nThe Wind Window decides where it flies.\n");
+			if (!app.vault.getFileByPath("0 Related/Wind Window.md")) await app.vault.create("0 Related/Wind Window.md", "Where a kite can fly, and where it cannot.\n");
+			// The command is about the open note.
+			const file = app.vault.getFileByPath(path);
+			if (file) await app.workspace.getLeaf(false).openFile(file, { active: true });
+		}, NOTE_PATH);
+		await browser.waitUntil(async () => (await browser.executeObsidian(({ app }) => app.workspace.getActiveFile()?.path ?? "")) === NOTE_PATH, {
+			timeout: 20000,
+			timeoutMsg: "the note was not opened",
+		});
+		const read = (path: string) => browser.executeObsidian(async ({ app }, p) => app.vault.adapter.read(p), path);
+		const lastReply = () =>
+			browser.execute(() => {
+				const all = document.querySelectorAll(".lva-assistant .lva-markdown");
+				return all.length ? (all[all.length - 1]?.textContent ?? "") : "";
+			});
+		const chats = mock.chats.length;
+
+		await browser.executeObsidianCommand("local-vault-agent:related-notes");
+		// The list is the plugin's own reply, and nothing is written yet.
+		await browser.waitUntil(async () => (await lastReply()).includes("Related notes for") && (await lastReply()).includes("this note mentions it"), {
+			timeout: 20000,
+			timeoutMsg: "the list of related notes was not shown",
+		});
+		expect(await lastReply()).toContain("0 Related/Wind Window");
+		expect(await read(NOTE_PATH)).not.toContain("## Related");
+
+		// The button of the latest reply, which by now is that list: an earlier reply's button is not it.
+		const add = browser.$("(//div[contains(@class,'lva-msg') and contains(@class,'lva-assistant')])[last()]//button[contains(@class,'lva-chip') and contains(normalize-space(.),'to Related') and not(@disabled)]");
+		await add.waitForExist({ timeout: 20000 });
+		await add.click();
+		const modal = browser.$(".lva-approval-modal");
+		await modal.waitForExist({ timeout: 20000 });
+		await modal.$("button.mod-cta").click();
+		await browser.waitUntil(async () => (await read(NOTE_PATH)).includes("## Related") && (await read(NOTE_PATH)).includes("- [[0 Related/Wind Window]]"), {
+			timeout: 20000,
+			timeoutMsg: "the link to the related note was not added under Related",
+		});
+		// Neither the list nor the link was asked of the model.
 		expect(mock.chats.length).toBe(chats);
 	});
 

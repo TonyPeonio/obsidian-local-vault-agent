@@ -3,6 +3,8 @@ import { DEFAULT_CONCEPT_FOLDERS } from "./concepts";
 import { allChecksOn, normalizeChecks, type GardenChecks } from "./garden-checks";
 import type { JobId } from "./scheduler";
 import type { Provider } from "./openai";
+import type { OutlineSize } from "./outline";
+import { DEFAULT_PASSAGES, normalizeOutlineSize, normalizePassages, normalizeSlowChanges, normalizeSpeedTest, type SlowChange, type SpeedTest } from "./slow-machine";
 
 export interface LocalVaultAgentSettings {
 	/** "ollama" (default) or an OpenAI-compatible server (LM Studio, llama.cpp, Jan, vLLM). */
@@ -76,6 +78,14 @@ export interface LocalVaultAgentSettings {
 	digestFolder: string;
 	/** When each scheduled job last ran (ms). */
 	jobRuns: Partial<Record<JobId, number>>;
+	/** The vault outline in the system prompt: "full", or "short" for half the share of the window. */
+	outlineSize: OutlineSize;
+	/** How many passages the search made before the first reply hands the model. */
+	preSearchPassages: number;
+	/** What "Set up for a slow machine" changed and has not been put back (old value and new, per setting); empty when it is not in place. */
+	slowMachine: SlowChange[];
+	/** What the last speed test measured, so the setup checklist can offer the set-up for a slow machine; null before the first test. */
+	speedTest: SpeedTest | null;
 }
 
 /** The current settings schema; `migrateSettings` brings older saved data up to it. */
@@ -139,6 +149,10 @@ export const DEFAULT_SETTINGS: LocalVaultAgentSettings = {
 	digestTime: "18:00",
 	digestFolder: "Digests",
 	jobRuns: {},
+	outlineSize: "full",
+	preSearchPassages: DEFAULT_PASSAGES,
+	slowMachine: [],
+	speedTest: null,
 };
 
 /**
@@ -159,6 +173,13 @@ export function migrateSettings(data: Partial<LocalVaultAgentSettings> | null): 
 	// The checks of /garden came with 0.11.0: settings saved before have none and keep every check
 	// on, as does a check a later version adds. Always a new object, never the defaults' own.
 	const settings: LocalVaultAgentSettings = { ...DEFAULT_SETTINGS, ...saved, jobRuns: { ...(saved.jobRuns ?? {}) }, gardenChecks: normalizeChecks(saved.gardenChecks) };
+	// The slow-machine set-up came with 0.12.0: settings saved before have a full outline, four
+	// passages and nothing to put back. What it changed is read back entry by entry, into a new
+	// array, so "Put it back" restores the same values after a restart.
+	settings.outlineSize = normalizeOutlineSize(saved.outlineSize);
+	settings.preSearchPassages = normalizePassages(saved.preSearchPassages);
+	settings.slowMachine = normalizeSlowChanges(saved.slowMachine);
+	settings.speedTest = normalizeSpeedTest(saved.speedTest);
 	// Saved settings from before the setup checklist existed: an install already in use, which
 	// must not get the first-run checklist on upgrade. A new install has no saved data yet.
 	if (data && saved.setupShown === undefined) settings.setupShown = true;

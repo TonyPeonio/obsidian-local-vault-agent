@@ -4,6 +4,7 @@ import { ApprovalModal } from "./approval-modal";
 import { BusyGate } from "./busy";
 import { CHAT_CAP, GARDEN_SECTIONS, LEGACY_SUGGESTIONS_NOTE, capReport, gardenFixes, gardenVault, planGardenAction, renderGardenChat, renderPlanResult, type GardenAction, type GardenPlan, type GardenReport, type GardenSection, type PlannedChange } from "./gardener";
 import { orphanModelPrompt, planOrphanLinks, proposeOrphanHomes, renderOrphanProposal, type OrphanHome, type OrphanProposal } from "./orphan-homes";
+import { planRelatedLinks, proposeRelated, renderRelated, type RelatedProposal } from "./related";
 import {
 	cloneMemory,
 	describeMemory,
@@ -25,6 +26,10 @@ import {
 	type GardenMemory,
 } from "./garden-memory";
 import { applyChecks, checkChangeReply, checksOff, checksWithFindings, describeChecks, normalizeChecks, withChecks, type GardenCheck } from "./garden-checks";
+import { folderPath, inScope, scopedReport, type GardenScope } from "./garden-scope";
+import { dailyNoteTest } from "./gardener";
+import { isNotePath, registerMenus } from "./menus";
+import type { OrphanOffer } from "./view";
 import { GistCache, type GistData, type GistStatus } from "./gists";
 import { SemanticIndex, weakMatchThreshold, type IndexData, type IndexManifest, type IndexStatus, type StoredFile } from "./index";
 import { ObsidianVault, excludedMessage, findEditorView } from "./obsidian-vault";
@@ -47,10 +52,14 @@ import { checksServerAtStartup, evaluateSetup, guessTier, serverProblem, type Ma
 import { editSelectionPrompt, processDailyNotesPrompt, reformatPrompt, summarizePrompt } from "./prompts";
 import { frontmatterText, keywordSearch } from "./search";
 import { DEFAULT_SETTINGS, SAMPLING, commandAllowedOn, isExcluded, migrateSettings, type LocalVaultAgentSettings } from "./settings";
+import { appliedLines, applySlowBundle, putBackLines, putBackSlowBundle } from "./slow-machine";
 import { describeVault, refreshDescription } from "./describe-vault";
 import { LocalVaultAgentSettingTab } from "./settings-tab";
 import { ALL_TOOLS } from "./tools";
 import type { ApprovalRequest, ChangeRecord, ChatMessage, LectureSource, NoteInfo, SearchHit, UsageInfo } from "./types";
+import { FIND_LIMIT, findLimit, foundKind, pathFilter, type FoundPassages } from "./found";
+import { weakMatch } from "./retrieval";
+import { WordIndex } from "./word-index";
 import { RevertError, UndoStack, describeChange, planRevert } from "./undo";
 import { AgentView, VIEW_TYPE } from "./view";
 
@@ -62,6 +71,8 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	client!: OllamaClient;
 	vault!: ObsidianVault;
 	index!: SemanticIndex;
+	/** Passage search by words for a vault without an embedding index; reads nothing until it is first asked (see `findPassages`). */
+	words!: WordIndex;
 	gists!: GistCache;
 	agent!: Agent;
 	/** One model job at a time: chat turns, quiz steps and scheduled jobs take this gate, and whoever holds it can be stopped. */
@@ -157,6 +168,8 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			},
 		);
 
+		this.words = new WordIndex(this.vault, { shouldIndex: (p) => p.endsWith(".md") && !isExcluded(p, this.settings.excludedFolders) });
+
 		this.chatPath = `${pluginDir}/chat.json`;
 		const gistPath = `${pluginDir}/gists.json`;
 		this.gists = new GistCache(
@@ -241,14 +254,8 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			vault: this.vault,
 			tools: ALL_TOOLS,
 			search: (q, limit) => this.hybridSearch(q, limit),
-			searchPassages: async (q, limit) => {
-				if (!this.index.ready) return [];
-				try {
-					return await this.index.searchPassages(q, limit);
-				} catch {
-					return [];
-				}
-			},
+			// By meaning and words with the embedding index, by words alone without it (see `findPassages`).
+			searchPassages: async (q, limit) => (await this.findPassages(q, { limit })).passages,
 			weakMatchBelow: () => weakMatchThreshold(this.settings.embeddingModel),
 			absentWords: (q) => this.index.absentWords(q),
 			approve: (req) => {
@@ -337,6 +344,15 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			callback: () => void this.forgetGardenLearningNotice(),
 		});
 		this.addCommand({
+			id: "check-current-note",
+			name: t("cmd.check"),
+			checkCallback: (checking) => {
+				if (!this.activeNote()) return false;
+				if (!checking) void this.checkNote();
+				return true;
+			},
+		});
+		this.addCommand({
 			id: "undo-last-change",
 			name: t("cmd.undoLast"),
 			checkCallback: (checking) => {
@@ -389,6 +405,15 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			},
 		});
 		this.addCommand({
+			id: "related-notes",
+			name: t("cmd.related"),
+			checkCallback: (checking) => {
+				if (!this.activeNote()) return false;
+				if (!checking) void this.relatedNotes();
+				return true;
+			},
+		});
+		this.addCommand({
 			id: "review-scheduled-changes",
 			name: t("cmd.review"),
 			checkCallback: (checking) => {
@@ -436,6 +461,22 @@ export default class LocalVaultAgentPlugin extends Plugin {
 				new Notice(s.lastError ? `Index error: ${s.lastError}` : `Indexed ${s.indexedFiles} notes.`);
 			},
 		});
+
+		// The right-click menus of a note, a folder and a selection (menus.ts). One submenu on desktop;
+		// on a phone the entries go into the menu itself, where a submenu is not known to open.
+		registerMenus(
+			this,
+			this.manifest.name,
+			{
+				ask: (path) => void this.askAboutNote(path),
+				check: (path) => void this.checkNote(null, path),
+				summarize: (path) => void this.summarizeNote(path),
+				checkFolder: (path) => void this.checkFolder(path),
+				askSelection: (selection, path) => void this.askAboutSelection(selection, path),
+				editSelection: (selection, path) => void this.editSelection(null, { selection, path }),
+			},
+			!Platform.isMobile,
+		);
 
 		// Keep the index in step with the vault. Debounce per path so a burst of edits to one
 		// note embeds once, while edits to different notes are all picked up. Ten seconds rather
@@ -500,6 +541,8 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			// `provider` was added in 0.8.0. `url` and `model` stay Ollama's: callers from before 0.8.0 copy them into
 			// their Ollama settings without looking at `provider`, so another server's model is not handed out (empty is skipped).
 			ollama: () => ({ url: this.settings.ollamaUrl, model: this.settings.provider === "ollama" ? this.settings.model : "", provider: this.settings.provider }),
+			// Added in 0.12.0, so optional for callers: passages of the notes for a query, without the chat model.
+			searchPassages: (query, opts) => this.searchPassagesForPlugins(query, opts),
 		};
 
 		// Scheduled jobs: checked every minute while Obsidian is open; the user's presence is a key or click.
@@ -628,7 +671,8 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	async askAboutSelection(selection: string, path: string | undefined): Promise<void> {
 		if (selection && path !== undefined && this.stopsOnExcluded(path)) return;
 		const view = await this.activateView();
-		view?.prefill(selection ? `About this selected text:\n"""\n${selection}\n"""\n\n` : "");
+		// Before what is being typed there, not in its place: the right-click menu is one click from outside the chat.
+		view?.prefill(selection ? `About this selected text:\n"""\n${selection}\n"""\n\n` : "", true);
 	}
 
 	private ollamaChecked = false;
@@ -753,12 +797,18 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		return file ? this.app.vault.getResourcePath(file) : null;
 	}
 
-	/** Asks for an instruction and has the agent rewrite the selected text (command and /edit). */
-	async editSelection(view?: AgentView | null): Promise<void> {
-		const editorView = this.activeEditorView();
-		const selection = editorView?.editor.getSelection() ?? "";
-		const file = editorView?.file;
-		if (!file || !selection.trim()) {
+	/**
+	 * Asks for an instruction and has the agent rewrite the selected text (command and /edit).
+	 * `from` is the selection and its note when they are known already: the editor's right-click
+	 * menu acts on the editor that was clicked in.
+	 */
+	async editSelection(view?: AgentView | null, from?: { selection: string; path: string | undefined }): Promise<void> {
+		const editorView = from ? null : this.activeEditorView();
+		const selection = from ? from.selection : (editorView?.editor.getSelection() ?? "");
+		const file = from ? (from.path === undefined ? null : { path: from.path }) : editorView?.file;
+		// Only a note is edited this way: the model's edit goes to a markdown file, and an editor that
+		// is not a note's (a card on a canvas) has none.
+		if (!file || !isNotePath(file.path) || !selection.trim()) {
 			new Notice("Select some text in a note first.");
 			return;
 		}
@@ -854,6 +904,86 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			this.gardenMemory = draft;
 			await this.saveGardenMemory();
 		}
+	}
+
+	/**
+	 * "Check this note" (/check, the command, the right-click menu): the checks of /garden for one
+	 * note, in the chat, without the model. `path` is the note that was right-clicked; without it
+	 * the open note is meant.
+	 */
+	async checkNote(view?: AgentView | null, path?: string): Promise<void> {
+		const note = path ?? this.activeNote()?.path;
+		if (note === undefined) {
+			new Notice(t("notice.check.noNote"), 8000);
+			return;
+		}
+		if (!/\.md$/i.test(note)) {
+			new Notice(t("notice.check.notNote"), 8000);
+			return;
+		}
+		if (this.stopsOnExcluded(note)) return;
+		await this.checkScope({ kind: "note", path: note, daily: dailyNoteTest(this.dailyFolder)(note) }, view);
+	}
+
+	/** "Check this folder" (the right-click menu): the report of /garden for the notes of one folder, at any depth. */
+	async checkFolder(path: string, view?: AgentView | null): Promise<void> {
+		// The rule of every command: aimed at an excluded folder it does nothing, and a notice says why.
+		if (this.dailyFolderExcluded(path)) {
+			new Notice(t("notice.excludedFolder"), 8000);
+			return;
+		}
+		await this.checkScope({ kind: "folder", path: folderPath(path) }, view);
+	}
+
+	/**
+	 * The report of /garden restricted to one note or folder (garden-scope.ts): the same analysis of
+	 * the whole vault, the same checks, excluded folders and memory of what was turned down, the same
+	 * rendering, buttons and diffs. Unlike /garden it is not recorded as a report that was shown: the
+	 * counts of what was seen and the report the next /garden compares itself with stay as they are.
+	 * What is approved or rejected from its buttons is learned from like any other fix.
+	 */
+	private async checkScope(scope: GardenScope, view?: AgentView | null): Promise<void> {
+		const hasIndex = this.settings.semanticSearch && this.index.ready;
+		const conventions = this.settings.conventionsNote.trim() ? this.vault.resolve(this.settings.conventionsNote) : null;
+		// The same boundary as the report: excluded folders, and the conventions note.
+		const exclude = (p: string) => isExcluded(p, this.settings.excludedFolders) || p === conventions;
+		const notes = this.vault.listNotes().filter((n) => !exclude(n.path) && n.path !== LEGACY_SUGGESTIONS_NOTE && inScope(scope, n.path)).length;
+		if (notes === 0) {
+			new Notice(t(scope.kind === "note" ? "notice.check.leftOut" : "notice.check.emptyFolder"), 8000);
+			return;
+		}
+		const target = view ?? (await this.activateView());
+		if (!target) return;
+		const checks = normalizeChecks(this.settings.gardenChecks);
+		const raw = await gardenVault(this.vault, {
+			dailyFolder: this.dailyFolder,
+			inboxHeading: this.settings.dailyInboxHeading,
+			exclude,
+			noteVectors: hasIndex ? this.index.noteVectors() : undefined,
+			// Cut after the scope, the memory and the checks were applied (`scopedReport`).
+			uncapped: true,
+		});
+		// On a copy without what was learned about folders that are excluded now; nothing is written to it.
+		let memory: GardenMemory | null = null;
+		if (this.settings.gardenLearning) {
+			memory = cloneMemory(this.gardenMemory);
+			pruneExcluded(memory, (p) => isExcluded(p, this.settings.excludedFolders));
+		}
+		const { report, said } = scopedReport(raw, scope, { notes, checks, memory, exists: (p) => this.vault.resolveFile(p) !== null, cap: CHAT_CAP, cut: capReport });
+		let markdown = renderGardenChat(report, { hasIndex, learned: said, off: checksOff(checks), scope });
+		let fixes = gardenFixes(report);
+		// One note that is an orphan: where it belongs is said at once, in place of the button that would say it.
+		let homes: OrphanOffer | undefined;
+		if (scope.kind === "note" && report.orphans.length > 0) {
+			const proposed = await this.proposeOrphanLinks(report);
+			homes = proposed;
+			markdown += `\n\n${proposed.markdown}`;
+			fixes = fixes.filter((f) => f.action !== "orphans");
+		}
+		await target.showGardenReport(markdown, fixes, report, false, checksWithFindings(report, CHAT_CAP).filter((c) => c !== "moved"), {
+			user: scope.kind === "note" ? `Check this note: [[${scope.path.replace(/\.md$/i, "")}]]` : `Check this folder: ${scope.path || "/"}`,
+			homes,
+		});
 	}
 
 	/**
@@ -973,6 +1103,44 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		return this.applyGardenPlan(await planOrphanLinks(this.vault, homes, { noMention }), turn, chat);
 	}
 
+	/**
+	 * "/related" and "Related notes for this note": up to five notes close to the open one, each with
+	 * its reason, as a reply in the chat with a button that adds them under the note's Related
+	 * section. Worked out from the vault (related.ts); no model is asked and nothing is changed here.
+	 */
+	async relatedNotes(view?: AgentView | null): Promise<void> {
+		const file = this.activeNote();
+		if (!file) {
+			new Notice("Open a note first.");
+			return;
+		}
+		if (this.stopsOnExcluded(file.path)) return;
+		const target = view ?? (await this.activateView());
+		if (!target) return;
+		const out = await this.proposeRelatedNotes(file.path);
+		await target.showRelated(out.markdown, out.proposal);
+	}
+
+	/** The list for one note and how the chat shows it. Reads the vault and what was turned down; writes nothing. */
+	async proposeRelatedNotes(path: string): Promise<{ markdown: string; proposal: RelatedProposal }> {
+		const hasIndex = this.settings.semanticSearch && this.index.ready;
+		const conventions = this.settings.conventionsNote.trim() ? this.vault.resolve(this.settings.conventionsNote) : null;
+		const proposal = await proposeRelated(this.vault, path, {
+			dailyFolder: this.dailyFolder,
+			// The same boundary as the report: excluded folders, and the conventions note.
+			exclude: (p) => isExcluded(p, this.settings.excludedFolders) || p === conventions,
+			noteVectors: hasIndex ? this.index.noteVectors() : undefined,
+			// A note the user turned down for this one is not listed again, while what they do with suggestions is learned from.
+			dismissed: this.settings.gardenLearning ? new Set(this.gardenMemory.dismissed.map((d) => d.key)) : undefined,
+		});
+		return { markdown: renderRelated(proposal), proposal };
+	}
+
+	/** "Add these N to Related" under that list: one diff of the note, approved, recorded for undo and learned from like the other fixes without the model. */
+	async applyRelatedLinks(note: string, others: string[], turn: number, chat?: string): Promise<string> {
+		return this.applyGardenPlan(await planRelatedLinks(this.vault, note, others), turn, chat);
+	}
+
 	/** Shows each planned change as a diff, applies the approved ones, records them for undo under `turn`, and learns from what was approved or rejected. */
 	private async applyGardenPlan(plan: GardenPlan, turn: number, chat?: string): Promise<string> {
 		const applied: PlannedChange[] = [];
@@ -1027,9 +1195,20 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			new Notice("Open a markdown note first.");
 			return;
 		}
-		if (this.stopsOnExcluded(file.path)) return;
+		await this.summarizeNote(file.path, view);
+	}
+
+	/** The same for a note named by its path (the right-click menu): the note that was clicked, not the open one. */
+	async summarizeNote(path: string, view?: AgentView | null): Promise<void> {
+		if (this.stopsOnExcluded(path)) return;
 		const target = view ?? (await this.activateView());
-		await target?.send(summarizePrompt(file.path));
+		await target?.send(summarizePrompt(path));
+	}
+
+	/** "Ask about this note" in the right-click menu: the chat with the note attached, as the public API's openChatAbout does it. */
+	async askAboutNote(path: string): Promise<void> {
+		if (this.stopsOnExcluded(path)) return;
+		await this.openChatAbout(path);
 	}
 
 	async undoLast(): Promise<void> {
@@ -1210,8 +1389,9 @@ export default class LocalVaultAgentPlugin extends Plugin {
 					serverError = (err as Error).message;
 					log.warn(`Setup: ${serverError}`);
 				}
-				return evaluateSetup({ provider: this.settings.provider, models, serverError, chatModel: this.settings.model, embeddingModel: this.settings.embeddingModel, semanticSearch: this.settings.semanticSearch, index: this.index.status(), notes: this.vault.listNotes().length, tier });
+				return evaluateSetup({ provider: this.settings.provider, models, serverError, chatModel: this.settings.model, embeddingModel: this.settings.embeddingModel, semanticSearch: this.settings.semanticSearch, index: this.index.status(), notes: this.vault.listNotes().length, tier, slow: this.settings });
 			},
+			slowMachine: (apply) => (apply ? this.setUpForSlowMachine() : this.putBackSlowMachine()),
 			pull: async (model, onProgress) => {
 				log.info(`Pulling ${model}`);
 				await this.client.pull(model, onProgress);
@@ -1234,6 +1414,30 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			},
 			trySample: () => this.trySample(),
 		}).open();
+	}
+
+	/**
+	 * "Set up for a slow machine", pressed in the speed test's result or in the setup checklist: a
+	 * smaller context window, a short vault outline and three passages from the first search, each
+	 * only where the setting is larger. Returns what this press changed, one line each (old value →
+	 * new value); the old values are saved with the settings. Never called by the plugin itself.
+	 */
+	async setUpForSlowMachine(): Promise<string[]> {
+		const changed = applySlowBundle(this.settings);
+		if (changed.length > 0) await this.saveSettings();
+		const lines = appliedLines(changed, this.settings);
+		log.info(lines.join(" "));
+		return lines;
+	}
+
+	/** "Put it back": every setting still at what the set-up made it gets its old value; one changed by hand since is left alone. */
+	async putBackSlowMachine(): Promise<string[]> {
+		const had = this.settings.slowMachine.length > 0;
+		const result = putBackSlowBundle(this.settings);
+		if (had) await this.saveSettings();
+		const lines = putBackLines(result);
+		log.info(lines.join(" "));
+		return lines;
 	}
 
 	/**
@@ -1321,7 +1525,8 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			return;
 		}
 		const view = await this.activateView();
-		view?.prefill(`About [[${resolved.replace(/\.md$/i, "")}]]: `);
+		// A question half typed in the message box stays, after the note's name.
+		view?.prefill(`About [[${resolved.replace(/\.md$/i, "")}]]: `, true);
 	}
 
 	/** Shows the diff, writes on approval, records the change. Returns whether it was written. */
@@ -1756,6 +1961,8 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			},
 			autoContinue: s.autoContinue,
 			preSearch: s.preSearch,
+			preSearchPassages: s.preSearchPassages,
+			outlineSize: s.outlineSize,
 			extraSystemPrompt: s.extraSystemPrompt,
 			citations: s.citations,
 			answerLanguage: s.answerLanguage,
@@ -1805,11 +2012,71 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		});
 	}
 
+	/**
+	 * The passages of the notes that match a query, found by the plugin itself: no chat model is
+	 * loaded or asked. With the embedding index holding the vault they are ranked by meaning and
+	 * words together, which asks the embedding model for one vector. Without it (no embedding model,
+	 * semantic search off, a server that does not answer), while it is still being built or rebuilt
+	 * (it then holds a part of the vault, and a search of that part would miss the rest without
+	 * saying so), and when `wordsOnly` says the embedding model must not be asked either, they are
+	 * ranked by their words alone, over the whole vault; `kind` says which it was. Notes in excluded
+	 * folders are never searched: both ways ask the test the index asks. `paths` narrows the search
+	 * to those notes or folders.
+	 *
+	 * `closeOnly` is for a search whose passages are shown as the answer (`/find`, another plugin):
+	 * a search by meaning returns its nearest passages however far they are, so passages that are no
+	 * close match (`weakMatch`) are not returned; the words decide then, and nothing is found when
+	 * no note has them. The agent's own search leaves it off: the model is given the passages with
+	 * the remark that none is close.
+	 */
+	async findPassages(query: string, opts: { limit?: number; paths?: string[]; wordsOnly?: boolean; closeOnly?: boolean } = {}): Promise<FoundPassages> {
+		const q = query.trim();
+		if (!q) return { passages: [], kind: "words" };
+		const limit = findLimit(opts.limit);
+		const only = pathFilter(opts.paths);
+		const within = only ? { only } : {};
+		const whole = this.index.whole;
+		// Once the embedding index holds the vault, what was read for the words alone is let go.
+		if (whole && this.words.size > 0) this.words.clear();
+		if (whole && !opts.wordsOnly) {
+			try {
+				const passages = await this.index.searchPassages(q, limit, 3, undefined, within);
+				const far = opts.closeOnly === true && weakMatch(passages, weakMatchThreshold(this.settings.embeddingModel), q);
+				if (passages.length && !far) return { passages, kind: foundKind(passages) };
+			} catch {
+				// The embedding model is not answering: by words.
+			}
+		}
+		// The sections the embedding index already holds are searched where they are; a vault without
+		// that index, or with one that does not hold it yet, is read once for its words and kept in
+		// step from then on.
+		const passages = whole ? await this.index.searchWords(q, limit, 3, within) : await this.words.search(q, limit, 3, within);
+		return { passages, kind: "words" };
+	}
+
+	/**
+	 * The public API's `searchPassages`: what `/find` finds, for another plugin. Never asks the chat
+	 * model. While a chat turn or a scheduled job has it, the embedding model is not asked either
+	 * (on a small machine that request would wait for the answer being written, or push the chat
+	 * model out of memory), so the passages are then found by their words. `score` is between 0 and
+	 * 1, higher is better, and the two kinds of search score differently: found by meaning and
+	 * words it is the passage's similarity to the query by meaning alone (a cosine), while the
+	 * order also counts the words, so the scores need not fall down the list; found by words it is
+	 * the share of the query's words the passage has.
+	 */
+	async searchPassagesForPlugins(query: string, opts?: { paths?: string[]; limit?: number }): Promise<{ path: string; heading: string; text: string; score: number }[]> {
+		if (typeof query !== "string") return [];
+		const found = await this.findPassages(query, { paths: opts?.paths, limit: findLimit(opts?.limit, FIND_LIMIT), wordsOnly: this.busy.busy, closeOnly: true });
+		return found.passages.map((p) => ({ path: p.path, heading: p.heading, text: p.text, score: p.score }));
+	}
+
 	async hybridSearch(query: string, limit: number): Promise<SearchHit[]> {
 		// With an index: the notes whose best passage matches best, by meaning and by words together
 		// (on the retrieval benchmark the right note came first for 93% of questions; fusing the
 		// ranks of an embedding search and a keyword scan, as before 0.9.0, managed 58%).
-		if (this.index.ready) {
+		// Only once the index holds the vault: while it is being built it holds a part, and the notes
+		// of that part would be returned as if the rest had nothing (see `SemanticIndex.whole`).
+		if (this.index.whole) {
 			try {
 				const hits = await this.index.searchNotes(query, limit);
 				if (hits.length) return hits;
@@ -1844,7 +2111,11 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			await leaf.setViewState({ type: VIEW_TYPE, active: true });
 		}
 		await workspace.revealLeaf(leaf);
-		return leaf.view instanceof AgentView ? leaf.view : null;
+		if (!(leaf.view instanceof AgentView)) return null;
+		// A panel opened just now is still reading the saved chat: whatever the caller sends or shows
+		// next must come after it, not race it (the saved conversation was lost, or drawn twice).
+		await leaf.view.whenRestored();
+		return leaf.view;
 	}
 
 	async loadSettings(): Promise<void> {

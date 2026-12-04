@@ -207,6 +207,16 @@ function headingSubpath(h: string): string {
 	return h.replace(/[#|^[\]]/g, " ").replace(/\s+/g, " ").trim();
 }
 
+/**
+ * Where a click on a found passage goes: the note, at the heading the passage sits under
+ * (`Folder/Note#Heading`, the form `openLinkText` takes), or the note alone when it has none.
+ */
+export function headingTarget(path: string, heading: string): string {
+	const target = path.replace(/\.md$/i, "");
+	const sub = headingSubpath(heading);
+	return sub ? `${target}#${sub}` : target;
+}
+
 /** The wikilink to one paragraph: by block id when there is one, else by its heading. */
 export function passageLink(path: string, p: Paragraph, id: string | null): string {
 	const target = path.replace(/\.md$/i, "");

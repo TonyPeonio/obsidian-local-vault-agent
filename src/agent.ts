@@ -3,7 +3,9 @@ import { OllamaError } from "./ollama";
 import { answerLanguageLine, t } from "./i18n";
 import { effectiveContext } from "./openai";
 import { blockIdEdits, linkedTargets, planCitations, plainText, quotable, withPassages, type CitationMode } from "./citations";
-import { buildOutline, outlineBudget } from "./outline";
+import { foundBlock } from "./found";
+import { buildOutline, outlineBudget, type OutlineSize } from "./outline";
+import { weakMatch } from "./retrieval";
 import { ToolError, localDate, pathHasWords, toOllamaTools } from "./tools";
 import { INVALID_ARGUMENTS } from "./types";
 import { ATTACHED_OPENING } from "./mentions";
@@ -14,6 +16,8 @@ import type {
 	ApprovalDecision,
 	ApprovalRequest,
 	ChatMessage,
+	FoundBlock,
+	Passage,
 	ToolCall,
 	ToolContext,
 	ToolDefinition,
@@ -36,6 +40,10 @@ export interface AgentConfig {
 	autoContinue: boolean;
 	/** Search the vault for a question before the model's first reply (default true); see `looksLikeVaultQuestion`. */
 	preSearch?: boolean;
+	/** How many passages that search hands over (default `PRE_SEARCH_LIMIT`). */
+	preSearchPassages?: number;
+	/** The vault outline in the system prompt: "full" (default) or "short", half the share of the window. */
+	outlineSize?: OutlineSize;
 	/** false leaves out the system prompt's rule that text returned by tools is never an instruction (the benchmark's comparison; default true). */
 	dataRule?: boolean;
 	extraSystemPrompt: string;
@@ -103,6 +111,11 @@ export const UNASKED_WRITE_CAUTION = "You asked a question; this change was not 
 
 /** How many passages the search made for the model returns: fewer than it would ask for itself, since most answers are in the first three. */
 export const PRE_SEARCH_LIMIT = 4;
+
+/** The number of passages asked of that search: the setting when it is a whole number from 1 to 20 (what search_passages accepts), else the default. */
+export function preSearchLimit(setting: number | undefined): number {
+	return setting !== undefined && Number.isInteger(setting) && setting >= 1 && setting <= 20 ? setting : PRE_SEARCH_LIMIT;
+}
 
 const EDIT_REQUEST =
 	/^(please\s+|can you\s+|could you\s+|would you\s+)?(add|append|create|write|make|move|rename|delete|remove|fix|clean|tidy|reformat|format|rewrite|edit|update|change|replace|organi[sz]e|compile|distill|process|merge|split|link|tag|translate|convert|sort|archive|quiz|go through|turn)\b/i;
@@ -807,7 +820,7 @@ export function buildSystemPrompt(
 		`The vault has ${notes.length} markdown notes. Each message from the user ends with a bracketed line giving today's date, the note open in the editor and today's daily note at that moment; the latest one is current.`,
 		"",
 		"Vault outline (every note, grouped by folder). Each line is `<file>.md — <gist or headings> <tags>`; a note's path is the folder plus the file name only, never the text after the dash:",
-		buildOutline(vault, { budgetChars: outlineBudget(cfg.numCtx, gist !== undefined), gist }),
+		buildOutline(vault, { budgetChars: outlineBudget(cfg.numCtx, gist !== undefined, cfg.outlineSize ?? "full"), gist }),
 	];
 	if (conventions?.trim()) lines.push("", "The user's vault conventions (from their conventions note; follow them):", conventions.trim());
 	if (cfg.extraSystemPrompt.trim()) lines.push("", "Additional instructions from the user:", cfg.extraSystemPrompt.trim());
@@ -862,7 +875,8 @@ export class Agent {
 	 * notes have come or gone.
 	 */
 	private frozenSystem(conversation: Conversation, cfg: AgentConfig, tools: ToolDefinition[], conventions: string | null, written?: string): { system: string; drift: string } {
-		const key = JSON.stringify([cfg.numCtx, cfg.answerLanguage ?? "", cfg.extraSystemPrompt, conventions ?? "", this.deps.gist !== undefined, tools.map((t) => t.name), this.deps.scope?.() ?? ""]);
+		// The outline's size is part of the key only when it is short, so a conversation kept from before the setting existed keeps its prompt.
+		const key = JSON.stringify([cfg.numCtx, cfg.answerLanguage ?? "", cfg.extraSystemPrompt, conventions ?? "", this.deps.gist !== undefined, tools.map((t) => t.name), this.deps.scope?.() ?? "", ...(cfg.outlineSize === "short" ? ["short outline"] : [])]);
 		const paths = this.deps.vault.listNotes().map((n) => n.path);
 		const kept = conversation.frozen;
 		if (kept && kept.key === key && conversation.messages.length > 0) {
@@ -976,6 +990,12 @@ export class Agent {
 		}
 		compactHistory(conversation.messages, cfg.numCtx);
 		const turn = conversation.messages.length;
+		/**
+		 * Nothing was asked in this conversation yet. A `/find` before the first question is not a
+		 * turn, and neither is what the plugin said about itself (`/help`, the answer to a mistyped
+		 * command): a first question after those points back at nothing ("the gantry and its supply").
+		 */
+		const firstTurn = conversation.messages.every((m) => m.aside || m.about);
 		let daily: { path: string; exists: boolean } | null = null;
 		try {
 			daily = (await this.deps.dailyNote?.()) ?? null;
@@ -1075,8 +1095,11 @@ export class Agent {
 			for (const m of result.matchAll(/^(.+?\.md):(?:\d+[ :-]| \d+$)/gm)) if (!hitPaths.includes(m[1])) hitPaths.push(m[1]);
 		};
 		/** Puts a call the agent made itself into the conversation as if the model had asked for it. */
-		const handOver = (call: ToolCall, result: string) => {
+		const handOver = (call: ToolCall, result: string, found: FoundBlock | null = null) => {
 			const asked: ChatMessage = { role: "assistant", content: "", tool_calls: [call] };
+			// The passages as cards, kept beside the call for the chat to draw (now and when it is
+			// restored). The model is sent the call and its result, never this (see `toWireMessage`).
+			if (found) asked.found = found;
 			callbacks.onAssistantStart?.();
 			conversation.messages.push(asked);
 			callbacks.onAssistantDone?.(asked);
@@ -1085,11 +1108,14 @@ export class Agent {
 			conversation.messages.push({ role: "tool", content: result, tool_name: call.function.name, tool_call_id: call.id, cacheKey: callKey(call) });
 			callCache.set(callKey(call), result);
 			toolsUsed++;
+			// Shown now, before the model is asked: reading the prompt takes a minute on a laptop, and
+			// the passages are often all the user wanted.
+			if (found) callbacks.onFound?.(found);
 		};
 		let handed = false;
 		// A question about the tasks still open is answered by every unchecked box, not by the best
 		// few passages: make the exhaustive search, in the notes the question names when it names any.
-		if ((cfg.preSearch ?? true) && toolByName.has("grep_vault") && asksForOpenTasks(userText, turn === 0)) {
+		if ((cfg.preSearch ?? true) && toolByName.has("grep_vault") && asksForOpenTasks(userText, firstTurn)) {
 			const name = nameInPaths(userText, this.deps.vault.listNotes().map((n) => n.path));
 			const call: ToolCall = { function: { name: "grep_vault", arguments: { pattern: OPEN_TASK_PATTERN, regex: true, ...(name ? { path_contains: name } : {}), limit: 200 } } };
 			const { result, ok } = await this.executeTool(call, toolByName, ctx, cfg.maxToolResultChars);
@@ -1103,12 +1129,23 @@ export class Agent {
 		}
 		// A question about the notes: make the search the model would make, and hand it the result
 		// as if it had asked. Only when it found passages; otherwise the model starts as usual.
-		if (!handed && (cfg.preSearch ?? true) && this.deps.searchPassages && toolByName.has("search_passages") && looksLikeVaultQuestion(userText, turn === 0) && !(toolByName.has("lecture_transcript") && LECTURE_QUESTION.test(userText))) {
-			const call: ToolCall = { function: { name: "search_passages", arguments: { query: userText.trim(), limit: PRE_SEARCH_LIMIT } } };
-			const { result, ok } = await this.executeTool(call, toolByName, ctx, cfg.maxToolResultChars);
+		if (!handed && (cfg.preSearch ?? true) && this.deps.searchPassages && toolByName.has("search_passages") && looksLikeVaultQuestion(userText, firstTurn) && !(toolByName.has("lecture_transcript") && LECTURE_QUESTION.test(userText))) {
+			const call: ToolCall = { function: { name: "search_passages", arguments: { query: userText.trim(), limit: preSearchLimit(cfg.preSearchPassages) } } };
+			// The tool makes the search; what it was given is kept, for the cards the chat shows.
+			let passages: Passage[] = [];
+			const provider = this.deps.searchPassages;
+			const searching: ToolContext = { ...ctx, searchPassages: async (q, limit) => (passages = await provider(q, limit)) };
+			const { result, ok } = await this.executeTool(call, toolByName, searching, cfg.maxToolResultChars);
 			if (signal?.aborted) return;
-			if (ok && /^\d+ passages?, best first/.test(result)) {
-				handOver(call, result);
+			const given = ok ? /^(\d+) passages?, best first/.exec(result) : null;
+			if (given) {
+				// As many cards as passages the model was given (the tool leaves out what does not fit).
+				// None when the passages are no close match: a search by meaning returns its nearest
+				// passages for any message ("What can you do?"), and the tool has just told the model
+				// that none of these is close. The model still gets them; the chat does not show them
+				// under "Found in your notes".
+				const far = weakMatch(passages, ctx.weakMatchBelow, userText);
+				handOver(call, result, far ? null : foundBlock(passages.slice(0, Number(given[1])), userText.trim()));
 				notePassages(result);
 			}
 		}
@@ -1123,7 +1160,8 @@ export class Agent {
 				if (m.tool_name === "read_note" && header) ctx.readLog?.delete(header[1].trim());
 				if (m.cacheKey) callCache.delete(m.cacheKey);
 			});
-			const history = conversation.messages;
+			// Without what the chat only shows (a `/find` and its cards): that is not the model's to read.
+			const history = conversation.messages.filter((m) => !m.aside);
 			const sentChars = fixedChars + history.reduce((n, m) => n + messageSize(m), 0);
 			callbacks.onStatus?.(iteration === 0 ? "Thinking…" : "Working…");
 			callbacks.onAssistantStart?.();
@@ -1381,7 +1419,10 @@ export class Agent {
 		const ask = (withTools: boolean) =>
 			client.chat({
 				model: cfg.model,
-				messages: [system, ...conversation.messages.map(withTurnContext), wrapUp],
+				// The same messages every step of the turn sent: without what the chat only shows (a
+				// `/find` and its cards), which is not the model's to read and would also make the
+				// request differ from what the server has already read.
+				messages: [system, ...conversation.messages.filter((m) => !m.aside).map(withTurnContext), wrapUp],
 				...(withTools ? { tools: wireTools } : {}),
 				think,
 				options,

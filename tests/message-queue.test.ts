@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MessageQueue, queuePreview, restoredDraft } from "../src/message-queue";
+import { MessageQueue, queuePreview, restoredDraft, withDraft } from "../src/message-queue";
 
 describe("MessageQueue", () => {
 	it("sends in the order the messages were queued", () => {
@@ -70,5 +70,15 @@ describe("restoredDraft and queuePreview", () => {
 		const long = queuePreview("word ".repeat(100), 40);
 		expect(long.length).toBeLessThanOrEqual(40);
 		expect(long.endsWith("…")).toBe(true);
+	});
+
+	it("puts what a command adds before a message that is being typed, and loses neither", () => {
+		expect(withDraft("About [[Plan]]: ", "what is still open?")).toBe("About [[Plan]]: what is still open?");
+		expect(withDraft('About this selected text:\n"""\nGT2 belts\n"""\n\n', "are these the right ones?")).toBe('About this selected text:\n"""\nGT2 belts\n"""\n\nare these the right ones?');
+		// Nothing typed: the new text alone. Nothing to add, or added already: the draft alone.
+		expect(withDraft("About [[Plan]]: ", "")).toBe("About [[Plan]]: ");
+		expect(withDraft("About [[Plan]]: ", " \n")).toBe("About [[Plan]]: ");
+		expect(withDraft("", "half a sentence")).toBe("half a sentence");
+		expect(withDraft("About [[Plan]]: ", "About [[Plan]]: what is still open?")).toBe("About [[Plan]]: what is still open?");
 	});
 });
