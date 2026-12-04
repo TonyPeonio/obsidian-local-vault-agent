@@ -3,6 +3,7 @@ import {
 	CHAT_CAP,
 	LEGACY_SUGGESTIONS_NOTE,
 	countWordOccurrences,
+	findMention,
 	gardenFixes,
 	gardenVault,
 	maskProse,
@@ -15,6 +16,7 @@ import {
 	renderPlanResult,
 	type GardenReport,
 } from "../src/gardener";
+import { orphanModelPrompt } from "../src/orphan-homes";
 import { FakeVault } from "./fakes";
 
 function vaultWithProblems(): FakeVault {
@@ -134,6 +136,29 @@ describe("unlinked mentions", () => {
 		expect(mentionName("HighFold2")).toEqual({ name: "HighFold2", exact: true });
 		// Ordinary single words, whatever their case, and dates.
 		for (const n of ["Classes", "Bioinformatics", "PROPERTIES", "README", "2026-10-01", "2026-10-01 Standup", "Notes"]) expect(mentionName(n)).toBeNull();
+	});
+
+	it("a tag that carries the name is not a mention, and linking never rewrites it", async () => {
+		const name = { name: "LitTriage", exact: true };
+		expect(findMention("#LitTriage", name)).toBeNull();
+		expect(findMention("Filed as #reading/LitTriage and #LitTriage/later.", name)).toBeNull();
+		expect(findMention("see #LitTriage and LitTriage", name)).toEqual({ at: 19, text: "LitTriage" });
+		expect(findMention("see #project-notes", { name: "project-notes", exact: false })).toBeNull();
+		// Blanked at the same length, so offsets hold; a heading and a # that starts no tag are as before.
+		const note = "# LitTriage\n\nTagged #LitTriage, issue # LitTriage.\n";
+		expect(maskProse(note)).toHaveLength(note.length);
+		expect(findMention(note, name)).toEqual({ at: note.lastIndexOf("LitTriage"), text: "LitTriage" });
+		// An emoji or a combining mark (a decomposed é) is part of a tag too, and is blanked at its length in UTF-16 units.
+		for (const tag of ["#📚/LitTriage", "#🌱LitTriage", "#café/LitTriage", "#👩‍🔬/LitTriage", "#❤️/LitTriage"]) {
+			expect(findMention(tag, name), tag).toBeNull();
+			expect(findMention(`Filed as ${tag}.`, name), tag).toBeNull();
+			const text = `Tagged ${tag}, then LitTriage.`;
+			expect(maskProse(text), tag).toHaveLength(text.length);
+			expect(findMention(text, name), tag).toEqual({ at: text.lastIndexOf("LitTriage"), text: "LitTriage" });
+		}
+		const long ="Enough words that this note is not a stub at all, really quite a few of them here.";
+		const vault = new FakeVault({ "Personal/LitTriage.md": long, "Reading.md": `${long} Sorted with #LitTriage.` });
+		expect((await gardenVault(vault)).mentions).toEqual([]);
 	});
 
 	it("leaves out the folder's own note, notes already linked, shared names and ordinary words", async () => {
@@ -307,17 +332,23 @@ describe("gardenFixes", () => {
 		const fixes = gardenFixes(r);
 		// The broken link has no note to point at and stubs get no action.
 		expect(fixes.map((f) => f.action)).toEqual(["inboxes", "link-mentions", "orphans"]);
-		expect(fixes.filter((f) => f.prompt).map((f) => f.action)).toEqual(["orphans"]);
+		// Since 0.11.0 the homes of orphans are worked out from the vault (orphan-homes.ts): that button carries no prompt either.
+		expect(fixes.filter((f) => f.prompt).map((f) => f.action)).toEqual([]);
 		expect(fixes.find((f) => f.action === "link-mentions")!.label).toBe("Link 2 mentions");
 	});
 
-	it("never asks for tasks, and only asks for a proposal", () => {
+	it("never asks for tasks, and only asks for a proposal", async () => {
 		const fixes = gardenFixes({ ...EMPTY, orphans: ["D.md"], duplicates: [{ a: "A.md", b: "C.md", score: 0.8, identical: false }] });
 		expect(fixes.map((f) => f.action)).toEqual(["review-similar", "orphans"]);
-		for (const f of fixes) {
-			expect(f.prompt).toContain("Never add checkboxes, tasks or TODO items");
-			expect(f.prompt).toContain("Change nothing yet");
-			expect(f.prompt).not.toMatch(/\[ \]/);
+		// The two prompts there are since 0.11.0: similar notes, and the question about the orphans
+		// nothing in the vault places (the button for orphans itself asks the model nothing).
+		expect(fixes.find((f) => f.action === "orphans")!.prompt).toBeUndefined();
+		const vault = new FakeVault({ "D.md": "A note nothing links to.", "E.md": "x" });
+		const ask = await orphanModelPrompt(vault, { homes: [], homeless: ["D.md"], settled: [], withheld: 0, semantic: false, candidates: { "D.md": ["E.md"] } });
+		for (const prompt of [fixes.find((f) => f.action === "review-similar")!.prompt, ask!.prompt]) {
+			expect(prompt).toContain("Never add checkboxes, tasks or TODO items");
+			expect(prompt).toContain("Change nothing yet");
+			expect(prompt).not.toMatch(/\[ \]/);
 		}
 	});
 

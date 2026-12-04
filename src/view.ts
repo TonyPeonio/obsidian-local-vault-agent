@@ -8,7 +8,9 @@ import { recordOutcomes, restoredCards, type ToolOutcome } from "./chat-restore"
 import type { Lease } from "./busy";
 import { MAX_IMAGES_PER_MESSAGE, attachmentName, checkImage, withImages, type ReadImage } from "./composer-images";
 import { ComposerSuggest } from "./composer-suggest";
+import { checkLabel, parseCheckRequest, type GardenCheck } from "./garden-checks";
 import type { GardenFix, GardenReport } from "./gardener";
+import { addLinksLabel, type OrphanHome } from "./orphan-homes";
 import { HELP_TEXT, attachMentions, matchCommands, matchNotes, parseSlash } from "./mentions";
 import { MessageQueue, queuePreview, restoredDraft, type QueuedMessage } from "./message-queue";
 import { conversationToMarkdown } from "./transcript";
@@ -471,17 +473,18 @@ export class AgentView extends ItemView {
 	}
 
 	/** Whether a message has to wait: this chat is busy, or (for anything that needs the model) something else has it. */
-	private mustWait(text: string): boolean {
+	private mustWait(text: string, images = 0): boolean {
 		if (this.running || this.gardening || this.quizBusy) return true;
 		if (!this.plugin.busy.busy) return false;
-		// Commands and ending a quiz need no model: they run while a scheduled job has it.
-		return !parseSlash(text) && !(this.quiz !== null && QUIZ_END.test(text));
+		// Commands, ending a quiz and turning a check of /garden off or on need no model: they run while a scheduled job has it.
+		// With a picture such a sentence is for the model, as `deliver` has it; the two must agree, or it would jump the queue only to be put back.
+		return !parseSlash(text) && !(this.quiz !== null && QUIZ_END.test(text)) && !(this.quiz === null && images === 0 && parseCheckRequest(text) !== null);
 	}
 
 	/** Takes a message: sends it now, or queues it (visibly) while the model is busy. */
 	private async accept(text: string, attach: boolean, images: string[] = []): Promise<void> {
 		if (!text) return;
-		if (this.mustWait(text)) {
+		if (this.mustWait(text, images.length)) {
 			this.queue.add(text, attach, images);
 			this.renderQueue();
 			return;
@@ -585,7 +588,7 @@ export class AgentView extends ItemView {
 	}
 
 	private drain(): void {
-		if (this.queue.size === 0 || this.mustWait(this.queue.list[0].text)) return;
+		if (this.queue.size === 0 || this.mustWait(this.queue.list[0].text, this.queue.list[0].images.length)) return;
 		const item = this.queue.next();
 		this.renderQueue();
 		// A command ends without a turn ending, so the one after it is looked at from here.
@@ -709,6 +712,9 @@ export class AgentView extends ItemView {
 			case "garden-restore":
 				await this.appendExchange("/garden-restore", await this.plugin.restoreGardenSuggestions());
 				break;
+			case "garden-checks":
+				await this.appendExchange("/garden-checks", this.plugin.describeGardenChecks());
+				break;
 			case "undo":
 				await this.plugin.undoLast();
 				break;
@@ -771,20 +777,27 @@ export class AgentView extends ItemView {
 	 * Returns whether the report was shown: not while the chat is busy, and then the caller must
 	 * not record it as seen.
 	 */
-	async showGardenReport(markdown: string, fixes: GardenFix[], report: GardenReport, legacyNote: boolean): Promise<boolean> {
+	async showGardenReport(markdown: string, fixes: GardenFix[], report: GardenReport, legacyNote: boolean, dismissable: GardenCheck[] = []): Promise<boolean> {
 		if (this.running || this.gardening) {
 			new Notice(t("notice.wait"));
 			return false;
 		}
 		const root = await this.appendExchange("/garden", markdown);
-		if (!fixes.length && !legacyNote) return true;
+		if (!fixes.length && !legacyNote && !dismissable.length) return true;
 		const row = root.createDiv({ cls: "lva-fixes" });
 		for (const fix of fixes) {
 			const btn = row.createEl("button", { cls: "lva-chip", text: fix.label });
 			if (fix.prompt) btn.setAttribute("aria-label", "Asks the model for a proposal; this one takes a while on a slow machine.");
+			else if (fix.action === "orphans") btn.setAttribute("aria-label", "Worked out from your vault, without the model. Shows a proposal; nothing is changed until you add the links.");
 			btn.addEventListener("click", () => {
 				if (this.running || this.gardening) return;
 				btn.disabled = true;
+				// A proposal the plugin works out itself: it changes nothing, so it is not yet acting on
+				// the section. The links it proposes are counted by the diffs that are approved.
+				if (fix.action === "orphans") {
+					void this.runOrphanProposal(fix, report);
+					return;
+				}
 				// Using one of the buttons that hand over (to the model, to "Process my daily notes") is
 				// acting on its section; the mechanical fixes are counted by the diffs that are approved.
 				void this.plugin.gardenButtonUsed(fix.action);
@@ -803,6 +816,21 @@ export class AgentView extends ItemView {
 				void this.plugin.deleteLegacySuggestions().then((done) => new Notice(done ? "Vault Suggestions moved to the trash." : "Vault Suggestions is already gone."));
 			});
 		}
+		// A second, quieter row: one button per kind of finding listed above, for the kinds the user
+		// has on purpose and does not want to hear about. It turns that check off and says how to undo it.
+		if (dismissable.length) {
+			const quiet = root.createDiv({ cls: "lva-fixes lva-garden-checks" });
+			quiet.createSpan({ cls: "lva-garden-checks-label", text: "Don't check these again:" });
+			for (const check of dismissable) {
+				const btn = quiet.createEl("button", { cls: "lva-chip", text: checkLabel(check) });
+				btn.setAttribute("aria-label", `Leaves ${checkLabel(check)} out of later reports. Nothing is deleted, and it can be turned back on.`);
+				btn.addEventListener("click", () => {
+					if (this.running || this.gardening) return;
+					btn.disabled = true;
+					void this.plugin.setGardenChecks([check], false).then((reply) => this.appendExchange(`Don't check ${checkLabel(check)}`, reply));
+				});
+			}
+		}
 		this.scrollToBottom();
 		return true;
 	}
@@ -814,6 +842,62 @@ export class AgentView extends ItemView {
 			// The same turn number the changes are recorded under, so /undo-all takes back exactly this batch.
 			const result = await this.plugin.applyGardenAction(fix.action, report, this.conversation.messages.length, this.conversation.id);
 			if (result) await this.appendExchange(fix.label, result);
+		} catch (err) {
+			new Notice((err as Error).message ?? String(err), 8000);
+		} finally {
+			this.gardening = false;
+			this.scheduleDrain();
+		}
+	}
+
+	/**
+	 * "Suggest links for orphans": the plugin's own proposal as a reply, at once and without the
+	 * model, with a button that adds the links (each home note a diff). When some orphans have no
+	 * home, a second, quieter button asks the model about those only, with the candidates in the prompt.
+	 */
+	private async runOrphanProposal(fix: GardenFix, report: GardenReport): Promise<void> {
+		this.gardening = true;
+		try {
+			const out = await this.plugin.proposeOrphanLinks(report);
+			const root = await this.appendExchange(fix.label, out.markdown);
+			const homes = out.proposal?.homes ?? [];
+			const label = out.proposal ? addLinksLabel(out.proposal) : "";
+			if (label) {
+				const btn = root.createDiv({ cls: "lva-fixes" }).createEl("button", { cls: "lva-chip", text: label });
+				btn.setAttribute("aria-label", "Adds the links listed above. Each note that gets one is shown as a diff first; /undo-all takes them back.");
+				btn.addEventListener("click", () => {
+					if (this.running || this.gardening) return;
+					btn.disabled = true;
+					void this.runOrphanLinks(label, homes);
+				});
+			}
+			const ask = out.ask;
+			if (ask) {
+				const btn = root.createDiv({ cls: "lva-fixes lva-garden-checks" }).createEl("button", { cls: "lva-chip", text: ask.label });
+				btn.setAttribute("aria-label", "Asks the model to choose among the candidates worked out here; it is told not to search or read. Takes a while on a slow machine.");
+				btn.addEventListener("click", () => {
+					if (this.running || this.gardening) return;
+					btn.disabled = true;
+					// This one hands over to the model, which is acting on the section.
+					void this.plugin.gardenButtonUsed("orphans");
+					void this.send(ask.prompt, false);
+				});
+			}
+			this.scrollToBottom();
+		} catch (err) {
+			new Notice((err as Error).message ?? String(err), 8000);
+		} finally {
+			this.gardening = false;
+			this.scheduleDrain();
+		}
+	}
+
+	/** "Add these N links": planned from the proposal that was shown, so nothing is added that was not listed. No model call. */
+	private async runOrphanLinks(label: string, homes: OrphanHome[]): Promise<void> {
+		this.gardening = true;
+		try {
+			// The same turn number the changes are recorded under, so /undo-all takes back exactly this batch.
+			await this.appendExchange(label, await this.plugin.applyOrphanLinks(homes, this.conversation.messages.length, this.conversation.id));
 		} catch (err) {
 			new Notice((err as Error).message ?? String(err), 8000);
 		} finally {
@@ -855,6 +939,14 @@ export class AgentView extends ItemView {
 		if (slash) {
 			keepImages();
 			await this.runSlash(slash.id);
+			return;
+		}
+		// "I don't care about orphans", "check stubs again": a check of /garden turned off or on. The
+		// plugin does that itself and answers in one line; no model is asked or loaded for it. Not during
+		// a quiz, where the message is an answer, and not with a picture, which is a question about it.
+		const checks = this.quiz === null && images.length === 0 ? parseCheckRequest(text) : null;
+		if (checks) {
+			await this.appendExchange(text, await this.plugin.setGardenChecks(checks.checks, checks.on));
 			return;
 		}
 		// A panel restored with the workspace was never "opened": the first message is when a missing server is reported.

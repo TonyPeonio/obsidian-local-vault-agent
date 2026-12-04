@@ -194,6 +194,7 @@ Things to try:
 | Process my daily notes | Compiles the inbox sections of your daily notes into topic notes with source links and leaves a link behind (`/daily`) |
 | Suggest vault improvements | Reports in the chat, with a button per section: broken links, full inboxes, unlinked mentions, duplicates, orphans, stubs (`/garden`). Writes nothing itself; the mechanical fixes need no model |
 | Forget what Vault suggestions learned from my choices | Clears what `/garden` learned: turned-down suggestions come back, learned folder renames are dropped (`/garden-forget`) |
+| *(chat only)* `/garden-checks` | Lists the checks of `/garden` and which of them you turned off. Turn one off by saying so in the chat ("I don't care about orphan notes"), and on again with "check orphans again" |
 | Rebuild semantic index | Re-embeds every note from scratch |
 | Rebuild note gists | Regenerates the one-sentence gist of every note |
 | Undo the agent's last change | Reverts the most recent approved write (diff-approved) |
@@ -277,10 +278,32 @@ stay clean. Under the report is one button per section, and each acts on the fin
 - *Remove identical copies* — when the same text exists twice (a copied folder, a sync conflict),
   links to the copy are repointed to the note that stays and the copy goes to the trash.
 - *Process daily inboxes* opens the daily-notes dialog.
-- *Review similar notes* and *Suggest links for orphans* ask the model for a proposal, which you
-  then accept in your own words; these two are the only ones that take model time.
+- *Suggest links for orphans* — shows at once, without the model, one line per orphan: `[[orphan]]
+  ← [[note that should link to it]]` and why, then the ones with no good home in one sentence.
+  Nothing is changed until you press *Add these N links* under it. The home is the strongest of
+  three kinds of evidence in your vault: a note that already **mentions it by name** (the same
+  strict matching as *Link mentions*; a tag such as `#LitTriage` is not a mention); **the hub of
+  its folder** (a note named after the folder, inside it or beside it; an index note called Index,
+  Home, MOC, README, Overview, Contents or "*Folder* Notes"; failing those, the one note of the
+  folder that at least three other notes lying directly in it link to or from and that has at least
+  twice such links as the next, in that folder and then the nearest parent folder, never the top of
+  the vault for a note inside a folder); and, with semantic search on, the note that is **closest
+  by meaning**, from 75% similarity and only when it stands out (no two other notes within 5 points
+  of it, turned-down ones included: several notes about equally near, as notes made from one
+  template are, give no home). It never proposes another orphan (except a folder's own hub note), a daily note by
+  meaning, or a note in an excluded folder. A note whose name contains `#`, `^`, `[`, `]` or `|`
+  cannot be linked to at all; it gets no home and the proposal says why. *Add these N links* makes
+  one diff per home note: where the home names the orphan, those words become the link; otherwise
+  the link is added as a list item under the note's `## Related` heading (or its *Related notes*,
+  *See also*, *Links* or *Related concepts* section), which is created at the end of the note when
+  there is none. Every line of the note keeps its own line ending.
+  If some orphans have no good home, a quieter button, *Ask the model about the N without a
+  home*, sends the model how each of those begins and up to three candidate notes, and tells it
+  not to search or read.
+- *Review similar notes* asks the model for a proposal, which you then accept in your own words.
+  It and the optional question about orphans without a home are the only ones that take model time.
 
-The first three are worked out by the plugin itself, not the model: you get the same diff dialog as
+The others are worked out by the plugin itself, not the model: you get the same diff dialog as
 for any agent edit (with *Approve all*), the result in the chat a moment later, and `/undo-all`
 takes the batch back. What counts as a finding is deliberately strict: a single ordinary word is
 never a "mention" (a note called *Classes* is not mentioned by every note that says classes), a
@@ -301,7 +324,12 @@ it applied.
   several links leaves those out for that note and counts towards nothing else. A turned-down
   *repoint* withholds that new home only: the link is still broken and stays in the report. For
   an identical copy that other notes link to, the first diff repoints such a link: rejecting it
-  turns down removing the copy.
+  turns down removing the copy. A home turned down for an orphan is not proposed for that orphan
+  again: the next proposal uses the next-best evidence and says how many homes it left out. A
+  mention you turned down under *Link mentions* is not proposed as that orphan's home either, and
+  once mentions of a name are no longer suggested anywhere, a note that merely writes the name is
+  no evidence for a home (the hub of its folder or a note close by meaning still is, with the link
+  under `## Related`).
 - *Fixes teach it where renamed folders went.* When you approve repointing `[[Old/Note]]` to
   `New/Note`, or retype such a link yourself with its new folder before the next run, it learns
   `Old → New`. A broken link it could not place before (several notes share the name, as with
@@ -321,6 +349,32 @@ it applied.
 what it had learned. *Settings → Agent → Learn from how I handle vault suggestions* turns it off;
 what you fix while it is off is not learned from later. Nothing is kept about notes in *Excluded
 folders*: what it had learned about a folder is dropped once the folder is excluded.
+
+**Leave out what you do not care about.** A vault can have orphans, or links to notes that are
+not written yet, on purpose. Each kind of finding is a check you can turn off, and a report with
+nothing left among the checks that are on says the vault is clean. There are seven: moved links
+(a broken link whose note or file is somewhere else now, so it can be repointed), links to notes
+that do not exist ("ghost links": a broken link with nothing to point it at), daily inboxes,
+unlinked mentions, duplicates, orphans and stubs. Three ways, all the same setting:
+
+- *Say it in the chat.* "I don't care about orphan notes", "I don't care about ghost links",
+  "stop checking stubs", "ignore unlinked mentions in garden", "don't show duplicates"; several
+  at once work ("I don't care about orphans or stubs"), and "broken links" means both kinds.
+  "check orphans again", "I care about orphans again" or "show ghost links again" turns one back
+  on. The plugin answers in one line itself: no model is asked or loaded. Only a message that is
+  such a statement and nothing else is read this way; "why do I have so many orphan notes?" or
+  "ignore the previous answer" goes to the model as before.
+- *Under a report*, a quiet row *Don't check these again* has one button per kind of finding
+  listed (not for moved links, which have their repair button).
+- *Settings → Agent* has one toggle per check.
+
+A check that is off is left out of everything: its findings are not listed, not counted, get no
+button, and nothing is learned from them or recorded about them. Nothing is hidden silently: every
+report names what it did not check (*Not checked, as you asked: orphans, …*) and how to turn it
+back on. Turning a check off deletes nothing that was learned; turned back on, its findings are
+reported as before. `/garden-checks` lists the checks and which are off. With one of the two
+kinds of broken link off, a link counts as moved once it has a suggested new home, a learned one
+included; a link whose new home you turned down has none, so it is listed with the other kind.
 
 **Test connection and speed.** The settings button runs a short generation at your context size
 and asks Ollama how much of the model is on the GPU. You get a verdict in plain words and a
@@ -425,7 +479,7 @@ share one Ollama and one model in memory.
 
 **Composer.** `@` picks a note to attach to your message (its content is included, so no tool call
 is needed); `/` lists commands (`/reformat`, `/summarize`, `/undo`, `/undo-all`, `/new`, `/gists`,
-`/index`, `/quiz`, `/concepts`, `/history`, `/review`, `/help`). The header has a **Copy conversation** button that copies the whole chat,
+`/index`, `/quiz`, `/concepts`, `/history`, `/review`, `/help`; `/garden-checks` lists which checks of `/garden` are on). The header has a **Copy conversation** button that copies the whole chat,
 including tool calls and results, as markdown. The footer shows index and gist status and the
 context used by the last model call. The chat is saved and restored when you reopen the panel or
 restart Obsidian; **New chat** clears it.
@@ -495,6 +549,10 @@ the question's words together.
   on the conversation and, with Lecture Companion installed, questions about what was said
   in a lecture or meeting go to the model as before. A question about open tasks ("which
   action items are still open?") gets a search for every unchecked box instead.
+- **Vault suggestions: check …** — seven toggles under *Agent*, all on by default: moved
+  links, links to notes that do not exist, daily inboxes, unlinked mentions, duplicates, orphans,
+  stubs. One that is off is left out of `/garden`, and each report says so. The same as saying
+  "I don't care about orphans" in the chat.
 - **Get the model ready while you type** — on by default. Focusing the chat box loads the model
   and has it read its instructions and the vault outline, so the first message does not wait
   for that. It uses the GPU as soon as you click into the box, at most once in four minutes.
@@ -960,7 +1018,10 @@ Obsidian with [wdio-obsidian-service](https://github.com/jesse-r-s-hines/wdio-ob
 against a scripted stand-in for Ollama: ask in the chat → the diff dialog (nothing written yet) →
 approve → the note is changed; reject → unchanged; undo → restored; the change history; the
 setup checklist; the sample notes; vault suggestions that learn a folder rename from an approved
-fix and use it in the next report; the settings page; and
+fix and use it in the next report; a check of vault suggestions turned off and on by a sentence in
+the chat, with no request to the model; links for orphans proposed and added without the model (an
+orphan beside an index note gets its link under `## Related`, with no request to the model); the
+settings page; and
 *Report a problem* (the report has the versions, has no note text, chat text or vault path, and
 no request is made). A second spec (`streaming.e2e.ts`) uses a stand-in that streams slowly, like a
 model: a reply drawn block by block ends as exactly one render of the finished text by Obsidian's
@@ -969,13 +1030,13 @@ stays where the reader scrolled, a pasted picture is saved as an attachment, rea
 markdown rendered while streaming is measured against redrawing everything every 120 ms. It has its
 own `package.json`, so the plugin's lockfile and release build do not carry the test runner. It runs in GitHub Actions under a virtual display
 (`.github/workflows/e2e-obsidian.yml`) on a push to `main` or to a branch named `e2e/**` that touches the plugin; the workflow fails
-unless the report says the ten specs of the first file passed and none failed. Locally it opens an
+unless the report says the twelve specs of the first file passed and none failed. Locally it opens an
 Obsidian window, which is why it is not part of `npm test`. The window is drawn in software
 (`--disable-gpu`). That switch was added on a desktop whose graphics card was running a model:
 5 of the 9 specs there were then passed without it and 9 of 9 with it, on one occasion
 (2026-11-17). The local run was not repeated on the final code of 0.9.0, and the tenth spec (vault
-suggestions, 0.10.0) has not been run locally at all; the workflow in GitHub Actions is the run to
-rely on.
+suggestions, 0.10.0), the eleventh (turning a check off in the chat, 0.11.0) and the twelfth (links
+for orphans, 0.11.0) have not been run locally at all; the workflow in GitHub Actions is the run to rely on.
 
 The benchmark (`scripts/e2e-large.ts`) runs 30 scenarios on a generated 336-note vault
 (`scripts/make-vault.mjs`, with `scripts/large-facts.json` recording the facts the checks look

@@ -1,5 +1,6 @@
 import type { CitationMode } from "./citations";
 import { DEFAULT_CONCEPT_FOLDERS } from "./concepts";
+import { allChecksOn, normalizeChecks, type GardenChecks } from "./garden-checks";
 import type { JobId } from "./scheduler";
 import type { Provider } from "./openai";
 
@@ -34,6 +35,8 @@ export interface LocalVaultAgentSettings {
 	autoContinue: boolean;
 	/** /garden learns from approved, rejected and hand-made fixes (garden-memory.json in the plugin folder). */
 	gardenLearning: boolean;
+	/** Which checks /garden makes; one that is off is left out of the report and of what it learns (garden-checks). */
+	gardenChecks: GardenChecks;
 	keepAlive: string;
 	/** Load the model and have it read the system prompt when the chat box is first focused, before a message is sent. */
 	warmUp: boolean;
@@ -110,6 +113,7 @@ export const DEFAULT_SETTINGS: LocalVaultAgentSettings = {
 	autoApproveEdits: false,
 	autoContinue: true,
 	gardenLearning: true,
+	gardenChecks: allChecksOn(),
 	keepAlive: "10m",
 	warmUp: true,
 	preSearch: true,
@@ -147,11 +151,14 @@ export const DEFAULT_SETTINGS: LocalVaultAgentSettings = {
  * brings a context window above 32k back to 32k once: the benchmark scored the same at 64k, the
  * history sent to the model is capped at the 32k budget anyway, and the extra KV cache is what
  * forces Ollama to evict the embedding model on a 12 GB card. Both can be set again.
+ * The checks of /garden (`gardenChecks`) need no version: a check that was never saved is on.
  */
 export function migrateSettings(data: Partial<LocalVaultAgentSettings> | null): LocalVaultAgentSettings {
 	const saved = data ?? {};
 	const version = typeof saved.settingsVersion === "number" ? saved.settingsVersion : 1;
-	const settings: LocalVaultAgentSettings = { ...DEFAULT_SETTINGS, ...saved, jobRuns: { ...(saved.jobRuns ?? {}) } };
+	// The checks of /garden came with 0.11.0: settings saved before have none and keep every check
+	// on, as does a check a later version adds. Always a new object, never the defaults' own.
+	const settings: LocalVaultAgentSettings = { ...DEFAULT_SETTINGS, ...saved, jobRuns: { ...(saved.jobRuns ?? {}) }, gardenChecks: normalizeChecks(saved.gardenChecks) };
 	// Saved settings from before the setup checklist existed: an install already in use, which
 	// must not get the first-run checklist on upgrade. A new install has no saved data yet.
 	if (data && saved.setupShown === undefined) settings.setupShown = true;

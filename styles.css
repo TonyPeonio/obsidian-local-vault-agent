@@ -485,6 +485,19 @@
 	opacity: 0.5;
 	cursor: default;
 }
+/* "Don't check these again": quieter than the buttons that fix something */
+.lva-garden-checks {
+	margin-top: var(--size-4-2);
+	align-items: center;
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}
+.lva-garden-checks .lva-chip {
+	background: transparent;
+	box-shadow: none;
+	border: 1px solid var(--background-modifier-border);
+	color: var(--text-muted);
+}
 
 /* Voice input (through Lecture Companion) */
 .lva-mic {

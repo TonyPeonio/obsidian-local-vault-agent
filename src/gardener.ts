@@ -1,3 +1,4 @@
+import { allChecksOn, checkedList, notCheckedLine, type GardenCheck } from "./garden-checks";
 import { copyKey, mentionKey, repointKey, type Finding } from "./garden-memory";
 import { cosine } from "./index";
 import { extractSection } from "./tools";
@@ -14,7 +15,9 @@ import type { VaultAccess } from "./types";
  * `planCopyRemoval`): the plugin works out the exact edits and shows each as a diff, with no
  * model involved, so repointing forty links takes a second instead of ten minutes of a local
  * model reading notes it does not need to read. The model is only asked where judgment is
- * needed: which of two similar notes to merge, and where an orphan belongs.
+ * needed: which of two similar notes to merge. Where an orphan belongs is worked out from the
+ * vault too (orphan-homes.ts): a small local model given fifteen titles searched for each, read
+ * every note and ran out of room before it proposed anything.
  */
 
 export interface GardenOptions {
@@ -81,13 +84,13 @@ export const EXHAUSTIVE_PAIRS = 1500;
 /** Two notes the index calls similar are reported only when they share at least this share of their lines. */
 const MIN_LINE_OVERLAP = 0.5;
 
-function basenameOf(path: string): string {
+export function basenameOf(path: string): string {
 	return (path.split("/").pop() ?? path).replace(/\.md$/i, "");
 }
 
 const noMd = (path: string) => path.replace(/\.md$/i, "");
 
-function stripFrontmatter(content: string): string {
+export function stripFrontmatter(content: string): string {
 	return content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
 }
 
@@ -97,7 +100,7 @@ function escapeRegExp(s: string): string {
 
 /**
  * `content` with everything that is not running prose blanked out by spaces of the same length
- * (frontmatter, code, links, URLs, headings, table rows, comments), so an offset found in the
+ * (frontmatter, code, links, URLs, tags, headings, table rows, comments), so an offset found in the
  * result is the offset in the note. A name is only ever linked where this leaves it standing.
  */
 export function maskProse(content: string): string {
@@ -112,6 +115,11 @@ export function maskProse(content: string): string {
 		.replace(/!?\[\[[^\]\n]*\]\]/g, blank)
 		.replace(/!?\[[^\]\n]*\]\([^)\n]*\)/g, blank)
 		.replace(/https?:\/\/\S+/g, blank)
+		// A tag: #LitTriage or #reading/LitTriage is not the note's name written in a sentence, and
+		// turning it into a link would take the tag away. (A heading has a space after its #.)
+		// The body is what Obsidian takes into a tag: letters, digits, combining marks (a name typed
+		// in decomposed form), emoji with their joiners and variation selectors, _ / and -.
+		.replace(/(^|[^\p{L}\p{N}_/#])#(?:[\p{L}\p{N}\p{M}\p{Extended_Pictographic}_/-]|‍|️)+/gu, blank)
 		.replace(/^#{1,6}\s.*$/gm, blank)
 		.replace(/^\s*\|.*$/gm, blank);
 }
@@ -162,13 +170,13 @@ export function mentionName(basename: string): { name: string; exact: boolean } 
 }
 
 /** Offset and text of the first mention of `m` in `content`'s prose, or null. */
-function findMention(content: string, m: { name: string; exact: boolean }): { at: number; text: string } | null {
+export function findMention(content: string, m: { name: string; exact: boolean }): { at: number; text: string } | null {
 	const masked = maskProse(content);
 	const at = m.exact ? indexOfWord(masked, m.name) : indexOfWord(masked.toLowerCase(), m.name.toLowerCase());
 	return at < 0 ? null : { at, text: content.slice(at, at + m.name.length) };
 }
 
-function countMentions(masked: string, maskedLower: string, m: { name: string; exact: boolean }): number {
+export function countMentions(masked: string, maskedLower: string, m: { name: string; exact: boolean }): number {
 	return m.exact ? countWordOccurrences(masked, m.name) : countWordOccurrences(maskedLower, m.name.toLowerCase());
 }
 
@@ -191,9 +199,14 @@ function substantialLines(content: string): Set<string> {
 	return out;
 }
 
+/** Whether a path is a daily note: inside the daily folder when one is known, otherwise named like a date. */
+export function dailyNoteTest(dailyFolder?: string): (path: string) => boolean {
+	const daily = (dailyFolder ?? "").replace(/^\/+|\/+$/g, "");
+	return (path) => (daily ? path.startsWith(daily + "/") : /^\d{4}-\d{2}-\d{2}$/.test(basenameOf(path)));
+}
+
 export async function gardenVault(vault: VaultAccess, opts: GardenOptions = {}): Promise<GardenReport> {
-	const daily = (opts.dailyFolder ?? "").replace(/^\/+|\/+$/g, "");
-	const isDaily = (path: string) => (daily ? path.startsWith(daily + "/") : /^\d{4}-\d{2}-\d{2}$/.test(basenameOf(path)));
+	const isDaily = dailyNoteTest(opts.dailyFolder);
 	const notes = vault.listNotes().filter((n) => !(opts.exclude?.(n.path) ?? false) && n.path !== LEGACY_SUGGESTIONS_NOTE);
 	const texts = new Map<string, string>();
 	for (const n of notes) texts.set(n.path, await vault.read(n.path));
@@ -419,7 +432,7 @@ export function capReport(r: GardenReport): GardenReport {
 	};
 }
 
-const link = (path: string) => `[[${noMd(path)}]]`;
+export const link = (path: string) => `[[${noMd(path)}]]`;
 
 export type GardenSection = "broken" | "inboxes" | "mentions" | "duplicates" | "orphans" | "stubs";
 
@@ -451,32 +464,48 @@ const SECTIONS: { id: GardenSection; title: string; about: string }[] = [
 	{ id: "stubs", title: "Stubs", about: "Notes with almost no content. Fill them in, merge them or delete them; tell me which." },
 ];
 
+/** The broken links are two checks; with one of them off the section says which kind it holds. */
+const MOVED_ONLY = { title: "Moved links", about: "Links to notes or files that are somewhere else now. I can repoint them." };
+const GHOST_ONLY = { title: "Links to notes that do not exist", about: "Links to notes or files that are not in the vault. These need you (recreate the file, or tell me to remove the link)." };
+
 /** The sections in their default order. */
 export const GARDEN_SECTIONS: GardenSection[] = SECTIONS.map((s) => s.id);
 
 /**
  * The report as a chat message: a plain bullet list per section (never `- [ ]`, so nothing in it
  * can turn into a task), at most CHAT_CAP findings each.
+ *
+ * `off` are the checks the user turned off; `r` is then already without their findings
+ * (`applyChecks`). A report with nothing left says "clean" about what it did check, and every
+ * report names what it did not, so nothing is hidden silently.
  */
-export function renderGardenChat(r: GardenReport, opts: { hasIndex?: boolean; order?: GardenSection[]; learned?: string[] } = {}): string {
+export function renderGardenChat(r: GardenReport, opts: { hasIndex?: boolean; order?: GardenSection[]; learned?: string[]; off?: GardenCheck[] } = {}): string {
 	const out: string[] = [];
+	const off = opts.off ?? [];
+	const on = allChecksOn();
+	for (const c of off) on[c] = false;
+	const checked = checkedList(on);
 	const total = r.broken.length + r.orphans.length + r.mentions.length + r.stubs.length + r.inboxes.length + r.duplicates.length;
-	if (total === 0) {
-		out.push(`**Vault suggestions** — checked ${r.notes} notes and found nothing to suggest: no broken links, orphans, unlinked mentions, stubs, full inboxes or duplicates.`);
+	if (total === 0 && !checked) {
+		out.push("**Vault suggestions** — nothing was checked: every check is turned off.");
+	} else if (total === 0) {
+		out.push(`**Vault suggestions** — checked ${r.notes} notes and found nothing to suggest: no ${checked}. Your vault is clean.`);
 	} else {
 		out.push(`**Vault suggestions** — checked ${r.notes} notes. Nothing has been changed or written. The buttons below act on what is listed here (each change is shown as a diff first), or tell me what to do with any of it.`);
 	}
 	// What was learned from how earlier suggestions were handled, said up front so nothing is hidden silently.
 	if (opts.learned?.length) out.push("", ...opts.learned.map((l) => `*${l}*`));
+	if (off.length) out.push("", `*${notCheckedLine(off, total === 0)}*`);
 	const sections = opts.order ? [...SECTIONS].sort((a, b) => opts.order!.indexOf(a.id) - opts.order!.indexOf(b.id)) : SECTIONS;
 	for (const s of sections) {
 		const lines = sectionLines(r, s.id);
 		if (lines.length === 0) continue;
-		out.push("", `**${s.title} (${lines.length})** — ${s.about}`, "");
+		const head = s.id === "broken" && !on.ghost ? MOVED_ONLY : s.id === "broken" && !on.moved ? GHOST_ONLY : s;
+		out.push("", `**${head.title} (${lines.length})** — ${head.about}`, "");
 		for (const l of lines.slice(0, CHAT_CAP)) out.push(`- ${l}`);
 		if (lines.length > CHAT_CAP) out.push(`- …and ${lines.length - CHAT_CAP} more; run /garden again once these are dealt with.`);
 	}
-	if (opts.hasIndex === false) {
+	if (opts.hasIndex === false && on.duplicates) {
 		out.push("", "Only exact copies are detected without semantic search; turn it on (settings → Search) to also find notes that mostly repeat another.");
 	}
 	return out.join("\n");
@@ -489,16 +518,17 @@ export interface GardenFix {
 	/** Button text. */
 	label: string;
 	/**
-	 * What to send to the agent, for the two actions that need judgment. Absent for the mechanical
-	 * ones, which the plugin plans and applies itself, and for the inboxes, which run "Process my
-	 * daily notes".
+	 * What to send to the agent, for the one action that needs judgment (which of two similar notes
+	 * to keep). Absent for the mechanical ones, which the plugin plans and applies itself, for the
+	 * inboxes, which run "Process my daily notes", and for the orphans, whose homes the plugin
+	 * proposes from the vault (orphan-homes.ts).
 	 */
 	prompt?: string;
 }
 
-const NO_TASKS = "Never add checkboxes, tasks or TODO items to any note, and do not create a note to track this work; report in the chat.";
+export const NO_TASKS ="Never add checkboxes, tasks or TODO items to any note, and do not create a note to track this work; report in the chat.";
 
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /** The findings of a section that are listed in the chat, which is what its button acts on. */
 function shown<T>(all: T[], keep: (x: T) => boolean): T[] {
@@ -529,19 +559,9 @@ export function gardenFixes(r: GardenReport): GardenFix[] {
 			].join("\n"),
 		});
 	}
-	if (r.orphans.length) {
-		fixes.push({
-			action: "orphans",
-			label: "Suggest links for orphans",
-			prompt: [
-				"These notes have no links in or out:",
-				...r.orphans.slice(0, CHAT_CAP).map((o) => `- ${link(o)}`),
-				"",
-				"For each, find the one existing note that should link to it: a hub or parent note from the vault outline, or search_notes with the orphan's title. Do not read the orphans themselves unless the title says nothing. Tell me your proposal as a list, one line per orphan: `[[orphan]] ← [[note that should link to it]]` and a few words why, or `no good home` when nothing fits. Change nothing yet; I will tell you which links to add.",
-				NO_TASKS,
-			].join("\n"),
-		});
-	}
+	// No prompt: the button shows a proposal the plugin works out itself (`proposeOrphanHomes`), and
+	// nothing is changed until the button under that proposal is used.
+	if (r.orphans.length) fixes.push({ action: "orphans", label: "Suggest links for orphans" });
 	return fixes;
 }
 
@@ -564,7 +584,7 @@ export interface GardenPlan {
 }
 
 /** Collects edits per note, so a note with five links to repoint is one diff, not five. */
-class Edits {
+export class Edits {
 	private current = new Map<string, { before: string; text: string; what: string[]; findings: Finding[] }>();
 	constructor(private vault: VaultAccess) {}
 

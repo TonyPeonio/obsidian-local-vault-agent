@@ -151,6 +151,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
 	{ id: "garden", name: "/garden", description: "Suggest vault improvements in the chat: broken links, full inboxes, unlinked mentions, duplicates, orphans, stubs (writes nothing)" },
 	{ id: "garden-forget", name: "/garden-forget", description: "Forget what /garden learned from your choices: turned-down suggestions come back, learned folder renames are dropped" },
 	{ id: "garden-restore", name: "/garden-restore", description: "Bring back the suggestions of /garden you turned down; the folder renames it learned are kept" },
+	{ id: "garden-checks", name: "/garden-checks", description: "Which checks of /garden are on and which you turned off (say: I don't care about orphans / check orphans again)" },
 	{ id: "quiz", name: "/quiz", description: "Quiz me on a topic or course since a date; missed questions go to a review note (or type: quiz me on … since …)" },
 	{ id: "concepts", name: "/concepts", description: "Suggest concept links for the open note: link the concept notes it mentions, optionally as parent/child properties" },
 	{ id: "history", name: "/history", description: "Change history: every approved change, with its diff and Undo" },

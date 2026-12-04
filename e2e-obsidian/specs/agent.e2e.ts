@@ -189,6 +189,98 @@ describe("Local Vault Agent in Obsidian", function () {
 		expect(memory.some((r) => r.from === "Garden/Old" && r.to === "Garden/New")).toBe(true);
 	});
 
+	it("a check of vault suggestions is turned off and on in the chat, without the model", async function () {
+		// A note with no links in or out, so there is an orphan to leave out.
+		await browser.executeObsidian(async ({ app }) => {
+			if (!app.vault.getAbstractFileByPath("Checks")) await app.vault.createFolder("Checks");
+			if (!app.vault.getFileByPath("Checks/Alone.md")) await app.vault.create("Checks/Alone.md", "A note nothing links to and that links nowhere, long enough that it is not a stub at all, really.");
+		});
+		const lastReply = () =>
+			browser.execute(() => {
+				const all = document.querySelectorAll(".lva-assistant .lva-markdown");
+				return all.length ? (all[all.length - 1]?.textContent ?? "") : "";
+			});
+		const orphansChecked = () =>
+			browser.executeObsidian(({ app }) => {
+				const plugin = (app as unknown as { plugins: { plugins: Record<string, { settings?: { gardenChecks?: { orphans?: boolean } } }> } }).plugins.plugins["local-vault-agent"];
+				return plugin?.settings?.gardenChecks?.orphans !== false;
+			});
+		const say = async (text: string) => {
+			const input = browser.$(".lva-input");
+			await input.waitForExist({ timeout: 20000 });
+			await input.click();
+			await input.setValue(text);
+			await browser.keys("Enter");
+		};
+		await browser.executeObsidianCommand("local-vault-agent:open-chat");
+		const chats = mock.chats.length;
+
+		await say("I don't care about orphan notes");
+		await browser.waitUntil(async () => (await lastReply()).includes("leaves out orphans"), { timeout: 20000, timeoutMsg: "the chat did not say that orphans are left out" });
+		expect(await orphansChecked()).toBe(false);
+
+		await browser.executeObsidianCommand("local-vault-agent:suggest-improvements");
+		await browser.waitUntil(async () => (await lastReply()).includes("Not checked, as you asked: orphans"), { timeout: 20000, timeoutMsg: "the report did not name the check that is off" });
+		expect(await lastReply()).not.toContain("Orphans (");
+
+		await say("check orphans again");
+		await browser.waitUntil(async () => (await lastReply()).includes("checks orphans again"), { timeout: 20000, timeoutMsg: "the chat did not say that orphans are checked again" });
+		expect(await orphansChecked()).toBe(true);
+		// Neither sentence was sent to the model.
+		expect(mock.chats.length).toBe(chats);
+	});
+
+	it("links for orphans are proposed and added without the model", async function () {
+		// An orphan beside an index note, in a folder that sorts first so it is among the orphans the report lists.
+		await browser.executeObsidian(async ({ app }) => {
+			if (!app.vault.getAbstractFileByPath("0 Homes")) await app.vault.createFolder("0 Homes");
+			const text = "A note nothing links to and that links nowhere, long enough that it is not a stub at all, really.";
+			if (!app.vault.getFileByPath("0 Homes/Index.md")) await app.vault.create("0 Homes/Index.md", `# Index\n\n${text}\n`);
+			if (!app.vault.getFileByPath("0 Homes/Stray.md")) await app.vault.create("0 Homes/Stray.md", text);
+		});
+		const read = (path: string) => browser.executeObsidian(async ({ app }, p) => app.vault.adapter.read(p), path);
+		const lastReply = () =>
+			browser.execute(() => {
+				const all = document.querySelectorAll(".lva-assistant .lva-markdown");
+				return all.length ? (all[all.length - 1]?.textContent ?? "") : "";
+			});
+		const chats = mock.chats.length;
+
+		await browser.executeObsidianCommand("local-vault-agent:suggest-improvements");
+		// Earlier reports in this chat left the same button behind, each holding its own report: wait
+		// for the new report before taking the last one, or the click may go to an old one.
+		await browser.waitUntil(async () => (await lastReply()).includes("0 Homes/Stray"), { timeout: 20000, timeoutMsg: "the report did not list the new orphan" });
+		const suggest = browser.$("(//button[contains(@class,'lva-chip') and normalize-space(.)='Suggest links for orphans' and not(@disabled)])[last()]");
+		await suggest.waitForExist({ timeout: 20000 });
+		await suggest.click();
+		// The proposal is the plugin's own reply, and nothing is written yet.
+		await browser.waitUntil(async () => (await lastReply()).includes("the hub of its folder"), { timeout: 20000, timeoutMsg: "the proposal for the orphans was not shown" });
+		expect(await lastReply()).toContain("0 Homes/Stray");
+		expect(await read("0 Homes/Index.md")).not.toContain("[[0 Homes/Stray]]");
+
+		const add = browser.$("(//button[contains(@class,'lva-chip') and starts-with(normalize-space(.),'Add th') and not(@disabled)])[last()]");
+		await add.waitForExist({ timeout: 20000 });
+		await add.click();
+		const modal = browser.$(".lva-approval-modal");
+		await modal.waitForExist({ timeout: 20000 });
+		await modal.$("button.mod-cta").click();
+		await browser.waitUntil(async () => (await read("0 Homes/Index.md")).includes("## Related") && (await read("0 Homes/Index.md")).includes("- [[0 Homes/Stray]]"), {
+			timeout: 20000,
+			timeoutMsg: "the link to the orphan was not added to the hub of its folder",
+		});
+		// Other orphans of the test vault may have homes too: leaving their diffs stops the batch there.
+		await browser.waitUntil(
+			async () => {
+				if (!(await browser.$(".lva-approval-modal").isExisting())) return true;
+				await browser.keys("Escape");
+				return false;
+			},
+			{ timeout: 20000, interval: 500, timeoutMsg: "the remaining diffs could not be closed" },
+		);
+		// Neither the proposal nor the links were asked of the model.
+		expect(mock.chats.length).toBe(chats);
+	});
+
 	it("the settings page renders, with the provider and the report button", async function () {
 		await browser.executeObsidian(({ app }) => {
 			const setting = (app as unknown as { setting: { open(): void; openTabById(id: string): void } }).setting;

@@ -2,7 +2,8 @@ import { FileSystemAdapter, MarkdownView, Notice, Platform, Plugin, TFile, Works
 import { Agent, type AgentConfig } from "./agent";
 import { ApprovalModal } from "./approval-modal";
 import { BusyGate } from "./busy";
-import { CHAT_CAP, GARDEN_SECTIONS, LEGACY_SUGGESTIONS_NOTE, capReport, gardenFixes, gardenVault, planGardenAction, renderGardenChat, renderPlanResult, type GardenAction, type GardenReport, type GardenSection, type PlannedChange } from "./gardener";
+import { CHAT_CAP, GARDEN_SECTIONS, LEGACY_SUGGESTIONS_NOTE, capReport, gardenFixes, gardenVault, planGardenAction, renderGardenChat, renderPlanResult, type GardenAction, type GardenPlan, type GardenReport, type GardenSection, type PlannedChange } from "./gardener";
+import { orphanModelPrompt, planOrphanLinks, proposeOrphanHomes, renderOrphanProposal, type OrphanHome, type OrphanProposal } from "./orphan-homes";
 import {
 	cloneMemory,
 	describeMemory,
@@ -12,6 +13,9 @@ import {
 	forgetMessage,
 	learnAndApply,
 	learnFromRefusal,
+	mentionKey,
+	mentionTargetKey,
+	orphanHomeKey,
 	parseMemory,
 	pruneExcluded,
 	recordButton,
@@ -20,6 +24,7 @@ import {
 	unlearnRename,
 	type GardenMemory,
 } from "./garden-memory";
+import { applyChecks, checkChangeReply, checksOff, checksWithFindings, describeChecks, normalizeChecks, withChecks, type GardenCheck } from "./garden-checks";
 import { GistCache, type GistData, type GistStatus } from "./gists";
 import { SemanticIndex, weakMatchThreshold, type IndexData, type IndexManifest, type IndexStatus, type StoredFile } from "./index";
 import { ObsidianVault, excludedMessage, findEditorView } from "./obsidian-vault";
@@ -803,14 +808,18 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		const hasIndex = this.settings.semanticSearch && this.index.ready;
 		const conventions = this.settings.conventionsNote.trim() ? this.vault.resolve(this.settings.conventionsNote) : null;
 		const learning = this.settings.gardenLearning;
+		// The checks the user left on. What one that is off would find is taken out below, before the
+		// lists are cut and before anything is recorded, and the report names what it did not check.
+		const checks = normalizeChecks(this.settings.gardenChecks);
+		const off = checksOff(checks);
 		let report = await gardenVault(this.vault, {
 			dailyFolder: this.dailyFolder,
 			inboxHeading: this.settings.dailyInboxHeading,
 			// The conventions note is read on every message; it needs no links to be in use.
 			exclude: (p) => isExcluded(p, this.settings.excludedFolders) || p === conventions,
 			noteVectors: hasIndex ? this.index.noteVectors() : undefined,
-			// With learning, the lists are cut after what was turned down is left out (`capReport` below).
-			uncapped: learning,
+			// The lists are cut after what was turned down, or is not checked, is left out (`capReport` below).
+			uncapped: true,
 		});
 		// What earlier runs taught: fixes made by hand since the last report, suggestions turned down,
 		// folder renames. The report says what it applied; the learning never changes a note by itself.
@@ -824,19 +833,45 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			draft = cloneMemory(before);
 			// The excluded folders are a boundary here too: nothing learned about them is applied or named.
 			pruneExcluded(draft, (p) => isExcluded(p, this.settings.excludedFolders));
-			const out = learnAndApply(draft, report, this.vault, localDate(new Date()), CHAT_CAP, GARDEN_SECTIONS, capReport);
+			const out = learnAndApply(draft, report, this.vault, localDate(new Date()), CHAT_CAP, GARDEN_SECTIONS, capReport, off.length ? checks : undefined);
 			({ report, order } = out);
 			learned = out.said;
 		} else {
+			report = capReport(applyChecks(report, checks));
 			// A report made with learning off is not what the next one with learning compares itself to.
 			await this.dropGardenBaseline();
 		}
-		const shown = await target.showGardenReport(renderGardenChat(report, { hasIndex, order, learned }), gardenFixes(report), report, this.app.vault.getFileByPath(LEGACY_SUGGESTIONS_NOTE) !== null);
+		const shown = await target.showGardenReport(
+			renderGardenChat(report, { hasIndex, order, learned, off }),
+			gardenFixes(report),
+			report,
+			this.app.vault.getFileByPath(LEGACY_SUGGESTIONS_NOTE) !== null,
+			// A link that moved has its own button, which repairs it; the offer is for what only the user can settle.
+			checksWithFindings(report, CHAT_CAP).filter((c) => c !== "moved"),
+		);
 		// Not when the memory was replaced meanwhile ("/garden-forget"): what was forgotten stays forgotten.
 		if (shown && draft && this.gardenMemory === before) {
 			this.gardenMemory = draft;
 			await this.saveGardenMemory();
 		}
+	}
+
+	/**
+	 * Turns checks of /garden off or on (a sentence in the chat, a button under the report) and
+	 * returns the line the chat answers with. No model is involved, and what /garden learned stays.
+	 */
+	async setGardenChecks(which: GardenCheck[], on: boolean): Promise<string> {
+		const { checks, changed } = withChecks(normalizeChecks(this.settings.gardenChecks), which, on);
+		if (changed) {
+			this.settings.gardenChecks = checks;
+			await this.saveSettings();
+		}
+		return checkChangeReply(which, on, changed);
+	}
+
+	/** "/garden-checks": which checks are on and which are off. */
+	describeGardenChecks(): string {
+		return describeChecks(normalizeChecks(this.settings.gardenChecks));
 	}
 
 	/** What /garden has learned (garden-memory.json in the plugin folder; never sent anywhere). */
@@ -893,11 +928,53 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	 * Carries out one of the gardener's mechanical fixes (repoint moved links, link mentions, remove
 	 * identical copies) without the model: the edits are worked out from the notes as they are now,
 	 * each is shown as a diff and recorded for undo under `turn`, exactly like an agent edit. Returns
-	 * the report for the chat, or null when the action is not a mechanical one.
+	 * the report for the chat, or null when the action is not one that is planned from the report
+	 * alone (the links for orphans are planned from the proposal shown first: `applyOrphanLinks`).
 	 */
 	async applyGardenAction(action: GardenAction, report: GardenReport, turn: number, chat?: string): Promise<string | null> {
 		const plan = await planGardenAction(this.vault, action, report);
 		if (!plan) return null;
+		return this.applyGardenPlan(plan, turn, chat);
+	}
+
+	/**
+	 * "Suggest links for orphans": where each orphan the report lists belongs, worked out from the
+	 * vault (orphan-homes.ts). No model is asked and nothing is changed; the chat shows the proposal
+	 * with a button that adds the links. `ask` is the optional question to the model about the
+	 * orphans nothing placed, with the candidates worked out here.
+	 */
+	async proposeOrphanLinks(report: GardenReport): Promise<{ markdown: string; proposal: OrphanProposal | null; ask: { label: string; prompt: string } | null }> {
+		// The check may have been turned off since the report was shown; a check that is off proposes nothing.
+		if (!normalizeChecks(this.settings.gardenChecks).orphans) {
+			return { markdown: 'Orphans are not checked any more, so there is nothing to propose. Say "check orphans again" to turn the check back on.', proposal: null, ask: null };
+		}
+		const hasIndex = this.settings.semanticSearch && this.index.ready;
+		const conventions = this.settings.conventionsNote.trim() ? this.vault.resolve(this.settings.conventionsNote) : null;
+		// A home the user turned down is not proposed again, while what they do with suggestions is learned from.
+		const dismissed = this.settings.gardenLearning ? new Set(this.gardenMemory.dismissed.map((d) => d.key)) : null;
+		const proposal = await proposeOrphanHomes(this.vault, report.orphans.slice(0, CHAT_CAP), {
+			dailyFolder: this.dailyFolder,
+			// The same boundary as the report: excluded folders, and the conventions note.
+			exclude: (p) => isExcluded(p, this.settings.excludedFolders) || p === conventions,
+			noteVectors: hasIndex ? this.index.noteVectors() : undefined,
+			// ...and neither is the same edit turned down under "Link mentions": it would come back as the identical diff.
+			refused: dismissed ? (orphan, home) => dismissed.has(orphanHomeKey(orphan, home)) || dismissed.has(mentionKey({ path: home, target: orphan })) : undefined,
+			// A name no longer linked anywhere it is written is no evidence; a hub or a note close by meaning still is a home.
+			noMention: dismissed ? (orphan) => dismissed.has(mentionTargetKey(orphan)) : undefined,
+		});
+		return { markdown: renderOrphanProposal(proposal), proposal, ask: await orphanModelPrompt(this.vault, proposal) };
+	}
+
+	/** "Add these N links" under that proposal: one diff per home note, approved, recorded for undo and learned from like the other mechanical fixes. */
+	async applyOrphanLinks(homes: OrphanHome[], turn: number, chat?: string): Promise<string> {
+		// Read again here: a mention may have been turned down under "Link mentions" since the proposal was shown.
+		const dismissed = this.settings.gardenLearning ? new Set(this.gardenMemory.dismissed.map((d) => d.key)) : null;
+		const noMention = dismissed ? (orphan: string, home: string) => dismissed.has(mentionKey({ path: home, target: orphan })) || dismissed.has(mentionTargetKey(orphan)) : undefined;
+		return this.applyGardenPlan(await planOrphanLinks(this.vault, homes, { noMention }), turn, chat);
+	}
+
+	/** Shows each planned change as a diff, applies the approved ones, records them for undo under `turn`, and learns from what was approved or rejected. */
+	private async applyGardenPlan(plan: GardenPlan, turn: number, chat?: string): Promise<string> {
 		const applied: PlannedChange[] = [];
 		let approveAll = this.settings.autoApproveEdits;
 		let stopped = false;

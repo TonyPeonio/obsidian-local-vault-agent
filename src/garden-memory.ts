@@ -1,3 +1,4 @@
+import { applyChecks, type GardenChecks } from "./garden-checks";
 import type { BrokenLink, GardenAction, GardenReport, GardenSection } from "./gardener";
 
 /**
@@ -6,7 +7,8 @@ import type { BrokenLink, GardenAction, GardenReport, GardenSection } from "./ga
  *
  * - **Fixes you approve or turn down.** A fix whose diff you reject (the Reject button; closing
  *   the dialog says nothing) is not suggested again until you tell it to forget. An approved
- *   repoint teaches the folder rename behind it.
+ *   repoint teaches the folder rename behind it. A home turned down for an orphan is not proposed
+ *   for that orphan again; the next-best one is.
  * - **Fixes you make yourself between two runs.** The next run compares with the previous report:
  *   a broken link `[[Old/x]]` that now points at `New/x` teaches `Old → New`.
  * - **What you act on.** Sections you act on come first; a broken link, unlinked mention or
@@ -127,6 +129,8 @@ export const brokenKey = (b: { path: string; target: string }): string => `broke
 export const repointKey = (b: { path: string; target: string }, to: string): string => `repoint|${b.path}|${b.target}|${to}`;
 export const mentionKey = (m: { path: string; target: string }): string => `mentions|${m.path}|${m.target}`;
 export const copyKey = (d: { a: string; b: string }): string => `duplicates|${d.a}|${d.b}`;
+/** One proposed home for one orphan. Turning it down withholds that home; the orphan stays an orphan and the next-best home is proposed. */
+export const orphanHomeKey = (orphan: string, home: string): string => `orphan-home|${orphan}|${home}`;
 
 const noMd = (p: string) => p.replace(/\.md$/i, "");
 const dirOf = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
@@ -181,14 +185,24 @@ export function unlearnRename(mem: GardenMemory, fromTarget: string, toPath: str
  * a link to another course's note of the same name repairs nothing). A rename is learned only from
  * a link written with its folder (`[[New/x]]`): a bare `[[x]]` says nothing about which folder was
  * meant when several notes share the name; and not when the new links name two folders.
+ *
+ * `skip` leaves a kind of finding out of it: its check is turned off (garden-checks), and a check
+ * that is off teaches nothing. `current` is then still the whole vault, so a link that is only no
+ * longer reported is not taken for one that was fixed.
  */
-export function learnFromVault(mem: GardenMemory, current: GardenReport, linksNow: (path: string) => { raw: string; to: string }[], today: string): { fixed: number; renames: string[] } {
+export function learnFromVault(
+	mem: GardenMemory,
+	current: GardenReport,
+	linksNow: (path: string) => { raw: string; to: string }[],
+	today: string,
+	skip: { broken?: boolean; mentions?: boolean } = {},
+): { fixed: number; renames: string[] } {
 	let fixed = 0;
 	const renames: string[] = [];
 	const last = mem.last;
 	if (!last) return { fixed, renames };
 	const stillBroken = new Set(current.broken.map(brokenKey));
-	for (const b of last.broken) {
+	for (const b of skip.broken ? [] : last.broken) {
 		if (stillBroken.has(brokenKey(b))) continue;
 		const name = baseOf(noMd(b.target)).toLowerCase();
 		const had = new Set(b.had ?? []);
@@ -203,7 +217,7 @@ export function learnFromVault(mem: GardenMemory, current: GardenReport, linksNo
 		if (learnRename(mem, b.target, to, today) && !known) renames.push(`links to \`${dirOf(noMd(b.target))}/…\` now belong in \`${dirOf(noMd(to))}/…\``);
 	}
 	const stillMentioned = new Set(current.mentions.map(mentionKey));
-	for (const m of last.mentions) {
+	for (const m of skip.mentions ? [] : last.mentions) {
 		if (stillMentioned.has(mentionKey(m))) continue;
 		if (linksNow(m.path).some((l) => l.to === m.target)) {
 			fixed++;
@@ -246,6 +260,11 @@ export function linksOf(vault: LinkSource, path: string): { raw: string; to: str
  *
  * `raw` should be the report before its lists are cut to length and `cut` the cutting: a finding
  * you turned down then does not take the place of one you have not seen.
+ *
+ * `checks` are the checks the user left on (all of them when omitted). The findings of one that is
+ * off are taken out after the memory was applied (a broken link is "moved" once it has a new home,
+ * a learned one too) and before the cut. They are not shown, not counted as seen, and nothing is
+ * learned from them; what the memory already holds about them stays, for when the check is on again.
  */
 export function learnAndApply(
 	mem: GardenMemory,
@@ -255,18 +274,27 @@ export function learnAndApply(
 	cap: number,
 	baseOrder: GardenSection[],
 	cut: (r: GardenReport) => GardenReport = (r) => r,
+	checks?: GardenChecks,
 ): { report: GardenReport; order: GardenSection[]; said: string[] } {
 	const said: string[] = [];
 	const links = (p: string) => linksOf(vault, p);
-	const since = learnFromVault(mem, raw, links, today);
+	// A link fixed by hand now points at a note of the same name elsewhere, which is what makes it a
+	// moved link: such fixes are learned from while that check is on.
+	const since = learnFromVault(mem, raw, links, today, checks ? { broken: !checks.moved, mentions: !checks.mentions } : {});
 	if (since.fixed > 0) said.push(`Since the last report you fixed ${since.fixed} of its findings yourself.`);
 	for (const r of since.renames) said.push(`Learned from your fixes: ${r}.`);
-	const applied = applyMemory(raw, mem, (p) => vault.resolveFile(p) !== null);
-	const report = cut(applied.report);
+	// The broken links all go through the memory, whatever is checked: which of the two checks one
+	// belongs to is only known once it has, or has been refused, a new home.
+	const wanted = checks ? { ...applyChecks(raw, checks), broken: raw.broken } : raw;
+	const applied = applyMemory(wanted, mem, (p) => vault.resolveFile(p) !== null);
+	const visible = checks ? applyChecks(applied.report, checks) : applied.report;
+	const report = cut(visible);
 	// Counted among the findings the chat lists, so the sentence is about what can be seen.
 	const learned = report.broken.slice(0, cap).filter((b) => b.learned).length;
 	if (learned > 0) said.push(`${learned} broken link${learned === 1 ? " has" : "s have"} a new home suggested from your earlier fixes.`);
-	const { hidden, withheld } = applied;
+	const { hidden } = applied;
+	// A link whose new home was turned down has none, so it is listed only with that check on.
+	const withheld = checks && !checks.ghost ? 0 : applied.withheld;
 	if (hidden > 0) said.push(`Left out ${hidden} suggestion${hidden === 1 ? "" : "s"} you turned down before; \`/garden-restore\` brings ${hidden === 1 ? "it" : "them"} back.`);
 	if (withheld > 0) said.push(`${withheld} broken link${withheld === 1 ? " is" : "s are"} listed without the new home you turned down for ${withheld === 1 ? "it" : "them"}; \`/garden-restore\` brings ${withheld === 1 ? "it" : "them"} back.`);
 	const order = sectionOrder(mem, baseOrder);
@@ -281,11 +309,13 @@ export function learnAndApply(
 	// Asked of the uncut lists, and before this report is counted: that is what was sorted. The broken
 	// links are asked per group, since a link with a new home is listed before one without whatever
 	// its count (`applyMemory`): a link seen three times that still leads the list was not moved.
-	const withHome = applied.report.broken.filter((b) => b.suggestion);
-	const without = applied.report.broken.filter((b) => !b.suggestion);
-	if (movedBack(withHome, brokenKey) || movedBack(without, brokenKey) || movedBack(applied.report.mentions, mentionKey) || movedBack(applied.report.duplicates, copyKey)) said.push(MOVED_BACK);
+	const withHome = visible.broken.filter((b) => b.suggestion);
+	const without = visible.broken.filter((b) => !b.suggestion);
+	if (movedBack(withHome, brokenKey) || movedBack(without, brokenKey) || movedBack(visible.mentions, mentionKey) || movedBack(visible.duplicates, copyKey)) said.push(MOVED_BACK);
 	// The counts are pruned against the uncut report: a finding that fell behind the cut still exists.
-	noteShown(mem, report, cap, links, applied.report);
+	// So does one whose check is off: its count is kept for when the check is on again.
+	const existing = checks ? { ...applied.report, mentions: checks.mentions ? applied.report.mentions : raw.mentions, duplicates: checks.duplicates ? applied.report.duplicates : raw.duplicates } : applied.report;
+	noteShown(mem, report, cap, links, existing);
 	return { report, order, said };
 }
 
@@ -298,6 +328,10 @@ function acted(mem: GardenMemory, section: GardenSection): void {
  * The section a button belongs to when using it is the whole of acting on it: the three that hand
  * over to the model or to "Process my daily notes". The mechanical fixes are counted per approved
  * diff instead (`recordDecision`), so they return null here.
+ *
+ * For the orphans that is "Ask the model about the N without a home" only. "Suggest links for
+ * orphans" shows a proposal and changes nothing, so the chat does not record it; the links it
+ * proposes are counted per approved diff like the other mechanical fixes.
  */
 export function sectionOfButton(action: GardenAction): GardenSection | null {
 	switch (action) {
@@ -450,6 +484,12 @@ export interface Finding {
 	to?: string;
 	/** Mention links: the note whose name is linked. */
 	target?: string;
+	/**
+	 * Links for orphans: the orphan the note is proposed as the home of. Not `target`: a turned-down
+	 * home says that note is the wrong place, nothing about the orphan's name, so it must not count
+	 * towards leaving mentions of that name out everywhere.
+	 */
+	orphan?: string;
 }
 
 /**
@@ -530,7 +570,9 @@ export function learnFromRefusal(mem: GardenMemory, change: { path: string; find
 	const what = findings[0]?.section === "broken" ? (n === 1 ? "that new home for the link in" : `those ${n} new homes for the links in`) : n === 1 ? "the change to" : `the ${n} changes to`;
 	// For a copy the diff may be a note that links to it: the suggestion turned down is removing the copy, so that is named.
 	const copies = findings[0]?.section === "duplicates" ? `removing ${findings.map((f) => `[[${noMd(f.note)}]]`).join(", ")} as ${n === 1 ? "a copy" : "copies"}` : null;
-	if (dismissed > 0) out.push(`I will not suggest ${copies ?? `${what} ${note}`} again; \`/garden-restore\` brings back what you turned down.`);
+	// For an orphan the suggestion turned down is this note as its home; another home may still be proposed.
+	const homes = findings[0]?.section === "orphans" ? `${note} as the home of ${findings.map((f) => `[[${noMd(f.orphan ?? f.note)}]]`).join(", ")}` : null;
+	if (dismissed > 0) out.push(`I will not suggest ${copies ?? homes ?? `${what} ${note}`} again; \`/garden-restore\` brings back what you turned down.`);
 	for (const target of targetsDismissed) out.push(`You have turned down links to [[${noMd(target)}]] in ${TARGET_DISMISS_AFTER} notes, so mentions of it are no longer suggested anywhere.`);
 	return out;
 }

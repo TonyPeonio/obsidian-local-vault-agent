@@ -1,6 +1,7 @@
 import { chatModelOptions } from "./model-picker";
 import { sameModel } from "./ollama";
 import { App, Notice, PluginSettingTab, Setting, normalizePath, requireApiVersion, type SettingDefinitionItem } from "obsidian";
+import { GARDEN_CHECKS, normalizeChecks } from "./garden-checks";
 import { hasKey, t, type I18nKey } from "./i18n";
 import type LocalVaultAgentPlugin from "./main";
 import { TuneModal } from "./prompt-modals";
@@ -380,6 +381,17 @@ export class LocalVaultAgentSettingTab extends PluginSettingTab {
 									await p.forgetGardenLearningNotice();
 								}),
 							),
+					),
+					// One toggle per check of /garden. The same choice as "I don't care about orphans" in the
+					// chat, so the value is read when the row is drawn, not when the rows were built.
+					...GARDEN_CHECKS.map((check) =>
+						this.row(`set.gardenCheck.${check}`, (st) =>
+							st.addToggle((tg) =>
+								tg.setValue(normalizeChecks(p.settings.gardenChecks)[check]).onChange(async (v) => {
+									await p.setGardenChecks([check], v);
+								}),
+							),
+						),
 					),
 					this.row("set.autoContinue", (st) =>
 						st.addToggle((tg) =>
