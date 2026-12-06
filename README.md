@@ -206,6 +206,7 @@ Things to try:
 | Show change history | Every approved change, newest first, with its diff and an Undo button (`/history`) |
 | Quiz me on a topic or course | Topic, since when, how many questions; the quiz runs in the chat (`/quiz`, or type *quiz me on … since …*) |
 | *(chat only)* `/find` and the words to look for | Shows the passages of your notes that match, as cards that open the note at the heading. The chat model is not loaded or asked, so it answers while the model is busy with something else |
+| *(chat only)* `/said` and the words to look for | Shows where they were said in your recorded lectures (Lecture Companion 0.8.0 or later): course, date, time and the paragraph, as cards that open the lecture note; the time plays the recording from there. No model is asked |
 | Suggest concept links for this note | Concept notes the open note mentions or is close to, linked in one diff, optionally as `parent`/`child` properties (`/concepts`) |
 | Related notes for this note | Up to five notes close to the open one, each with its reason, in the chat; a button adds them under the note's `## Related` as one diff. No model is used (`/related`) |
 | Review changes from scheduled jobs | Walks the changes the nightly and weekly jobs queued, as diffs (`/review`) |
@@ -544,7 +545,11 @@ time: a job that comes due while you chat waits a minute, and a message sent whi
 waits in the chat's queue until the job has finished. While a job runs the chat shows a bar with **Stop** (also the command
 *Stop the running scheduled job*, or a click on the status-bar badge); a stopped run queues
 nothing. A run that fails, for example because Ollama was not running, is tried again after 5, 15
-and 60 minutes before it is given up until its next scheduled time.
+and 60 minutes before it is given up until its next scheduled time. With Lecture Companion 0.8.0 or
+later, a job that comes due while it records a lecture or writes something you asked for (a
+summary, flashcards) waits until it is done, for 10 minutes at most, so the two do not compete for
+the model; background gists pause the same way. A job already running is not stopped, and a job
+you start from the command palette does not wait.
 
 **Images and scans.** With a vision model the agent gets `read_image`: it transcribes the text in
 an image (printed or handwritten) and describes diagrams, charts and photos, and it reads scanned
@@ -574,10 +579,21 @@ Lecture Companion's whisper server into the message box. Without Lecture Compani
 button. Settings show a button to use Lecture Companion's Ollama URL and model, so both plugins
 share one Ollama and one model in memory.
 
+**Timestamps that play.** With Lecture Companion 0.8.0 or later, a time written in an answer as
+`[m:ss]` or `[h:mm:ss]` is a button that plays the lecture's recording from that moment, when the
+answer can be tied to exactly one lecture note with a recording: the note was attached to your
+question, linked in the answer, or read by a tool in that turn. A note that is gone or in an
+excluded folder counts for nothing. With no such note, or with two or more, the times stay text.
+Only the model's answers get them: a reply the plugin writes itself (a quiz step, `/help`,
+`/garden`) keeps its times as text, also in a restored chat. Times in code and in links are left
+alone, and the saved chat is not changed. If the recording cannot be played, a short notice says
+so.
+
 **Composer.** `@` picks a note to attach to your message (its content is included, so no tool call
 is needed); `/` lists the commands, those whose name begins with what you typed first, then those
 that only contain it. These work without the model, so there is no waiting for it: `/find` (and
-some words: shows the matching passages of your notes), `/garden`,
+some words: shows the matching passages of your notes), `/said` (and some words: where they were
+said in your recorded lectures, with Lecture Companion), `/garden`,
 `/garden-forget`, `/garden-restore`, `/garden-checks` (which checks of `/garden` are on),
 `/check` (the checks of `/garden` for the open note only), `/concepts`, `/related` (the notes
 closest to the open note), `/history`, `/review`, `/undo`, `/undo-all`, `/new` and `/help`. These ask the chat model
@@ -587,7 +603,7 @@ works through every note in the background). `/index` uses the embedding model, 
 it and still there after a restart. A mistyped command (`/gardn`) is answered by the plugin itself
 and is not sent to the model: it says that this is not a command, names the nearest one or two
 (*Did you mean `/garden`?*) with a button for each that runs it, and points to `/help`. The
-buttons for `/find` and `/quiz` keep the words you typed (`/fnd gantry voltage` runs
+buttons for `/find`, `/said` and `/quiz` keep the words you typed (`/fnd gantry voltage` runs
 `/find gantry voltage`, `/quz biology since monday` runs `/quiz biology since monday`); `/quiz`
 with words after it starts the quiz on them as *quiz me on … since …* does, and `/quiz` alone
 opens the dialog.
@@ -663,6 +679,18 @@ them it says that nothing matches. Excluded folders are left out as in every oth
 `/find` showed stays in the chat and is saved with it, but the model is not given it, with your
 next message or at the end of a long turn. In a restored chat a `/find` whose notes are all gone
 or excluded since is one plain line saying so.
+
+**`/said`.** `/said isolation forest` asks Lecture Companion to search the transcripts of your
+recorded lectures and meetings by their words (no model, no network, on either side) and shows up
+to eight paragraphs as cards: the course, the date, the time in the recording and the paragraph.
+A click on a card opens the lecture note. When Lecture Companion can play that lecture's
+recording, the time is a button that plays it from there (a screen reader hears which lecture);
+otherwise it is plain text. When more were found than eight, a line under the cards says how many
+more; Lecture Companion is asked for 50 at most, so when it gives that many the line says *at
+least*. Lectures whose notes are in an
+excluded folder are left out. Like `/find` it answers at once, also while the model is busy, and
+what it showed is saved with the chat but not given to the model. Without Lecture Companion, or
+with a version that cannot search yet (before 0.8.0), it says so in one sentence.
 
 Semantic search chunks each note by heading, embeds the chunks with the embedding model, and
 stores the vectors in the plugin's folder (`index-shards/`, see [Large vaults](#large-vaults)).
@@ -1125,6 +1153,13 @@ interface LocalVaultAgentApi {
       notes or folders, `limit` is 1 to 20 (default 6). Excluded folders are never returned. No
       chat model is loaded or asked. */
   searchPassages?(query: string, opts?: { paths?: string[]; limit?: number }): Promise<{ path: string; heading: string; text: string; score: number }[]>;
+  /** Optional (added in 0.13.0). What this plugin does with the chat model now: `chat` while a
+      turn the user started runs (a message, a slash command that uses the model, a quiz step),
+      `background` while a scheduled job runs. */
+  activity?(): { chat: boolean; background: boolean };
+  /** Optional (added in 0.13.0). Calls back whenever activity() would return something
+      different. Returns an unsubscribe function; every subscription is dropped on unload. */
+  onActivity?(cb: () => void): () => void;
 }
 ```
 
@@ -1150,11 +1185,25 @@ interface LectureCompanionApi {
   transcript(path: string): Promise<{ start: number; text: string }[]>; // start in seconds
   transcribe(wav16kMono: ArrayBuffer): Promise<string>;
   ollama(): { url: string; model: string };
+  /** Optional (Lecture Companion 0.8.0): whether the lecture note has a recording play() can open.
+      Used for the timestamps that play and the time on a /said card. */
+  hasRecording?(path: string): boolean;
+  /** Optional (0.8.0): plays the note's recording from `seconds`; false when it could not. */
+  play?(path: string, seconds: number): Promise<boolean>;
+  /** Optional (0.8.0): words-only search of every transcript, no model. Used by /said. */
+  search?(query: string, opts?: { course?: string; limit?: number }): Promise<{ path: string; course: string; date: string; start: number; text: string; score: number }[]>;
+  /** Optional (0.8.0): what it does now. Scheduled jobs and background gists wait while
+      `recording` or `summarizing` is true, 10 minutes at most. */
+  activity?(): { recording: boolean; summarizing: boolean; background: boolean };
+  /** Optional (0.8.0): calls back whenever activity() would return something different. Returns an unsubscribe function. */
+  onActivity?(cb: () => void): () => void;
 }
 ```
 
-Check `version === 1` before use; a later version may change the shape. Both are read on use, so
-enabling or disabling a plugin takes effect without a restart.
+Check `version === 1` before use; a later version may change the shape. The optional methods are
+checked one by one before each use: without them (Lecture Companion before 0.8.0) the timestamps
+stay text, `/said` says that it needs a newer Lecture Companion, and nothing waits for it. Both
+APIs are read on use, so enabling or disabling a plugin takes effect without a restart.
 
 ## Privacy and network use
 

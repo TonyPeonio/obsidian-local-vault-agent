@@ -1,6 +1,6 @@
 {
   "name": "local-vault-agent",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "description": "Search, compile and edit your notes with a fully local AI agent that runs on Ollama, LM Studio, llama.cpp or Jan and shows every change as a diff for approval before it is written.",
   "main": "main.js",
   "private": true,

@@ -145,6 +145,7 @@ export interface SlashCommand {
 
 export const SLASH_COMMANDS: SlashCommand[] = [
 	{ id: "find", name: "/find", description: "Find passages in your notes: /find and the words to look for. Shows the passages only; no model writes an answer, so there is no waiting for one" },
+	{ id: "said", name: "/said", description: "Find what was said in your recorded lectures: /said and the words. Lecture Companion searches its transcripts; no model is asked" },
 	{ id: "reformat", name: "/reformat", description: "Reformat the current note into clean markdown (diff-approved)" },
 	{ id: "summarize", name: "/summarize", description: "Summarize the current note in the chat" },
 	{ id: "edit", name: "/edit", description: "Rewrite the text selected in the open note from a one-line instruction (diff-approved)" },
@@ -238,10 +239,10 @@ export function wordsAfter(text: string): string {
 }
 
 /**
- * The commands that use the words typed after them: `/find` searches for them, and `/quiz` takes
+ * The commands that use the words typed after them: `/find` and `/said` search for them, and `/quiz` takes
  * them as its topic and date ("/quiz biology since monday"). Every other command takes none.
  */
-const TAKES_WORDS = new Set(["find", "quiz"]);
+const TAKES_WORDS = new Set(["find", "said", "quiz"]);
 
 /**
  * What the button for one of the nearest commands sends, under the answer to a mistyped command:

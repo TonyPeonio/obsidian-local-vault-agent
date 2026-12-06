@@ -24,10 +24,13 @@ import { ScrollFollow } from "./scroll-follow";
 import { StreamRenderer, nextRenderDelay } from "./stream-blocks";
 import { describeCall, describePassage, describeResult, iconFor } from "./tool-cards";
 import { safeMarkdown } from "./safe-markdown";
+import { linkNoteTimestamps, modelTurn, playAt, turnNotes, type Timestamp } from "./timestamps";
 import { TurnProgress, formatDuration, formatTokens, phaseText, shouldNotify, summaryText } from "./turn-progress";
 import { stillApplied } from "./undo";
-import type { ChangeRecord, ChatMessage, FoundBlock, FoundCard, ToolCall, UsageInfo } from "./types";
+import type { ChangeRecord, ChatMessage, FoundBlock, FoundCard, SaidBlock, ToolCall, UsageInfo } from "./types";
 import { FIND_LIMIT, cardTarget, findWords, foundBlock, foundLinks, readFound, restoredFound } from "./found";
+import { SAID_ASK, SAID_LIMIT, readSaid, restoredSaid, saidBlock, saidLecture, saidLinks, saidWords } from "./said";
+import { canPlayRecording, canSearchLectures, formatTimestamp } from "./lecture-companion";
 
 export const VIEW_TYPE = "local-vault-agent-view";
 
@@ -455,6 +458,12 @@ export class AgentView extends ItemView {
 				const root = this.messagesEl.createDiv({ cls: "lva-msg lva-assistant" });
 				// The passages the plugin found itself, as the cards they were (without "That's enough": nothing is running).
 				const found = restoredFound(m, (path) => this.plugin.vault.exists(path));
+				if (m.aside && m.said !== undefined) {
+					// A `/said`: its cards again, the time playing only when the recording still can; as for `/find`, one line when every note is gone.
+					const said = restoredSaid(m, (path) => this.plugin.vault.exists(path));
+					await this.drawSaid(root, !said && readSaid(m.said) !== null ? t("said.allGone") : m.content, said);
+					continue;
+				}
 				if (m.aside) {
 					// A `/find`: the cards are the reply; the line saved with them is for the copied conversation.
 					// It names every note that was found, as links. When no card is left (each note deleted,
@@ -465,7 +474,10 @@ export class AgentView extends ItemView {
 					continue;
 				}
 				if (m.content.trim()) {
-					await this.renderMarkdown(m.content, root.createDiv({ cls: "lva-bubble lva-markdown" }));
+					const bubble = root.createDiv({ cls: "lva-bubble lva-markdown" });
+					await this.renderMarkdown(m.content, bubble);
+					// Only a reply of the model, as during the session: one the plugin wrote itself (a quiz step, `/help`, `/garden`) never had playable times.
+					if (modelTurn(messages, i)) this.playableTimestamps([bubble], this.turnNotes(messages, i));
 					addAnswerActions(this, root, m.content);
 				}
 				// Each card as it ended: failed calls red, a call the turn never finished marked as stopped,
@@ -527,8 +539,9 @@ export class AgentView extends ItemView {
 
 	/** Whether a message has to wait: this chat is busy, or (for anything that needs the model) something else has it. */
 	private mustWait(text: string, images = 0): boolean {
-		// `/find` asks no model and changes nothing a running turn uses: it is answered at once, whatever else is going on.
-		if (parseSlash(text)?.id === "find") return false;
+		// `/find` and `/said` ask no model and change nothing a running turn uses: they are answered at once, whatever else is going on.
+		const command = parseSlash(text)?.id;
+		if (command === "find" || command === "said") return false;
 		if (this.running || this.gardening || this.quizBusy) return true;
 		if (!this.plugin.busy.busy) return false;
 		// Commands, a mistyped command, ending a quiz and turning a check of /garden off or on need no model: they run while a scheduled job has it.
@@ -773,6 +786,9 @@ export class AgentView extends ItemView {
 				// Picked from the list: the words are still to come. Sent with words, it is `runFind`.
 				this.prefill("/find ");
 				break;
+			case "said":
+				this.prefill("/said ");
+				break;
 			case "reformat":
 				await this.plugin.reformatCurrentNote(this);
 				break;
@@ -959,6 +975,60 @@ export class AgentView extends ItemView {
 	private async drawFind(root: HTMLElement, reply: string, found: FoundBlock | null): Promise<void> {
 		if (found) renderFound(this, root, found);
 		else if (reply.trim()) await this.renderMarkdown(reply, root.createDiv({ cls: "lva-bubble lva-markdown" }));
+	}
+
+	/**
+	 * `/said <words>`: where the words were said in the recorded lectures, as cards, found by
+	 * Lecture Companion's own search of its transcripts. No model is asked. Without Lecture
+	 * Companion, or with one too old to search, one sentence says so. Saved with the chat like a
+	 * `/find`, and never sent to the model.
+	 */
+	private async runSaid(text: string): Promise<void> {
+		const words = saidWords(text) ?? "";
+		let said: SaidBlock | null = null;
+		let reply = t("said.usage");
+		if (words) {
+			const lc = this.plugin.lectureCompanion();
+			if (!lc) reply = t("said.noLc");
+			else if (!canSearchLectures(lc)) reply = t("said.oldLc");
+			else {
+				try {
+					// A note the user may not read (excluded) or that is gone is no card: Lecture Companion answers from its own records.
+					said = saidBlock(await lc.search(words, { limit: SAID_ASK }), words, (path) => this.plugin.vault.exists(path), SAID_LIMIT, SAID_ASK);
+					reply = said ? t("said.found", { words, links: saidLinks(said) }) : t("said.none", { words });
+				} catch (err) {
+					reply = t("said.failed", { error: err instanceof Error ? err.message : String(err) });
+				}
+			}
+		}
+		const user: ChatMessage = { role: "user", content: words ? `/said ${words}` : "/said", aside: true };
+		const answer: ChatMessage = { role: "assistant", content: reply, aside: true };
+		if (said) answer.said = said;
+		this.messagesEl.querySelector(".lva-welcome")?.remove();
+		this.messagesEl.createDiv({ cls: "lva-msg lva-user" }).createDiv({ cls: "lva-bubble", text: user.content });
+		await this.drawSaid(this.messagesEl.createDiv({ cls: "lva-msg lva-assistant" }), reply, said);
+		this.scrollToBottom(true);
+		this.keepAside([user, answer]);
+	}
+
+	/** The reply to a `/said`: its cards, or its one line. */
+	private async drawSaid(root: HTMLElement, reply: string, said: SaidBlock | null): Promise<void> {
+		if (said) renderSaid(this, root, said);
+		else if (reply.trim()) await this.renderMarkdown(reply, root.createDiv({ cls: "lva-bubble lva-markdown" }));
+	}
+
+	/** Whether the time on a `/said` card plays the recording of that lecture now (as a chat timestamp would). */
+	canPlay(path: string): boolean {
+		return canPlayRecording(this.plugin.lectureCompanion(), path);
+	}
+
+	/**
+	 * A click on a time that plays (a chat timestamp, or the time on a `/said` card): Lecture
+	 * Companion plays the recording from there, or a short notice says it could not. It is read
+	 * again here: it may have been turned off, reloaded or updated since the time was drawn.
+	 */
+	async playRecording(path: string, seconds: number): Promise<void> {
+		await playAt(this.plugin.lectureCompanion(), path, seconds, () => new Notice(t("notice.play.failed")));
 	}
 
 	/**
@@ -1224,6 +1294,7 @@ export class AgentView extends ItemView {
 		if (slash) {
 			keepImages();
 			if (slash.id === "find") await this.runFind(text);
+			else if (slash.id === "said") await this.runSaid(text);
 			// "/quiz biology since monday": the quiz on that, as "Quiz me on biology since monday" starts
 			// it. Before, the dialog opened empty and the words were dropped without a word. "/quiz"
 			// alone still opens the dialog. (`startQuiz` says so itself when the model is taken.)
@@ -1282,6 +1353,8 @@ export class AgentView extends ItemView {
 		const made: ChangeRecord[] = [];
 		/** The reply being drawn; null between the model's steps. In an object so the code after the turn can reach it. */
 		const live: { turn: TurnRenderer | null } = { turn: null };
+		/** Every reply of this turn, for the timestamps that play once the turn is over. */
+		const replies: TurnRenderer[] = [];
 		/** "That's enough" on the passages found before the model's reply: there while the turn runs. */
 		const shown: { enough: HTMLElement | null } = { enough: null };
 		const started = Date.now();
@@ -1393,6 +1466,7 @@ export class AgentView extends ItemView {
 					onStatus: () => progress(),
 					onAssistantStart: () => {
 						live.turn = new TurnRenderer(this, this.messagesEl, this.plugin);
+						replies.push(live.turn);
 						tp.stepStart();
 						streaming = null;
 						progress();
@@ -1488,8 +1562,13 @@ export class AgentView extends ItemView {
 			log.info(`Turn ${lease.stopped ? "stopped" : failed ? "failed" : "finished"}: ${calls} tool calls, ${summary.steps} model calls${stats ? `, ${stats}` : ` in ${formatDuration(summary.totalMs)}`}`);
 			if (!lease.stopped) this.notifyIfAway(summary.totalMs, failed);
 			this.setSendState(false);
+			// The notes the turn names, taken now: before a `/find` or `/said` answered meanwhile joins the chat
+			// after it, and before a queued message starts the next turn, which may shorten the chat from the front.
+			const notes = replies.length > 0 ? this.turnNotes(this.conversation.messages, this.conversation.messages.length - 1) : [];
 			this.flushAsides();
 			this.saveChat();
+			// Once, when every reply of the turn is drawn: not while it streams.
+			if (replies.length > 0) void Promise.all(replies.map((r) => r.drawn())).then((bubbles) => this.playableTimestamps(bubbles, notes));
 			void this.plugin.checkPlacementOnce();
 			// The picker says which model is loaded; after a reply that is the one just used.
 			void this.populateModels();
@@ -1819,6 +1898,28 @@ export class AgentView extends ItemView {
 		this.scrollToBottom();
 	}
 
+	/** The notes the turn around `messages[index]` names that the user may still read (see timestamps.ts). */
+	private turnNotes(messages: ChatMessage[], index: number): string[] {
+		return turnNotes(messages, index, (link) => this.plugin.vault.resolve(link));
+	}
+
+	/**
+	 * Makes the timestamps in these reply bubbles play the recording, when exactly one of `notes`
+	 * (the notes their turn names) is a lecture note Lecture Companion has a recording of (see
+	 * timestamps.ts). Without a Lecture Companion that can play, nothing changes.
+	 */
+	private playableTimestamps(bubbles: HTMLElement[], notes: string[]): void {
+		linkNoteTimestamps(bubbles, notes, this.plugin.lectureCompanion(), (ts, path) => this.timestampButton(ts, path));
+	}
+
+	/** A timestamp as a button that plays `path` at that time, as the time on a `/said` card does; a short notice when it cannot. */
+	private timestampButton(ts: Timestamp, path: string): HTMLElement {
+		const note = path.replace(/^.*\//, "").replace(/\.md$/i, "");
+		const btn = createEl("button", { cls: "lva-timestamp", text: ts.text, attr: { "aria-label": t("view.timestamp.play", { note, time: ts.label }) } });
+		playsOnClick(this, btn, path, ts.seconds);
+		return btn;
+	}
+
 	async renderMarkdown(markdown: string, el: HTMLElement): Promise<void> {
 		el.empty();
 		// Everything the chat draws goes through here, a reply still streaming and a chat saved by an
@@ -1997,6 +2098,11 @@ class TurnRenderer {
 		this.view.contentAdded();
 	}
 
+	/** The reply's bubble, once everything started on it has been drawn. */
+	drawn(): Promise<HTMLElement> {
+		return this.work.then(() => this.contentEl);
+	}
+
 	toolStart(call: ToolCall): void {
 		this.toolCards.set(call, createToolCard(this.root, call, "lva-tool-running"));
 	}
@@ -2090,6 +2196,50 @@ function renderFound(view: AgentView, parent: HTMLElement, block: FoundBlock, on
 		btn.addEventListener("click", (e) => view.openFound(card, e.ctrlKey || e.metaKey));
 	}
 	return enough;
+}
+
+/**
+ * The "Said in your lectures" block of a `/said`: one card per transcript paragraph (course, date,
+ * the paragraph), which opens the lecture note, and beside it the time. The time is a button that
+ * plays the recording from there when Lecture Companion can, and plain text when it cannot. Under
+ * the cards, how many more were found.
+ */
+function renderSaid(view: AgentView, parent: HTMLElement, block: SaidBlock): void {
+	const el = parent.createDiv({ cls: "lva-found lva-said", attr: { role: "group", "aria-label": t("said.title") } });
+	const head = el.createDiv({ cls: "lva-found-head" });
+	setToolIcon(head.createSpan({ cls: "lva-found-icon" }), "lecture_transcript");
+	head.createSpan({ cls: "lva-found-title", text: t("said.title") });
+	const list = el.createDiv({ cls: "lva-found-cards" });
+	for (const card of block.cards) {
+		const item = list.createDiv({ cls: "lva-said-card" });
+		const btn = item.createEl("button", { cls: "lva-found-card lva-said-open" });
+		const top = btn.createDiv({ cls: "lva-found-card-top" });
+		top.createSpan({ cls: "lva-found-note", text: card.course || card.path.replace(/^.*\//, "").replace(/\.md$/i, "") });
+		if (card.date) top.createSpan({ cls: "lva-found-heading", text: card.date });
+		btn.createDiv({ cls: "lva-found-snippet", text: card.text });
+		btn.addEventListener("click", (e) => view.openFound({ path: card.path, heading: "", snippet: card.text }, e.ctrlKey || e.metaKey));
+		const time = formatTimestamp(card.start);
+		// As a timestamp in a chat answer: a button only when Lecture Companion can play this lecture's recording.
+		// Its label names the lecture, as a chat timestamp's does: the button is beside the card, not in it, and eight of them may be from as many lectures.
+		if (view.canPlay(card.path)) playsOnClick(view, item.createEl("button", { cls: "lva-said-time lva-said-play", text: time, attr: { "aria-label": t("view.timestamp.play", { note: saidLecture(card), time }) } }), card.path, card.start);
+		else item.createSpan({ cls: "lva-said-time", text: time });
+	}
+	// When Lecture Companion stopped at the number asked for, the count is only a lower bound, and the line says so.
+	const more = block.atLeast ? (block.more > 0 ? t("said.more.atLeast", { n: block.more }) : t("said.more.maybe")) : block.more === 1 ? t("said.more.one") : block.more > 0 ? t("said.more", { n: block.more }) : "";
+	if (more) el.createDiv({ cls: "lva-said-more", text: more });
+}
+
+/**
+ * What a click on a time that plays does, the same for a timestamp in a chat answer and the time
+ * on a `/said` card: the recording from there, or a short notice that it could not be played. The
+ * click goes no further (not to a link or card around it).
+ */
+function playsOnClick(view: AgentView, btn: HTMLElement, path: string, seconds: number): void {
+	btn.addEventListener("click", (e) => {
+		e.preventDefault();
+		e.stopPropagation();
+		void view.playRecording(path, seconds);
+	});
 }
 
 /** A collapsed card for one tool call: icon, sentence, room for the result summary, and the raw arguments inside. */

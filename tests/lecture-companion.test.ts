@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Agent, newConversation, type AgentConfig } from "../src/agent";
-import { LECTURE_TOOLS, findLecture, formatTimestamp, lectureCompanionApi, lectureTranscript, listLectures, matchParagraphs } from "../src/lecture-companion";
+import { LECTURE_TOOLS, canPlayRecording, canPlayRecordings, canSearchLectures, findLecture, formatTimestamp, lectureActivity, lectureCompanionApi, lectureTranscript, listLectures, matchParagraphs, onLectureActivity, playRecording } from "../src/lecture-companion";
 import { keywordSearch } from "../src/search";
 import { ALL_TOOLS } from "../src/tools";
 import type { LectureInfo, LectureSource, ToolContext } from "../src/types";
@@ -42,6 +42,68 @@ describe("lectureCompanionApi", () => {
 		expect(lectureCompanionApi(null)).toBeNull();
 		expect(lectureCompanionApi({ plugins: { plugins: { "lecture-companion": { api: { ...api, version: 2 } } } } })).toBeNull();
 		expect(lectureCompanionApi({ plugins: { plugins: { "lecture-companion": { api: { ...api, transcribe: undefined } } } } })).toBeNull();
+	});
+	it("still finds a Lecture Companion of 0.7, without the optional methods of 0.8.0", () => {
+		const found = lectureCompanionApi({ plugins: { plugins: { "lecture-companion": { api } } } });
+		expect(found).toBe(api);
+		expect(canSearchLectures(found)).toBe(false);
+		expect(canPlayRecordings(found)).toBe(false);
+		expect(lectureActivity(found)).toBeNull();
+		expect(onLectureActivity(found, () => undefined)).toBeNull();
+	});
+});
+
+describe("Lecture Companion's optional methods (0.8.0), read in one place", () => {
+	const boom = () => {
+		throw new Error("boom");
+	};
+
+	it("can search only when search is a function", () => {
+		expect(canSearchLectures(null)).toBe(false);
+		expect(canSearchLectures({ search: "yes" })).toBe(false);
+		expect(canSearchLectures({ search: async () => [] })).toBe(true);
+	});
+
+	it("can play only with both hasRecording and play, and only a note with a recording; never throws", () => {
+		const lc = { hasRecording: (p: string) => p === "a.md", play: async () => true };
+		expect(canPlayRecordings(lc)).toBe(true);
+		expect(canPlayRecordings({ hasRecording: () => true })).toBe(false);
+		expect(canPlayRecordings({ play: async () => true })).toBe(false);
+		expect(canPlayRecording(lc, "a.md")).toBe(true);
+		expect(canPlayRecording(lc, "b.md")).toBe(false);
+		expect(canPlayRecording({ hasRecording: boom, play: async () => true }, "a.md")).toBe(false);
+		expect(canPlayRecording({ hasRecording: () => "yes", play: async () => true }, "a.md")).toBe(false);
+	});
+
+	it("plays: true only when Lecture Companion says it started; never rejects", async () => {
+		const asked: [string, number][] = [];
+		const lc = {
+			hasRecording: () => true,
+			play: async (p: string, s: number) => {
+				asked.push([p, s]);
+				return true;
+			},
+		};
+		expect(await playRecording(lc, "a.md", 754)).toBe(true);
+		expect(asked).toEqual([["a.md", 754]]);
+		expect(await playRecording({ hasRecording: () => true, play: async () => false }, "a.md", 1)).toBe(false);
+		expect(await playRecording({ hasRecording: () => true, play: () => Promise.reject(new Error("no audio")) }, "a.md", 1)).toBe(false);
+		expect(await playRecording({ hasRecording: () => true, play: boom }, "a.md", 1)).toBe(false);
+		expect(await playRecording({ play: async () => true }, "a.md", 1)).toBe(false);
+		expect(await playRecording(null, "a.md", 1)).toBe(false);
+	});
+
+	it("reads activity and subscribes to it without throwing", () => {
+		expect(lectureActivity({ activity: () => ({ recording: true, summarizing: false, background: false }) })).toEqual({ recording: true, summarizing: false, background: false });
+		expect(lectureActivity({ activity: () => undefined })).toEqual({ recording: false, summarizing: false, background: false });
+		expect(lectureActivity({ activity: boom })).toBeNull();
+		let off = 0;
+		const unsubscribe = onLectureActivity({ onActivity: () => () => void off++ }, () => undefined);
+		unsubscribe?.();
+		expect(off).toBe(1);
+		// No unsubscribe function given: one that does nothing. Subscribing failed: null.
+		expect(typeof onLectureActivity({ onActivity: () => undefined }, () => undefined)).toBe("function");
+		expect(onLectureActivity({ onActivity: boom }, () => undefined)).toBeNull();
 	});
 });
 

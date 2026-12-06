@@ -263,6 +263,24 @@
 .lva-found-card:hover {
 	border-color: var(--interactive-accent);
 }
+/* A timestamp in a reply that plays the lecture's recording: reads like a link */
+.lva-timestamp {
+	display: inline;
+	height: auto;
+	padding: 0;
+	margin: 0;
+	font: inherit;
+	color: var(--text-accent);
+	background: none;
+	box-shadow: none;
+	border: none;
+	text-decoration: underline dotted;
+	cursor: pointer;
+}
+.lva-timestamp:hover {
+	color: var(--text-accent-hover);
+	background: none;
+}
 .lva-found-card-top {
 	display: flex;
 	flex-wrap: wrap;
@@ -289,6 +307,41 @@
 }
 .is-mobile .lva-found-enough {
 	min-height: 36px;
+}
+
+/* "Said in your lectures" (/said): a card that opens the lecture note, its time at the top right */
+.lva-said-card {
+	position: relative;
+}
+.lva-said-open .lva-found-card-top {
+	padding-right: 56px;
+}
+.lva-said .lva-found-snippet {
+	-webkit-line-clamp: 4;
+	line-clamp: 4;
+}
+.lva-said-time {
+	position: absolute;
+	top: 6px;
+	right: 8px;
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	font-variant-numeric: tabular-nums;
+}
+button.lva-said-play {
+	height: auto;
+	padding: 0 6px;
+	background: transparent;
+	box-shadow: none;
+	border: 1px solid var(--background-modifier-border);
+	color: var(--text-accent);
+	cursor: pointer;
+}
+button.lva-said-play:hover {
+	border-color: var(--interactive-accent);
+}
+.lva-said-more {
+	color: var(--text-muted);
 }
 
 .lva-actions {

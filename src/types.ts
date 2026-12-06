@@ -41,6 +41,8 @@ export interface ChatMessage {
 	 * again; not sent to the model (the model has the search result as a tool message, or nothing).
 	 */
 	found?: FoundBlock;
+	/** For role === "assistant": what `/said` found in the lecture transcripts, as the cards the chat shows. Saved and drawn again, never sent. */
+	said?: SaidBlock;
 	/**
 	 * A message the chat shows that is no part of the conversation with the model: a `/find` and
 	 * what it found. Saved with the chat and drawn again, never sent.
@@ -73,6 +75,26 @@ export interface FoundCard {
 export interface FoundBlock {
 	kind: FoundKind;
 	cards: FoundCard[];
+}
+
+/** One paragraph of a lecture transcript that `/said` found: a card that opens the note, and its time. */
+export interface SaidCard {
+	path: string;
+	course: string;
+	/** As Lecture Companion gives it (YYYY-MM-DD). */
+	date: string;
+	/** Seconds from the start of the recording. */
+	start: number;
+	/** The paragraph, around the words looked for. */
+	text: string;
+}
+
+/** What one `/said` shows: the cards, and how many more Lecture Companion found than are shown. */
+export interface SaidBlock {
+	cards: SaidCard[];
+	more: number;
+	/** Lecture Companion stopped at the number of hits asked for: there may be more than `more`. */
+	atLeast?: boolean;
 }
 
 /**

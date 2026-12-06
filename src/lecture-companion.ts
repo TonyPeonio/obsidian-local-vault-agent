@@ -10,11 +10,45 @@ import type { LectureInfo, LectureSource, ToolDefinition, TranscriptParagraph, V
 
 export const LECTURE_COMPANION_ID = "lecture-companion";
 
-/** Lecture Companion's public API, version 1 (implemented on its side; keep the two in step). */
+/** One hit of Lecture Companion's `search`: a transcript paragraph, `start` in seconds from the start of the recording. */
+export interface LectureHit {
+	path: string;
+	course: string;
+	date: string;
+	start: number;
+	text: string;
+	score: number;
+}
+
+/** What Lecture Companion does with the machine now (its `activity()`). */
+export interface LectureActivity {
+	/** A live recording is running. */
+	recording: boolean;
+	/** A chat-model request the user started in Lecture Companion is running (summary, flashcards, review...). */
+	summarizing: boolean;
+	/** Its waiting list has a chat-model request in flight. */
+	background: boolean;
+}
+
+/**
+ * Lecture Companion's public API, version 1 (implemented on its side; keep the two in step). The
+ * methods marked optional came later (Lecture Companion 0.8.0) and may be missing in an older one:
+ * read them only through the functions below, which check that each is there and never throw.
+ */
 export interface LectureCompanionApi extends LectureSource {
 	version: number;
 	transcribe(wav16kMono: ArrayBuffer): Promise<string>;
 	ollama(): { url: string; model: string };
+	/** True when the lecture note at `path` has a recording that `play` can open. Synchronous. */
+	hasRecording?(path: string): boolean;
+	/** Plays the recording of the lecture note at `path` from `seconds`; false when it could not. */
+	play?(path: string, seconds: number): Promise<boolean>;
+	/** Words-only search of every transcript, no model; newest lecture first within equal score. */
+	search?(query: string, opts?: { course?: string; limit?: number }): Promise<LectureHit[]>;
+	/** What Lecture Companion does with the machine now. */
+	activity?(): LectureActivity;
+	/** Calls back whenever `activity()` would return something different. Returns an unsubscribe function. */
+	onActivity?(cb: () => void): () => void;
 }
 
 /** This plugin's own public API on `app.plugins.plugins["local-vault-agent"].api`. */
@@ -35,6 +69,10 @@ export interface LocalVaultAgentApi {
 	 * otherwise the words decide, and the list is empty when no note has them.
 	 */
 	searchPassages?(query: string, opts?: { paths?: string[]; limit?: number }): Promise<{ path: string; heading: string; text: string; score: number }[]>;
+	/** What this plugin does with the chat model now (see `src/shared-gate.ts`). Since 0.13.0 and optional. */
+	activity?(): { chat: boolean; background: boolean };
+	/** Calls back whenever `activity()` would return something different. Returns an unsubscribe function. Since 0.13.0 and optional. */
+	onActivity?(cb: () => void): () => void;
 }
 
 /**
@@ -49,6 +87,80 @@ export function lectureCompanionApi(app: unknown): LectureCompanionApi | null {
 		if (typeof api[fn] !== "function") return null;
 	}
 	return api as LectureCompanionApi;
+}
+
+/*
+ * Lecture Companion's optional methods (0.8.0), read in this one place. Each function takes the API
+ * as found (or null, or whatever an older or newer version gave) and reads it afresh at every call,
+ * so a Lecture Companion switched off, reloaded or updated since is noticed. None throws: an absent
+ * or failing method is the same as an older Lecture Companion, which is not an error.
+ */
+
+type Optional = Partial<Pick<LectureCompanionApi, "hasRecording" | "play" | "search" | "activity" | "onActivity">>;
+
+function optional(lc: unknown): Optional | null {
+	return lc && typeof lc === "object" ? lc : null;
+}
+
+/** Whether this Lecture Companion can search its transcripts (`/said`); an older one cannot. */
+export function canSearchLectures(lc: unknown): lc is Required<Pick<LectureCompanionApi, "search">> {
+	return typeof optional(lc)?.search === "function";
+}
+
+/** Whether this Lecture Companion can play recordings at all: it has both `hasRecording` and `play`. */
+export function canPlayRecordings(lc: unknown): lc is Required<Pick<LectureCompanionApi, "hasRecording" | "play">> {
+	const o = optional(lc);
+	return typeof o?.hasRecording === "function" && typeof o.play === "function";
+}
+
+/** Whether the recording of the lecture note at `path` can be played: both methods are there and it has one. */
+export function canPlayRecording(lc: unknown, path: string): boolean {
+	if (!canPlayRecordings(lc)) return false;
+	try {
+		return lc.hasRecording(path) === true;
+	} catch {
+		return false;
+	}
+}
+
+/** Plays the recording of `path` from `seconds`. True when Lecture Companion said it started; false otherwise (no `play`, false, or an error). */
+export async function playRecording(lc: unknown, path: string, seconds: number): Promise<boolean> {
+	if (!canPlayRecordings(lc)) return false;
+	try {
+		return (await lc.play(path, seconds)) === true;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Lecture Companion's `activity()`, or null when there is nothing to ask (absent, older, or it
+ * threw). An answer that is not an object counts as doing nothing.
+ */
+export function lectureActivity(lc: unknown): LectureActivity | null {
+	const o = optional(lc);
+	if (typeof o?.activity !== "function") return null;
+	try {
+		const a: unknown = o.activity();
+		return a && typeof a === "object" ? (a as LectureActivity) : { recording: false, summarizing: false, background: false };
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Subscribes `cb` to Lecture Companion's `onActivity`. Returns the unsubscribe function, a no-op
+ * when it gave none, or null when it could not subscribe (absent, older, or it threw).
+ */
+export function onLectureActivity(lc: unknown, cb: () => void): (() => void) | null {
+	const o = optional(lc);
+	if (typeof o?.onActivity !== "function") return null;
+	try {
+		const off: unknown = o.onActivity(cb);
+		return typeof off === "function" ? (off as () => void) : () => undefined;
+	} catch {
+		return null;
+	}
 }
 
 /**

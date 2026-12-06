@@ -258,7 +258,7 @@ describe("the help text", () => {
 
 	it("says which commands work without the model", () => {
 		const without = line("- Without the model");
-		expect(named(without)).toEqual(["/find", "/check", "/garden", "/garden-forget", "/garden-restore", "/garden-checks", "/concepts", "/related", "/history", "/review", "/undo", "/undo-all", "/new", "/help"]);
+		expect(named(without)).toEqual(["/find", "/said", "/check", "/garden", "/garden-forget", "/garden-restore", "/garden-checks", "/concepts", "/related", "/history", "/review", "/undo", "/undo-all", "/new", "/help"]);
 		const chat = line("- With the chat model");
 		// "/gists" is named twice on that line: once more in the remark about it.
 		expect(Array.from(new Set(named(chat)))).toEqual(["/reformat", "/summarize", "/edit", "/daily", "/quiz", "/gists"]);
@@ -279,6 +279,7 @@ describe("the help text", () => {
 		// listed by /help as working without the model.
 		expect(SLASH_COMMANDS.map((c) => `${c.id}: ${commandModel(c) ?? "none"}`)).toEqual([
 			"find: none",
+			"said: none",
 			"reformat: chat",
 			"summarize: chat",
 			"edit: chat",

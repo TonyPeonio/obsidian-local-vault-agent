@@ -436,6 +436,31 @@ describe("Local Vault Agent in Obsidian", function () {
 		expect(mock.chats.length).toBe(chats);
 	});
 
+	it("/said says in the chat that Lecture Companion is needed, without the model", async function () {
+		// Lecture Companion is not installed in this vault: /said answers in one sentence and asks no model.
+		const installed = await browser.executeObsidian(({ app }) => !!(app as unknown as { plugins: { plugins: Record<string, unknown> } }).plugins.plugins["lecture-companion"]);
+		expect(installed).toBe(false);
+		await browser.executeObsidianCommand("local-vault-agent:open-chat");
+		await browser.$(".lva-input").waitForExist({ timeout: 20000 });
+		const chats = mock.chats.length;
+		// Through the view, as /find's spec does: typed into the box, the `/` would open the list of commands first.
+		await browser.executeObsidian(({ app }) => {
+			const view = app.workspace.getLeavesOfType("local-vault-agent-view")[0]?.view as unknown as { send(text: string): Promise<void> };
+			void view.send("/said isolation forest");
+		});
+		const lastReply = () =>
+			browser.execute(() => {
+				const all = document.querySelectorAll(".lva-msg.lva-assistant");
+				return all.length ? (all[all.length - 1]?.textContent ?? "") : "";
+			});
+		await browser.waitUntil(async () => (await lastReply()).includes("Lecture Companion, which is not installed or not turned on"), { timeout: 20000, timeoutMsg: "the chat did not say that /said needs Lecture Companion" });
+		expect(await lastReply()).toContain("nothing was sent to the model");
+		// No cards, and the model was not asked.
+		const cards = await browser.execute(() => document.querySelectorAll(".lva-said-card").length);
+		expect(cards).toBe(0);
+		expect(mock.chats.length).toBe(chats);
+	});
+
 	it("check this note reports the open note only and repairs its link without the model", async function () {
 		// Two notes with a broken link each: the one that is checked has a link whose note moved.
 		const body = "Enough words here that this note is not a stub at all, really quite a few of them in a row. ";

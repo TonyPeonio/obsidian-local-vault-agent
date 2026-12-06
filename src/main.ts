@@ -2,6 +2,7 @@ import { FileSystemAdapter, MarkdownView, Notice, Platform, Plugin, TFile, Works
 import { Agent, type AgentConfig } from "./agent";
 import { ApprovalModal } from "./approval-modal";
 import { BusyGate } from "./busy";
+import { ActivityReporter, LectureCompanionHold, waitForLectureCompanion } from "./shared-gate";
 import { CHAT_CAP, GARDEN_SECTIONS, LEGACY_SUGGESTIONS_NOTE, capReport, gardenFixes, gardenVault, planGardenAction, renderGardenChat, renderPlanResult, type GardenAction, type GardenPlan, type GardenReport, type GardenSection, type PlannedChange } from "./gardener";
 import { orphanModelPrompt, planOrphanLinks, proposeOrphanHomes, renderOrphanProposal, type OrphanHome, type OrphanProposal } from "./orphan-homes";
 import { planRelatedLinks, proposeRelated, renderRelated, type RelatedProposal } from "./related";
@@ -95,6 +96,12 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	/** Last time the user typed or clicked in Obsidian (ms), to know they are present. */
 	private lastActivity = Date.now();
 	private jobRunning = false;
+	/** A due scheduled job is waiting for Lecture Companion to finish a recording or a request (see `jobsMayBegin`). */
+	private jobWaiting = false;
+	/** Aborted on unload: a job waiting for Lecture Companion then does not start. */
+	private unloadAbort = new AbortController();
+	/** Background gists pause while Lecture Companion records or runs a request (10 minutes at most). */
+	private lcHold = new LectureCompanionHold(() => this.lectureCompanion());
 	private unloaded = false;
 	/** Scheduled runs that failed and wait to be tried again (in memory: after a restart they are simply due). */
 	private jobRetries: Partial<Record<JobId, JobRetry>> = {};
@@ -188,7 +195,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 				getModel: () => this.settings.model,
 				isEnabled: () => this.settings.gists,
 				shouldIndex: (p) => p.endsWith(".md") && !isExcluded(p, this.settings.excludedFolders),
-				isBusy: () => this.agentBusy,
+				isBusy: () => this.agentBusy || this.lcHold.holds(),
 				keepAlive: this.settings.keepAlive,
 				onStatus: (s) => this.gistListeners.forEach((l) => l(s)),
 			},
@@ -535,6 +542,9 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			void this.tick();
 		});
 
+		// What this plugin does with the model, for Lecture Companion's background work (shared gate).
+		const activity = new ActivityReporter(this.busy);
+		this.register(() => activity.dispose());
 		this.api = {
 			version: 1,
 			openChatAbout: (path) => this.openChatAbout(path),
@@ -543,6 +553,9 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			ollama: () => ({ url: this.settings.ollamaUrl, model: this.settings.provider === "ollama" ? this.settings.model : "", provider: this.settings.provider }),
 			// Added in 0.12.0, so optional for callers: passages of the notes for a query, without the chat model.
 			searchPassages: (query, opts) => this.searchPassagesForPlugins(query, opts),
+			// Added in 0.13.0, optional for callers: whether a chat turn or a scheduled job has the model.
+			activity: () => activity.activity(),
+			onActivity: (cb) => activity.onActivity(cb),
 		};
 
 		// Scheduled jobs: checked every minute while Obsidian is open; the user's presence is a key or click.
@@ -568,6 +581,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		// A scheduled job must not keep the model busy for a plugin that was switched off. It is
 		// stopped without being recorded as run, so it is due again the next time the plugin loads.
 		this.unloaded = true;
+		this.unloadAbort.abort();
 		this.busy.stop("job");
 		this.index.cancel();
 		void this.index.flush();
@@ -1629,11 +1643,34 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	/** Runs due scheduled jobs (at most one at a time) and reminds a present user of waiting changes. */
 	private async tick(): Promise<void> {
 		// A job that comes due while a chat turn or a quiz step runs waits for the next check (a minute later).
-		if (!this.jobRunning && !this.busy.busy) {
+		if (!this.jobRunning && !this.jobWaiting && !this.busy.busy) {
 			const due = dueJobs(new Date(), this.settings, this.settings.jobRuns, this.jobRetries);
-			for (const job of due) await this.runJob(job, false);
+			for (const job of due) {
+				// Nor while Lecture Companion records or runs something the user asked for (10 minutes at most).
+				if (!(await this.jobsMayBegin())) return;
+				// Run by hand in the meantime: not due any more.
+				if (!dueJobs(new Date(), this.settings, this.settings.jobRuns, this.jobRetries).includes(job)) continue;
+				await this.runJob(job, false);
+			}
 		}
 		this.notifyPending();
+	}
+
+	/**
+	 * Waits while Lecture Companion records or runs a request the user started, at most 10 minutes;
+	 * at once when it is not installed or too old to say. False when the plugin was unloaded meanwhile.
+	 */
+	private async jobsMayBegin(): Promise<boolean> {
+		this.jobWaiting = true;
+		try {
+			const end = await waitForLectureCompanion(() => this.lectureCompanion(), {
+				timers: { setTimeout: (fn, ms) => window.setTimeout(fn, ms), clearTimeout: (id) => window.clearTimeout(id as number) },
+				signal: this.unloadAbort.signal,
+			});
+			return end !== "cancelled" && !this.unloaded;
+		} finally {
+			this.jobWaiting = false;
+		}
 	}
 
 	/**

@@ -72,6 +72,22 @@ class El {
 	removeChild(node: El): void {
 		node.remove();
 	}
+	/** `old`'s place given to `node`, as a timestamp becomes its button. */
+	replaceChild(node: El, old: El): void {
+		node.remove();
+		const at = this.children.indexOf(old);
+		node.parent = this;
+		this.children[at] = node;
+		old.parent = null;
+	}
+	insertAfter(node: El, ref: El): void {
+		node.remove();
+		node.parent = this;
+		this.children.splice(this.children.indexOf(ref) + 1, 0, node);
+	}
+	get nodeName(): string {
+		return this.nodeType === 3 ? "#text" : this.tag.toUpperCase();
+	}
 	empty(): void {
 		for (const c of this.children) c.parent = null;
 		this.children = [];
@@ -144,10 +160,28 @@ class El {
 	}
 }
 
+/** A text node, where a reply's timestamps are found: its text splits around one, as in a browser. */
+class Txt extends El {
+	override nodeType = 3;
+	constructor(data: string) {
+		super("#text", { text: data });
+	}
+	get data(): string {
+		return this.text;
+	}
+	splitText(offset: number): Txt {
+		const rest = new Txt(this.text.slice(offset));
+		this.text = this.text.slice(0, offset);
+		this.parent?.insertAfter(rest, this);
+		return rest;
+	}
+}
+
 beforeAll(() => {
 	// What Obsidian adds to the window, used where a reply is drawn block by block.
-	const g = globalThis as unknown as { createDiv?: () => El; Node?: unknown };
+	const g = globalThis as unknown as { createDiv?: () => El; createEl?: (tag: string, opts?: { cls?: string; text?: string; attr?: Record<string, string> }) => El; Node?: unknown };
 	g.createDiv ??= () => new El();
+	g.createEl ??= (tag, opts) => new El(tag, opts);
 	// A class, as in a browser: the test runner itself asks `instanceof Node` of what it compares.
 	g.Node ??= class Node {
 		static TEXT_NODE = 3;
@@ -217,7 +251,7 @@ class TopicModel extends FakeOllama {
 }
 
 /** The view with a stand-in for the plugin: the search, the index, the word index, the gate and the agent are the real ones. */
-async function chat(opts: { semantic?: boolean; model?: FakeOllama; turns?: Scripted[]; agent?: boolean; notes?: Record<string, string> } = {}) {
+async function chat(opts: { semantic?: boolean; model?: FakeOllama; turns?: Scripted[]; agent?: boolean; notes?: Record<string, string>; lc?: unknown; textNodes?: boolean; renderMs?: number } = {}) {
 	const excluded: string[] = [];
 	const all = new FakeVault({ ...NOTES, ...opts.notes });
 	const vault = Object.assign(Object.create(all) as FakeVault, {
@@ -251,6 +285,7 @@ async function chat(opts: { semantic?: boolean; model?: FakeOllama; turns?: Scri
 		checkOllamaOnce: async () => undefined,
 		checkPlacementOnce: async () => undefined,
 		countAnswer: async () => false,
+		lectureCompanion: () => opts.lc ?? null,
 	} as Record<string, unknown>;
 	if (opts.agent) {
 		plugin.agent = new Agent({
@@ -295,8 +330,12 @@ async function chat(opts: { semantic?: boolean; model?: FakeOllama; turns?: Scri
 	for (const quiet of ["updateStatus", "scrollToBottom", "renderQueue", "renderPending", "autoGrow", "notifyIfAway", "syncApproveAll", "announce", "contentAdded"]) v[quiet] = () => undefined;
 	v.populateModels = async () => undefined;
 	v.renderMarkdown = async (markdown: string, el: El) => {
+		// A rendering that takes its time, as a long reply's does: the turn can be over before its last render is.
+		if (opts.renderMs) await new Promise((r) => setTimeout(r, opts.renderMs));
 		el.empty();
-		el.createDiv({ cls: "md", text: markdown });
+		// With `textNodes` the text is a text node, as Obsidian's rendering gives it, so its timestamps can become buttons.
+		if (opts.textNodes) el.createDiv({ cls: "md" }).append(new Txt(markdown));
+		else el.createDiv({ cls: "md", text: markdown });
 	};
 	/** The public API's `searchPassages`, as another plugin calls it. */
 	const api = (query: string, o?: { paths?: string[]; limit?: number }) => proto.searchPassagesForPlugins.call(plugin as unknown as LocalVaultAgentPlugin, query, o);
@@ -843,5 +882,145 @@ describe("the passages found before the model answers, when none is close", () =
 		const block = v.messagesEl.find("lva-found")[0];
 		expect(block.find("lva-found-kind")[0].text).toBe("by meaning and words");
 		expect(cardsOf(block)[0]).toMatchObject({ note: "Chess Robot", heading: "Decisions" });
+	});
+});
+
+describe("timestamps that play the recording", () => {
+	/** Lecture Companion with `hasRecording` and `play`, which says which notes it was asked about. */
+	const recorder = () => {
+		const asked: string[] = [];
+		return {
+			asked,
+			lc: {
+				version: 1,
+				hasRecording: (path: string) => {
+					asked.push(path);
+					return false;
+				},
+				play: async () => true,
+			},
+		};
+	};
+
+	it("asks Lecture Companion about the note a restored answer links to", async () => {
+		const { asked, lc } = recorder();
+		const { v } = await chat({ lc });
+		await v.renderHistory([
+			// A question the agent was sent: it carries the turn's context (the date, the open note).
+			{ role: "user", content: "When was the supply decided?", context: CONTEXT },
+			{ role: "assistant", content: "At [0:05], see [[Chess Robot]]." },
+		]);
+		expect(asked).toEqual(["Projects/Chess Robot.md"]);
+		expect(v.messagesEl.find("md").map((m) => m.text)).toEqual(["At [0:05], see [[Chess Robot]]."]);
+	});
+
+	it("asks once the reply is finished", async () => {
+		const { asked, lc } = recorder();
+		const { v } = await chat({ agent: true, lc, turns: [{ content: "At [0:05], see [[Chess Robot]]." }] });
+		await v.send(QUESTION);
+		await settle();
+		expect(asked).toEqual(["Projects/Chess Robot.md"]);
+	});
+});
+
+/** What the agent adds to every question it is sent (`Agent.run`): what marks a reply as the model's. */
+const CONTEXT = "Today is 2026-12-05. No note is currently open in the editor.";
+
+describe("a timestamp in a chat answer as a button", () => {
+	const ROBOT = "Projects/Chess Robot.md";
+	const GREENHOUSE = "Projects/Greenhouse.md";
+	/** Lecture Companion with a recording of `recorded`; `play` answers `result()` and says what it was asked to play. */
+	const player = (recorded: string[]) => {
+		const played: [string, number][] = [];
+		const state = { result: async (): Promise<boolean> => true };
+		const lc = {
+			version: 1,
+			hasRecording: (path: string) => recorded.includes(path),
+			play: async (path: string, seconds: number) => {
+				played.push([path, seconds]);
+				return state.result();
+			},
+		};
+		return { lc, played, state };
+	};
+	const buttons = (v: Chat) => v.messagesEl.find("lva-timestamp");
+	/** Until the view has drawn what it started without waiting (a slow render), at most a second. */
+	const until = async (done: () => boolean) => {
+		for (let i = 0; i < 50 && !done(); i++) await new Promise((r) => setTimeout(r, 20));
+	};
+
+	it("is a button named after its note in a restored answer, and a click plays the recording from that second", async () => {
+		const { lc, played } = player([ROBOT]);
+		const { v } = await chat({ lc, textNodes: true });
+		await v.renderHistory([
+			{ role: "user", content: "When was the supply decided?", context: CONTEXT },
+			{ role: "assistant", content: "At [0:05], see [[Chess Robot]]." },
+		]);
+		const [btn] = buttons(v);
+		expect(btn.tag).toBe("button");
+		expect(btn.text).toBe("[0:05]");
+		expect(btn.getAttribute("aria-label")).toBe("Play the recording of Chess Robot at 0:05");
+		// The words around it stay as they were.
+		expect(v.messagesEl.find("md")[0].textContent).toBe("At  [0:05] , see [[Chess Robot]].");
+		Notice.shown.length = 0;
+		btn.click();
+		await settle();
+		expect(played).toEqual([[ROBOT, 5]]);
+		expect(Notice.shown).toEqual([]);
+	});
+
+	it("is a button in a finished reply, and says in the notice a /said card uses when the recording cannot be played", async () => {
+		const { lc, played, state } = player([ROBOT]);
+		const { v } = await chat({ agent: true, lc, textNodes: true, turns: [{ content: "At [0:05], see [[Chess Robot]]." }] });
+		await v.send(QUESTION);
+		await until(() => buttons(v).length > 0);
+		const [btn] = buttons(v);
+		expect(btn.getAttribute("aria-label")).toBe("Play the recording of Chess Robot at 0:05");
+		state.result = async () => false;
+		Notice.shown.length = 0;
+		btn.click();
+		await settle();
+		state.result = async () => {
+			throw new Error("no audio device");
+		};
+		btn.click();
+		await settle();
+		expect(played).toEqual([
+			[ROBOT, 5],
+			[ROBOT, 5],
+		]);
+		expect(Notice.shown).toEqual(["The recording could not be played.", "The recording could not be played."]);
+	});
+
+	it("is not made in a restored reply the plugin wrote itself (a quiz step, /help), which never had one live", async () => {
+		const { lc } = player([ROBOT]);
+		const { v } = await chat({ lc, textNodes: true });
+		await v.renderHistory([
+			// What `remember` saves for a quiz step: the user's answer and the grading, with no context.
+			{ role: "user", content: "The supply went to 24V." },
+			{ role: "assistant", content: "Correct. **Answer:** at [0:05] — [[Chess Robot]]" },
+			{ role: "user", content: "/help", about: true },
+			{ role: "assistant", content: "Ask about [[Chess Robot]] at [0:05].", about: true },
+		]);
+		expect(buttons(v)).toEqual([]);
+		expect(v.messagesEl.find("md").map((m) => m.textContent)).toEqual(["Correct. **Answer:** at [0:05] — [[Chess Robot]]", "Ask about [[Chess Robot]] at [0:05]."]);
+	});
+
+	it("plays the note of its own turn when a queued message has started the next one and shortened the chat before the reply was drawn", async () => {
+		const { lc, played } = player([ROBOT, GREENHOUSE]);
+		const { v } = await chat({ agent: true, lc, textNodes: true, renderMs: 15, turns: [{ content: "At [0:05], see [[Chess Robot]]." }] });
+		await v.send(QUESTION);
+		// The turn is over, its reply not yet drawn. The next turn shortens the chat from the front
+		// (compactHistory) and adds its own messages, about another recorded lecture.
+		expect(buttons(v)).toEqual([]);
+		const messages = v.conversation.messages;
+		const n = messages.length;
+		messages.splice(0, n, { role: "user", content: "And the pump?", context: CONTEXT }, ...Array.from({ length: Math.max(1, n - 1) }, (): ChatMessage => ({ role: "assistant", content: "See [[Greenhouse]]." })));
+		await until(() => buttons(v).length > 0);
+		const [btn] = buttons(v);
+		expect(btn.getAttribute("aria-label")).toBe("Play the recording of Chess Robot at 0:05");
+		btn.click();
+		await settle();
+		expect(played).toEqual([[ROBOT, 5]]);
 	});
 });
