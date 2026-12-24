@@ -84,6 +84,12 @@ held in memory, not inside Obsidian, and it is new in 0.9.0, so there is no row 
 The timing was taken minutes after the closing runs, three of which ran short of memory; free
 memory was not recorded during it.
 
+**Quick answers (0.15.0).** `npm run bench:quick` compares the short request of a quick answer with
+the whole assistant: the wait for the first word, 12 questions whose answer is in the notes, and 8
+whose answer is not although the search finds notes close to them. The workflow *Quick answers without
+a graphics card* runs it on a machine of GitHub's, which has none. It has not been run yet, so there
+are no numbers here.
+
 **What this benchmark is.** The vault is written by a script (`scripts/make-vault.mjs`), not
 taken from anyone's notes, and the facts the checks look for are planted in it. Every run is
 from one desktop and two models of one family. The scenarios and the checks were written by the

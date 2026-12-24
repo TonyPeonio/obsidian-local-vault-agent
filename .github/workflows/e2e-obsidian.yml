@@ -119,6 +119,10 @@ jobs:
         if: always()
         working-directory: e2e-obsidian
         run: grep -F "✓ the first screen checks the vault with one click, without the model" wdio.log
+      - name: "Spec: quick answer"
+        if: always()
+        working-directory: e2e-obsidian
+        run: grep -F "✓ a slow computer gets a quick answer, and Look further asks the whole assistant" wdio.log
       - name: "Spec: settings page"
         if: always()
         working-directory: e2e-obsidian

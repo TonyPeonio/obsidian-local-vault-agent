@@ -513,6 +513,7 @@ export class AgentView extends ItemView {
 					// Only a reply of the model, as during the session: one the plugin wrote itself (a quiz step, `/help`, `/garden`) never had playable times.
 					if (modelTurn(messages, i)) this.playableTimestamps([bubble], this.turnNotes(messages, i));
 					addAnswerActions(this, root, m.content);
+					if (m.quick) addLookFurther(this, root, askedBefore(messages, i));
 				}
 				// Each card as it ended: failed calls red, a call the turn never finished marked as stopped,
 				// and the Undo button of every write that is still in the change history.
@@ -595,16 +596,26 @@ export class AgentView extends ItemView {
 	}
 
 	/** Takes a message: sends it now, or queues it (visibly) while the model is busy. */
-	private async accept(text: string, attach: boolean, images: string[] = []): Promise<void> {
+	private async accept(text: string, attach: boolean, images: string[] = [], thorough = false): Promise<void> {
 		if (!text) return;
 		// After the saved chat is in place: a message that overtook it lost that chat (see `whenRestored`).
 		if (this.restored) await this.restored;
 		if (this.mustWait(text, images.length)) {
-			this.queue.add(text, attach, images);
+			this.queue.add(text, attach, images, thorough);
 			this.renderQueue();
 			return;
 		}
-		await this.deliver({ text, attach, images });
+		await this.deliver({ text, attach, images, thorough });
+	}
+
+	/** The question a reply of this chat answers. */
+	questionOf(reply: ChatMessage): string {
+		return askedBefore(this.conversation.messages, this.conversation.messages.indexOf(reply));
+	}
+
+	/** "Look further" under a quick answer: the question again, for the whole assistant. */
+	lookFurther(question: string): void {
+		void this.accept(t("view.quick.furtherAsk", { question }), false, [], true);
 	}
 
 	/**
@@ -1311,7 +1322,7 @@ export class AgentView extends ItemView {
 	}
 
 	/** Sends one message now: a command, a quiz answer, a quiz request, or a turn of the agent. */
-	private async deliver(item: Pick<QueuedMessage, "text" | "attach" | "images">): Promise<void> {
+	private async deliver(item: Pick<QueuedMessage, "text" | "attach" | "images" | "thorough">): Promise<void> {
 		const { text, attach, images } = item;
 		/** Back to the front of the queue: something took the model between the check and now. */
 		const requeue = () => {
@@ -1498,6 +1509,14 @@ export class AgentView extends ItemView {
 				message,
 				{
 					onStatus: () => progress(),
+					onReading: (tokens, seconds) => {
+						tp.reading(tokens, seconds);
+						progress();
+					},
+					onLookFurther: () => {
+						this.messagesEl.createDiv({ cls: "lva-msg lva-note", text: t("view.quick.missed") });
+						this.scrollToBottom();
+					},
 					onAssistantStart: () => {
 						live.turn = new TurnRenderer(this, this.messagesEl, this.plugin);
 						replies.push(live.turn);
@@ -1547,9 +1566,10 @@ export class AgentView extends ItemView {
 						live.turn?.attachUndo(call, change);
 					},
 					onUsage: (u) => {
+						tp.usage(u);
+						if (u.quick) return progress();
 						if (firstCall && this.usage === null) this.prefixTokens = Math.max(0, u.promptTokens - Math.ceil(message.length / 3.2));
 						this.usage = u;
-						tp.usage(u);
 						progress();
 					},
 					onAutoContinue: (nudge) => {
@@ -1561,6 +1581,7 @@ export class AgentView extends ItemView {
 					},
 				},
 				lease.signal,
+				{ thorough: item.thorough },
 			);
 			if (!lease.stopped && (await this.plugin.countAnswer())) this.showSurvey();
 		} catch (err) {
@@ -2126,6 +2147,7 @@ class TurnRenderer {
 			const text = this.content;
 			await this.enqueue(() => this.stream.finish(text));
 			addAnswerActions(this.view, this.root, this.content);
+			if (message.quick) addLookFurther(this.view, this.root, this.view.questionOf(message));
 			// innerText, not textContent: one block per line, as it is read on screen.
 			this.view.announce(this.contentEl.innerText);
 		} else {
@@ -2183,6 +2205,25 @@ class TurnRenderer {
 		card.addClass(ok ? "lva-tool-ok" : "lva-tool-error");
 		fillToolResult(card, call, result, ok);
 	}
+}
+
+/** The user's question that the message at `at` answers. */
+function askedBefore(messages: ChatMessage[], at: number): string {
+	for (let i = at - 1; i >= 0; i--) if (messages[i].role === "user" && !messages[i].nudge && !messages[i].aside) return messages[i].content;
+	return "";
+}
+
+/** Under a quick answer: what it was made from, and the way to the whole assistant. */
+function addLookFurther(view: AgentView, root: HTMLElement, question: string): void {
+	const el = root.createDiv({ cls: "lva-quick" });
+	el.createSpan({ text: t("view.quick.note") });
+	if (!question) return;
+	const btn = el.createEl("button", { cls: "lva-found-enough", text: t("view.quick.further"), attr: { "aria-label": t("view.quick.further.hint") } });
+	btn.addEventListener("click", () => {
+		// Once is enough: the second answer stands below.
+		btn.disabled = true;
+		view.lookFurther(question);
+	});
 }
 
 /** Copy and "Insert at cursor" under an answer. */

@@ -12,6 +12,8 @@ export interface QueuedMessage {
 	attach: boolean;
 	/** Vault paths of images attached in the composer. */
 	images: string[];
+	/** "Look further" under a quick answer: sent to the whole assistant. */
+	thorough?: boolean;
 }
 
 export class MessageQueue {
@@ -27,8 +29,8 @@ export class MessageQueue {
 		return this.items;
 	}
 
-	add(text: string, attach = true, images: string[] = []): QueuedMessage {
-		const item: QueuedMessage = { id: this.nextId++, text, attach, images };
+	add(text: string, attach = true, images: string[] = [], thorough = false): QueuedMessage {
+		const item: QueuedMessage = { id: this.nextId++, text, attach, images, ...(thorough ? { thorough } : {}) };
 		this.items.push(item);
 		return item;
 	}

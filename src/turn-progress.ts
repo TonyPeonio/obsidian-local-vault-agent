@@ -14,12 +14,14 @@ const CHARS_PER_TOKEN = 3.2;
 /** A rate is shown once this much has been streamed; before that it is noise. */
 const MIN_RATE_MS = 500;
 const MIN_RATE_TOKENS = 4;
+/** A shorter wait is over before the line about it is read. */
+const MIN_SHOWN_SECONDS = 5;
 
 export type Phase =
 	/** The model is not in memory yet; the server is loading it. */
 	| { kind: "loading" }
 	/** The request is with the server and no text has come back: it is reading the prompt. `tokens` is a guess, or null. */
-	| { kind: "reading"; tokens: number | null }
+	| { kind: "reading"; tokens: number | null; seconds?: number }
 	| { kind: "thinking"; rate: number | null }
 	| { kind: "writing"; rate: number | null }
 	/** Between two model calls: tools are running (or a diff is waiting for the user). */
@@ -60,6 +62,8 @@ export class TurnProgress {
 	private state: "waiting" | "thinking" | "writing" | "tools" = "waiting";
 	private loaded: boolean | null;
 	private expected: number | null;
+	/** What the agent said this model call has to read, and how long that takes on this computer. */
+	private request: { tokens: number; seconds: number | null } | null = null;
 	private firstTokenAt: number | null = null;
 	private stepFirstAt: number | null = null;
 	private stepPieces = 0;
@@ -93,9 +97,15 @@ export class TurnProgress {
 	stepStart(): void {
 		this.steps++;
 		this.state = "waiting";
+		this.request = null;
 		this.stepFirstAt = null;
 		this.stepPieces = 0;
 		this.stepChars = 0;
+	}
+
+	/** The model call just sent has to be read from its beginning: this many tokens, this many seconds when the speed is known. */
+	reading(tokens: number, seconds: number | null): void {
+		this.request = { tokens, seconds };
 	}
 
 	/** A piece of the reply (or of the model's thinking) arrived. */
@@ -128,7 +138,8 @@ export class TurnProgress {
 			this.evalTokens += u.completionTokens;
 		}
 		this.loadMs += u.loadMs ?? 0;
-		this.expected = u.promptTokens + u.completionTokens;
+		// The short request of a quick answer says nothing about what the conversation holds.
+		if (!u.quick) this.expected = u.promptTokens + u.completionTokens;
 	}
 
 	/** Text was added to the conversation (a tool's result, attached notes) that the next model call has to read. */
@@ -138,7 +149,12 @@ export class TurnProgress {
 
 	phase(now: number): Phase {
 		if (this.state === "tools") return { kind: "tools" };
-		if (this.state === "waiting") return this.loaded === false ? { kind: "loading" } : { kind: "reading", tokens: this.expected };
+		if (this.state === "waiting") {
+			if (this.loaded === false) return { kind: "loading" };
+			if (!this.request) return { kind: "reading", tokens: this.expected };
+			const { tokens, seconds } = this.request;
+			return { kind: "reading", tokens, ...(seconds !== null && seconds >= MIN_SHOWN_SECONDS ? { seconds } : {}) };
+		}
 		const elapsed = this.stepFirstAt === null ? 0 : now - this.stepFirstAt;
 		const tokens = streamedTokens(this.stepPieces, this.stepChars);
 		const rate = elapsed >= MIN_RATE_MS && tokens >= MIN_RATE_TOKENS ? tokens / (elapsed / 1000) : null;
@@ -186,6 +202,13 @@ export function formatDuration(ms: number): string {
 	return rest ? `${Math.floor(whole / 60)} min ${rest} s` : `${Math.floor(whole / 60)} min`;
 }
 
+/** An estimate, so in round numbers: "15 s", "1 min 10 s". */
+export function formatEstimate(seconds: number): string {
+	const step = seconds < 60 ? 5 : 10;
+	const whole = Math.max(step, Math.round(seconds / step) * step);
+	return whole < 60 ? `${whole} s` : formatDuration(whole * 1000);
+}
+
 function formatRate(rate: number): string {
 	return rate < 9.95 ? rate.toFixed(1) : String(Math.round(rate));
 }
@@ -196,7 +219,8 @@ export function phaseText(phase: Phase): string {
 		case "loading":
 			return t("view.phase.loading");
 		case "reading":
-			return phase.tokens === null ? t("view.phase.reading") : t("view.phase.readingTokens", { tokens: formatTokens(phase.tokens) });
+			if (phase.tokens === null) return t("view.phase.reading");
+			return phase.seconds === undefined ? t("view.phase.readingTokens", { tokens: formatTokens(phase.tokens) }) : t("view.phase.readingTime", { tokens: formatTokens(phase.tokens), time: formatEstimate(phase.seconds) });
 		case "thinking":
 			return phase.rate === null ? t("view.phase.thinking") : t("view.phase.thinkingRate", { rate: formatRate(phase.rate) });
 		case "writing":

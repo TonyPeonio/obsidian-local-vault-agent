@@ -9,6 +9,7 @@ npm run make-vault && npm run e2e:large   # the scored benchmark (see benchmarks
 npm run build   # type-check + Obsidian review lint (0 warnings) + production bundle
 npm run bench:retrieval  # search alone, 240 questions with known answers (needs the embedding model)
 npm run bench:ttft    # seconds to the first words, six cases (needs Ollama and the chat model)
+npm run bench:quick   # quick answers against the whole assistant (MODE=quick or full; DRY=1 needs no model)
 npm run bench:scale   # the large-vault measurements (see benchmarks.md)
 npm run bench:render  # how much markdown is rendered while a reply streams, before and after
 npm run e2e:dom       # the chat view's and the setup checklist's DOM code in a headless Chrome or Edge

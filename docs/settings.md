@@ -52,6 +52,13 @@
   on the conversation and, with Lecture Companion installed, questions about what was said
   in a lecture or meeting go to the model as before. A question about open tasks ("which
   action items are still open?") gets a search for every unchecked box instead.
+- **Quick answers on a slow computer** — on by default, and it does nothing on a fast one. Before
+  its first word the model reads the plugin's instructions, the descriptions of its tools and the
+  outline of your vault: some 10,000 tokens, of which your question and the passages found for it
+  are less than a tenth. Where that takes long, a question is answered from the passages alone. When
+  they do not hold the answer the model says so and is asked again with everything, and **Look
+  further** under the answer does the same. See *Quick answers* in the
+  [guide](guide.md#how-it-works).
 - **Vault outline** — *Full* by default: the list of your notes in the system prompt gets 12% of
   the context window (18% with gists). *Short* gets half of that, so in a larger vault it shows
   fewer headings, or bare note names, or only the folders with their number of notes, and the

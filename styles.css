@@ -352,6 +352,20 @@ button.lva-said-play:hover {
 	color: var(--text-muted);
 }
 
+/* Under a quick answer: what it was made from, and "Look further" */
+.lva-quick {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-top: 4px;
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}
+.lva-quick .lva-found-enough {
+	margin-left: 0;
+}
+
 .lva-actions {
 	display: flex;
 	gap: 2px;

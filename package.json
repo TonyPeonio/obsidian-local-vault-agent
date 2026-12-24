@@ -1,6 +1,6 @@
 {
   "name": "local-vault-agent",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "Chat with your notes and tidy your vault with AI that runs on your own computer through Ollama, LM Studio, llama.cpp or Jan: answers link to their sources, and every edit is a diff you approve first.",
   "main": "main.js",
   "private": true,
@@ -17,6 +17,7 @@
     "bench-matrix": "node scripts/bench-matrix.mjs",
     "bench:retrieval": "esbuild scripts/bench-retrieval.ts --bundle --platform=node --format=cjs --outfile=.e2e/bench-retrieval.cjs --log-level=warning && node .e2e/bench-retrieval.cjs",
     "bench:ttft": "esbuild scripts/bench-ttft.ts --bundle --platform=node --format=cjs --outfile=.e2e/bench-ttft.cjs --log-level=warning && node .e2e/bench-ttft.cjs",
+    "bench:quick": "esbuild scripts/bench-quick.ts --bundle --platform=node --format=cjs --outfile=.e2e/bench-quick.cjs --log-level=warning && node .e2e/bench-quick.cjs",
     "bench:scale": "esbuild scripts/bench-scale.ts --bundle --platform=node --format=cjs --outfile=.e2e/bench-scale.cjs --log-level=warning && node --expose-gc --max-old-space-size=8192 .e2e/bench-scale.cjs",
     "bench:render": "esbuild scripts/bench-render.ts --bundle --platform=node --format=cjs --outfile=.e2e/bench-render.cjs --log-level=warning && node .e2e/bench-render.cjs",
     "e2e:dom": "node scripts/dom-check/run.mjs",

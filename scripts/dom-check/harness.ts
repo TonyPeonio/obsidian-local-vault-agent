@@ -7,12 +7,13 @@ import "./obsidian-shim";
 import { BusyGate } from "../../src/busy";
 import { AgentView } from "../../src/view";
 import type { AgentCallbacks, ChatMessage, ToolCall, UsageInfo } from "../../src/types";
-import type { Conversation } from "../../src/agent";
-import { FakeVault } from "../../tests/fakes";
+import { Agent, type Conversation } from "../../src/agent";
+import { ALL_TOOLS } from "../../src/tools";
+import { FakeOllama, FakeVault } from "../../tests/fakes";
 import { sampleAnswer, standInRender } from "../bench-render";
 import { KNOWN_SERVERS } from "../../src/find-servers";
 import { SetupModal, type SetupActions } from "../../src/help-modals";
-import type { ModelInfo } from "../../src/ollama";
+import type { ChatRequest, ChatResponse, ModelInfo } from "../../src/ollama";
 import { evaluateSetup, type SetupInput } from "../../src/setup";
 import type { Starter } from "../../src/starters";
 import { Modal, Notice, renderLog } from "./obsidian-shim";
@@ -513,6 +514,79 @@ async function firstScreen(): Promise<void> {
 	(m.view as any).resetConversation();
 }
 
+/** 7. A slow computer: the plugin's own agent answers from the passages alone, and goes on when they do not hold the answer. */
+async function quickAnswers(): Promise<void> {
+	scenario = "quick answers";
+	const m = await mount("Quick answer on a slow computer, and Look further");
+	const vault = new FakeVault({ "Projects/Chess Robot.md": "# Chess Robot\n\n## Decisions\n\nSwitch the gantry supply to 24V.", "Ideas/Plan.md": "# Plan\nThree steps." });
+	const replies: string[] = [];
+	const asked: { tools: boolean }[] = [];
+	class Slow extends FakeOllama {
+		async chat(req: ChatRequest): Promise<ChatResponse> {
+			asked.push({ tools: req.tools !== undefined });
+			await sleep(120);
+			const content = replies.shift() ?? "";
+			for (const piece of content.match(/[\s\S]{1,4}/g) ?? []) {
+				req.onDelta?.({ content: piece });
+				await sleep(3);
+			}
+			return { message: { role: "assistant", content }, doneReason: "stop", promptTokens: req.tools ? 9000 : 900, completionTokens: 12, promptEvalDuration: 9e9, evalDuration: 1e9, loadDuration: 1e6 };
+		}
+	}
+	m.plugin.vault = vault;
+	m.plugin.warmModel = () => undefined;
+	m.plugin.agent = new Agent({
+		client: new Slow([]).asClient(),
+		vault,
+		tools: ALL_TOOLS,
+		search: async () => [],
+		searchPassages: async () => [{ path: "Projects/Chess Robot.md", heading: "Decisions", crumb: "Decisions", text: "Switch the gantry supply to 24V.", score: 0.8 }],
+		approve: async () => "reject",
+		getConfig: () => ({ model: "qwen3.5:4b", numCtx: 32768, temperature: 0, think: false, keepAlive: "30m", maxIterations: 6, maxToolResultChars: 12000, autoApprove: false, autoContinue: true, extraSystemPrompt: "", citations: "off" }),
+		readSpeed: () => 30,
+	});
+	const ended = (n: number) => () => m.box.querySelectorAll(".lva-stats").length === n && !m.send.classList.contains("lva-stop");
+	replies.push("It is 24V, see [[Projects/Chess Robot]].");
+	await m.type("Which voltage did we choose for the gantry supply?");
+	await until("the quick answer", () => ended(1)() && !!m.box.querySelector(".lva-quick"));
+	check("the answer comes from the short request", asked.length === 1 && !asked[0].tools, asked);
+	check("the line under the box said how long the reading takes", m.statusSeen.some((s) => /^Reading about .+ tokens, about (5|10|15) s here…$/.test(s)), m.statusSeen);
+	const line = m.box.querySelector(".lva-quick") as HTMLElement | null;
+	check("under it: what it was made from, and Look further", line?.textContent === "Answered from the passages above.Look further", line?.textContent);
+	check("the size of the short request is not shown as the conversation's", !/900/.test(m.status.textContent ?? ""), m.status.textContent);
+	check("the line is not cut off or wider than the panel", !!line && line.scrollWidth <= line.clientWidth + 1 && line.getBoundingClientRect().right <= m.messages.getBoundingClientRect().right);
+
+	replies.push("Decided in August: 24V, see [[Projects/Chess Robot]].");
+	const further = button(line!, "Look further") as HTMLButtonElement;
+	further.click();
+	further.click();
+	await until("the whole assistant's answer", ended(2));
+	const users = () => Array.from(m.box.querySelectorAll(".lva-user .lva-bubble")).map((b) => b.textContent);
+	check("Look further asks the whole assistant, once", asked.length === 2 && asked[1].tools && users()[1] === "Look further in my notes: Which voltage did we choose for the gantry supply?", { asked, users: users() });
+	check("whose answer has no such line", m.box.querySelectorAll(".lva-quick").length === 1);
+
+	// Read again after a quick answer: the prompt of the whole assistant is no longer in the server's memory.
+	replies.push("24V.", "NOT_IN_PASSAGES", "It is a NEMA 17, see [[Projects/Chess Robot]].");
+	(m.view as any).resetConversation();
+	(m.plugin.agent as any).kept = null;
+	await m.type("Which voltage did we choose for the gantry supply?");
+	await until("the first answer of a new chat", () => ended(1)() && !!m.box.querySelector(".lva-quick"));
+	await m.type("Which motor turns the gantry?");
+	await until("the answer after looking further", ended(2));
+	const text = m.messages.textContent ?? "";
+	check("a question the passages do not answer is taken further, and says so", asked.length === 5 && !asked[3].tools && asked[4].tools && text.includes("Those passages do not answer it. Looking further"), asked);
+	check("the word for that is not on screen", !/NOT_IN|NOT IN/.test(text));
+	check("nothing is left looking as if it were still being written", m.box.querySelectorAll(".lva-streaming").length === 0);
+
+	const saved = JSON.parse(JSON.stringify((m.view as any).conversation.messages));
+	(m.view as any).resetConversation();
+	m.box.querySelector(".lva-welcome")?.remove();
+	(m.view as any).conversation.messages = saved;
+	await (m.view as any).renderHistory(saved);
+	const again = m.box.querySelectorAll(".lva-quick");
+	check("after a restart the line stands under the same answer", again.length === 1 && !!button(again[0], "Look further"), again.length);
+}
+
 /** A setup checklist over a scripted server, in a panel of its own. */
 export function checklist(title: string, start: Partial<SetupInput>, shown: Partial<SetupActions> = {}) {
 	const gallery = document.getElementById("gallery")!;
@@ -648,7 +722,7 @@ async function run(): Promise<{ results: Result[]; numbers: Record<string, numbe
 	try {
 		// run.mjs opens one page per part, so that the two run side by side.
 		const only = new URLSearchParams(location.search).get("part");
-		if (only !== "setup") for (const s of [streaming, scrolling, progress, queueing, pictures, firstScreen]) await s();
+		if (only !== "setup") for (const s of [streaming, scrolling, progress, queueing, pictures, firstScreen, quickAnswers]) await s();
 		if (only !== "chat") await setup();
 	} catch (err) {
 		return { results, numbers, error: `${scenario}: ${(err as Error).stack ?? String(err)}` };

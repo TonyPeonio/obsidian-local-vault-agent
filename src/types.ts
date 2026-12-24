@@ -41,6 +41,8 @@ export interface ChatMessage {
 	 * again; not sent to the model (the model has the search result as a tool message, or nothing).
 	 */
 	found?: FoundBlock;
+	/** For role === "assistant": answered from the passages found alone (see quick.ts); the chat offers to look further. Not sent. */
+	quick?: boolean;
 	/** For role === "assistant": what `/said` found in the lecture transcripts, as the cards the chat shows. Saved and drawn again, never sent. */
 	said?: SaidBlock;
 	/**
@@ -214,6 +216,8 @@ export interface UsageInfo {
 	evalMs?: number;
 	/** Milliseconds spent loading the model, when it was not resident. */
 	loadMs?: number;
+	/** The short request of a quick answer: its size says nothing about how full the conversation is. */
+	quick?: boolean;
 }
 
 export interface ApprovalRequest {
@@ -326,6 +330,10 @@ export interface AgentCallbacks {
 	/** The agent's own search before the model's first reply found these passages; called before the model is asked. */
 	onFound?(block: FoundBlock): void;
 	onStatus?(text: string): void;
+	/** A request the server has to read from its beginning was sent: about how many tokens, and how many seconds that takes here (null when the speed is not known). */
+	onReading?(tokens: number, seconds: number | null): void;
+	/** The passages found did not answer the question; the model is asked again, with everything. */
+	onLookFurther?(): void;
 	/** The agent answered the model's "shall I proceed?" for the user; `text` is the injected user turn. */
 	onAutoContinue?(text: string): void;
 	/** A write was approved and applied during `call`; `change` is its undo record. */

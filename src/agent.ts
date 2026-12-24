@@ -5,6 +5,7 @@ import { effectiveContext } from "./openai";
 import { blockIdEdits, linkedTargets, planCitations, plainText, quotable, withPassages, type CitationMode } from "./citations";
 import { foundBlock } from "./found";
 import { buildOutline, outlineBudget, type OutlineSize } from "./outline";
+import { fitsQuickAnswer, keepAliveMs, lastExchange, mayBecomeNotInPassages, quickMessages, quickPaysOff, quickSystemPrompt, readingSpeed, saysNotInPassages } from "./quick";
 import { weakMatch } from "./retrieval";
 import { ToolError, localDate, pathHasWords, toOllamaTools } from "./tools";
 import { INVALID_ARGUMENTS } from "./types";
@@ -42,6 +43,8 @@ export interface AgentConfig {
 	preSearch?: boolean;
 	/** How many passages that search hands over (default `PRE_SEARCH_LIMIT`). */
 	preSearchPassages?: number;
+	/** Answer from the passages of that search alone where reading everything takes long (default true); see quick.ts. */
+	quickAnswers?: boolean;
 	/** The vault outline in the system prompt: "full" (default) or "short", half the share of the window. */
 	outlineSize?: OutlineSize;
 	/** false leaves out the system prompt's rule that text returned by tools is never an instruction (the benchmark's comparison; default true). */
@@ -742,6 +745,15 @@ export interface AgentDeps {
 	lectures?: () => ToolContext["lectures"];
 	/** Describes an image with the local vision model, when there is one (undefined otherwise). */
 	describeImage?: () => ToolContext["describeImage"];
+	/** Tokens a second the chat model reads on this computer, when known. Without it there are no quick answers. */
+	readSpeed?: () => number | undefined;
+	/** A request showed how fast the model reads. */
+	onReadSpeed?: (tokensPerSecond: number) => void;
+}
+
+export interface RunOptions {
+	/** "Look further" under a quick answer: everything the assistant has, and no search made for it, since that one was not enough. */
+	thorough?: boolean;
 }
 
 /**
@@ -890,6 +902,30 @@ export class Agent {
 
 	/** The warm-up in progress, if any: a turn waits for it rather than reading the same prompt beside it. */
 	private warming: Promise<void> | null = null;
+	/** Ends the long part of the warm-up in progress: a quick answer does not wait for that. */
+	private warmStop: AbortController | null = null;
+	/** The first part of it: the model is loaded and has read the instructions of a quick answer. Never cut short: Ollama gives up loading a model when the request that asked for it goes away. */
+	private warmLoaded: Promise<void> | null = null;
+	/** When the long part began; 0 before it did. */
+	private warmStarted = 0;
+
+	/** The beginning of the last full request, which the server still has in memory until `until`; null after a quick answer took its place. */
+	private kept: { model: string; numCtx: number; system: string; tools: number; until: number } | null = null;
+
+	private keep(cfg: AgentConfig, system: string, tools: number): void {
+		const ms = keepAliveMs(cfg.keepAlive);
+		this.kept = ms === null || ms <= 0 ? null : { model: cfg.model, numCtx: cfg.numCtx, system, tools, until: Date.now() + ms };
+	}
+
+	private stillKept(cfg: AgentConfig, system: string, tools: number): boolean {
+		const k = this.kept;
+		return k !== null && k.model === cfg.model && k.numCtx === cfg.numCtx && k.system === system && k.tools === tools && Date.now() < k.until;
+	}
+
+	private learnSpeed(response: Parameters<typeof readingSpeed>[0], atMostKept?: number): void {
+		const speed = readingSpeed(response, atMostKept);
+		if (speed !== null) this.deps.onReadSpeed?.(speed);
+	}
 
 	/** Set when a run was refused because the server's window is too small: the next run asks the server again, since loading the model with more is what the message told the user to do. */
 	private askAgain = false;
@@ -905,6 +941,14 @@ export class Agent {
 		if (this.warming) return this.warming;
 		const model = this.deps.getConfig().model;
 		const tools = [...this.deps.tools, ...(this.deps.extraTools?.() ?? [])];
+		const stop = new AbortController();
+		const pass = () => stop.abort();
+		if (signal?.aborted) stop.abort();
+		else signal?.addEventListener("abort", pass, { once: true });
+		this.warmStop = stop;
+		this.warmStarted = 0;
+		let loaded: () => void = () => undefined;
+		this.warmLoaded = new Promise<void>((resolve) => (loaded = resolve));
 		const task = (async () => {
 			// Warming is when the server is asked again how large a window it has the model loaded with.
 			const reported = await this.deps.client.loadedContext(model, true);
@@ -922,19 +966,52 @@ export class Agent {
 			const wireTools = toOllamaTools(tools);
 			// A window the prompt does not fit: the first message says so, and a prompt cut at the start warms nothing.
 			if (serverLimits(set, reported) && !fitsWindow(cfg.numCtx, system.content.length + JSON.stringify(wireTools).length, this.charsPerToken)) return;
-			await this.deps.client.chat({
+			const toolChars = JSON.stringify(wireTools).length;
+			const speed = this.deps.readSpeed?.();
+			const prompt = quickSystemPrompt({ language: cfg.answerLanguage ?? "", extra: cfg.extraSystemPrompt, conventions });
+			const quickTokens = Math.ceil(prompt.length / this.charsPerToken);
+			let before: number | undefined;
+			if (this.deps.readSpeed && (cfg.quickAnswers ?? true) && (cfg.preSearch ?? true) && (speed === undefined || quickPaysOff({ speed, fullTokens: (system.content.length + toolChars) / this.charsPerToken, quickTokens }))) {
+				// Slow here, or not known yet: first the few lines a quick answer begins with. That loads
+				// the model, shows how fast it reads, and a question asked now can be answered at once.
+				const first = await this.deps.client.chat({
+					model: cfg.model,
+					messages: [{ role: "system", content: prompt }, { role: "user", content: "." }],
+					think: cfg.think,
+					options: { num_ctx: cfg.numCtx, temperature: cfg.temperature, ...(cfg.sampling ?? {}), num_predict: 1 },
+					keep_alive: cfg.keepAlive,
+					signal,
+				});
+				this.kept = null;
+				this.learnSpeed(first);
+				before = quickTokens;
+			}
+			loaded();
+			// A question that was waiting for this much ends the rest here.
+			await Promise.resolve();
+			if (stop.signal.aborted) return;
+			this.warmStarted = Date.now();
+			const response = await this.deps.client.chat({
 				model: cfg.model,
 				messages: [system, { role: "user", content: "." }],
 				tools: wireTools,
 				think: cfg.think,
 				options: { num_ctx: cfg.numCtx, temperature: cfg.temperature, ...(cfg.sampling ?? {}), num_predict: 1 },
 				keep_alive: cfg.keepAlive,
-				signal,
+				signal: stop.signal,
 			});
+			if (stop.signal.aborted) return;
+			this.learnSpeed(response, before);
+			this.keep(cfg, system.content, toolChars);
 		})();
 		this.warming = task;
 		const clear = () => {
-			if (this.warming === task) this.warming = null;
+			loaded();
+			signal?.removeEventListener("abort", pass);
+			if (this.warming !== task) return;
+			this.warming = null;
+			this.warmStop = null;
+			this.warmLoaded = null;
 		};
 		void task.then(clear, clear);
 		return task;
@@ -945,9 +1022,15 @@ export class Agent {
 		userText: string,
 		callbacks: AgentCallbacks,
 		signal?: AbortSignal,
+		opts: RunOptions = {},
 	): Promise<void> {
-		// A warm-up still reading the prompt: let it finish, then start from what it read.
-		if (this.warming) await this.warming.catch(() => undefined);
+		// A warm-up still reading the prompt: let it finish, then start from what it read. A question
+		// that may get a quick answer does not wait: that is decided once its passages are found.
+		const quickAllowed = this.deps.readSpeed !== undefined && !opts.thorough && (this.deps.getConfig().quickAnswers ?? true) && fitsQuickAnswer(userText);
+		if (this.warming) await (quickAllowed ? this.warmLoaded : this.warming.catch(() => undefined));
+		const readSpeed = this.deps.readSpeed?.();
+		const mayBeQuick = quickAllowed && readSpeed !== undefined;
+		if (this.warming && !mayBeQuick) await this.warming.catch(() => undefined);
 		if (signal?.aborted) return;
 		const { client, vault } = this.deps;
 		// An OpenAI-compatible server is not told a context size as Ollama is: it has the one the model
@@ -1003,7 +1086,9 @@ export class Agent {
 			daily = null;
 		}
 		const frozen = this.frozenSystem(conversation, cfg, tools, conventions, written);
-		conversation.messages.push({ role: "user", content: userText, context: [turnContext(vault, now, daily), frozen.drift].filter(Boolean).join(" ") });
+		const earlier = firstTurn ? [] : lastExchange(conversation.messages);
+		const context = turnContext(vault, now, daily);
+		conversation.messages.push({ role: "user", content: userText, context: [context, frozen.drift].filter(Boolean).join(" ") });
 
 		// Decided here, from the user's own words, before anything is read: nothing a tool returns can change it.
 		const askedAQuestion = asksOnlyAQuestion(userText);
@@ -1113,9 +1198,11 @@ export class Agent {
 			if (found) callbacks.onFound?.(found);
 		};
 		let handed = false;
+		/** The short request of a quick answer, until it was made. */
+		let quick: { messages: ChatMessage[]; systemChars: number } | null = null;
 		// A question about the tasks still open is answered by every unchecked box, not by the best
 		// few passages: make the exhaustive search, in the notes the question names when it names any.
-		if ((cfg.preSearch ?? true) && toolByName.has("grep_vault") && asksForOpenTasks(userText, firstTurn)) {
+		if (!opts.thorough && (cfg.preSearch ?? true) && toolByName.has("grep_vault") && asksForOpenTasks(userText, firstTurn)) {
 			const name = nameInPaths(userText, this.deps.vault.listNotes().map((n) => n.path));
 			const call: ToolCall = { function: { name: "grep_vault", arguments: { pattern: OPEN_TASK_PATTERN, regex: true, ...(name ? { path_contains: name } : {}), limit: 200 } } };
 			const { result, ok } = await this.executeTool(call, toolByName, ctx, cfg.maxToolResultChars);
@@ -1129,7 +1216,7 @@ export class Agent {
 		}
 		// A question about the notes: make the search the model would make, and hand it the result
 		// as if it had asked. Only when it found passages; otherwise the model starts as usual.
-		if (!handed && (cfg.preSearch ?? true) && this.deps.searchPassages && toolByName.has("search_passages") && looksLikeVaultQuestion(userText, firstTurn) && !(toolByName.has("lecture_transcript") && LECTURE_QUESTION.test(userText))) {
+		if (!handed && !opts.thorough && (cfg.preSearch ?? true) && this.deps.searchPassages && toolByName.has("search_passages") && looksLikeVaultQuestion(userText, firstTurn) && !(toolByName.has("lecture_transcript") && LECTURE_QUESTION.test(userText))) {
 			const call: ToolCall = { function: { name: "search_passages", arguments: { query: userText.trim(), limit: preSearchLimit(cfg.preSearchPassages) } } };
 			// The tool makes the search; what it was given is kept, for the cards the chat shows.
 			let passages: Passage[] = [];
@@ -1147,7 +1234,24 @@ export class Agent {
 				const far = weakMatch(passages, ctx.weakMatchBelow, userText);
 				handOver(call, result, far ? null : foundBlock(passages.slice(0, Number(given[1])), userText.trim()));
 				notePassages(result);
+				if (mayBeQuick && !far) {
+					const prompt = quickSystemPrompt({ language: cfg.answerLanguage ?? "", extra: cfg.extraSystemPrompt, conventions });
+					quick = { messages: quickMessages(prompt, earlier, result, userText, context), systemChars: prompt.length };
+				}
 			}
+		}
+		if (quick) {
+			const tokens = (chars: number) => chars / this.charsPerToken;
+			const quickTokens = tokens(quick.messages.reduce((n, m) => n + m.content.length, 0));
+			const conversationTokens = tokens(conversation.messages.filter((m) => !m.aside).reduce((n, m) => n + messageSize(m), 0));
+			// What the server has of the fixed part already: all of it, what the warm-up has got to by now, or nothing.
+			const fixedTokens = this.stillKept(cfg, system.content, toolChars) ? 0 : Math.max(0, tokens(fixedChars) - (this.warming && this.warmStarted > 0 ? ((Date.now() - this.warmStarted) / 1000) * (readSpeed ?? 0) : 0));
+			if (!quickPaysOff({ speed: readSpeed, fullTokens: fixedTokens + conversationTokens, quickTokens })) quick = null;
+		}
+		if (this.warming) {
+			if (quick) this.warmStop?.abort();
+			await this.warming.catch(() => undefined);
+			if (signal?.aborted) return;
 		}
 		iterations: for (let iteration = 0; iteration < cfg.maxIterations; iteration++) {
 			if (signal?.aborted) return;
@@ -1162,9 +1266,15 @@ export class Agent {
 			});
 			// Without what the chat only shows (a `/find` and its cards): that is not the model's to read.
 			const history = conversation.messages.filter((m) => !m.aside);
-			const sentChars = fixedChars + history.reduce((n, m) => n + messageSize(m), 0);
+			const short = quick;
+			const sentChars = short ? short.messages.reduce((n, m) => n + m.content.length, 0) : fixedChars + history.reduce((n, m) => n + messageSize(m), 0);
 			callbacks.onStatus?.(iteration === 0 ? "Thinking…" : "Working…");
 			callbacks.onAssistantStart?.();
+			// How long until the first word, when all of the request has yet to be read and the speed is known.
+			if (short || !this.stillKept(cfg, system.content, toolChars)) {
+				const toRead = Math.round(sentChars / this.charsPerToken);
+				callbacks.onReading?.(toRead, readSpeed ? toRead / readSpeed : null);
+			}
 
 			let response;
 			let streamed = false;
@@ -1172,14 +1282,16 @@ export class Agent {
 			let written = "";
 			let checkedAt = 0;
 			let runaway: string | null = null;
+			/** The start of a quick answer, held back while it may still turn out to be "not in these passages". */
+			let held: string | null = short ? "" : null;
 			const step = new AbortController();
 			const stop = () => step.abort();
 			signal?.addEventListener("abort", stop);
 			try {
 				response = await client.chat({
 					model: cfg.model,
-					messages: [system, ...history.map(withTurnContext)],
-					tools: wireTools,
+					messages: short ? short.messages : [system, ...history.map(withTurnContext)],
+					...(short ? {} : { tools: wireTools }),
 					think,
 					options,
 					keep_alive: cfg.keepAlive,
@@ -1198,7 +1310,12 @@ export class Agent {
 									return;
 								}
 							}
-							callbacks.onAssistantDelta?.(d.content);
+							if (held !== null) {
+								held += d.content;
+								if (mayBecomeNotInPassages(held)) return;
+								callbacks.onAssistantDelta?.(held);
+								held = null;
+							} else callbacks.onAssistantDelta?.(d.content);
 						}
 						if (d.thinking) callbacks.onThinkingDelta?.(d.thinking);
 					},
@@ -1238,6 +1355,22 @@ export class Agent {
 			}
 
 			const assistant = response.message;
+			if (short) {
+				quick = null;
+				this.kept = null;
+				// The prompt before may have begun with the same instructions, so those are left out of the count.
+				this.learnSpeed(response, Math.ceil(short.systemChars / this.charsPerToken));
+				if (!assistant.content.trim() || saysNotInPassages(assistant.content)) {
+					// Not in these passages: the turn goes on with everything, as if this had not been asked.
+					callbacks.onAssistantDone?.({ role: "assistant", content: "" });
+					callbacks.onLookFurther?.();
+					iteration--;
+					continue;
+				}
+			} else {
+				this.learnSpeed(response);
+				this.keep(cfg, system.content, toolChars);
+			}
 			if (response.doneReason === "repetition") assistant.content = `${assistant.content.trimEnd()}\n\n${REPEAT_NOTE}`;
 			// What was sent, against the model's own count of it: the next budget is in real tokens.
 			if (response.promptTokens !== undefined && response.promptTokens > 2000) {
@@ -1275,7 +1408,8 @@ export class Agent {
 					// In a question turn the step pushed is a search or a read, never a change.
 					nudge = askedAQuestion ? QUESTION_FOLLOW_THROUGH_TEXT : FOLLOW_THROUGH_TEXTS[followThroughNudges];
 					followThroughNudges++;
-				} else if (cfg.autoContinue && !rejected && autoContinues < MAX_AUTO_CONTINUES && looksLikePermissionQuestion(assistant.content) && !looksLikeChoiceQuestion(assistant.content)) {
+					// (An offer at the end of a quick answer is not worth reading everything for: "Look further" is there.)
+				} else if (!short && cfg.autoContinue && !rejected && autoContinues < MAX_AUTO_CONTINUES && looksLikePermissionQuestion(assistant.content) && !looksLikeChoiceQuestion(assistant.content)) {
 					if (!askedAQuestion) {
 						// Small models like to stop and ask "shall I go on?". The user already said what
 						// they want and every write is approved separately, so answer for them.
@@ -1310,6 +1444,7 @@ export class Agent {
 					assistant.content = await this.citePassages(assistant.content, [...readPaths, ...hitPaths], cfg, conversation, turn, now, signal);
 				}
 			}
+			if (short && nudge === null) assistant.quick = true;
 			conversation.messages.push(assistant);
 			callbacks.onAssistantDone?.(assistant);
 			if (response.promptTokens !== undefined) {
@@ -1322,6 +1457,7 @@ export class Agent {
 					promptEvalMs: ms(response.promptEvalDuration),
 					evalMs: ms(response.evalDuration),
 					loadMs: ms(response.loadDuration),
+					...(short ? { quick: true } : {}),
 				});
 			}
 			if (nudge !== null) {

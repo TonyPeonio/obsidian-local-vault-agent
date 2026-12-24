@@ -51,6 +51,7 @@ import { buildReport, chatTranscript, reportTitle, surveyUrl, type ReportInfo } 
 import { SAMPLE_FOLDER, sampleNotes } from "./sample";
 import { findServers, type FoundServer } from "./find-servers";
 import { describeMachine, guessMachine, isThisComputer, readRenderer, type MachineGuess } from "./hardware";
+import { ASSUMED_SLOW_READING, learnReadSpeed } from "./quick";
 import { bestInstalled, checksServerAtStartup, evaluateSetup, isEmbedding, serverProblem, type MachineTier } from "./setup";
 import { starters, type Starter } from "./starters";
 import { editSelectionPrompt, processDailyNotesPrompt, reformatPrompt, summarizePrompt } from "./prompts";
@@ -282,6 +283,8 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			extraTools: () => this.extraTools(),
 			lectures: () => this.lecturesForAgent() ?? undefined,
 			describeImage: () => (this.visionAvailable ? (path, opts) => this.vision.describe(path, opts) : undefined),
+			readSpeed: () => this.readSpeed(),
+			onReadSpeed: (tokensPerSecond) => this.learnReadSpeed(tokensPerSecond),
 			dailyNote: async () => {
 				await this.loadDailyNoteSettings();
 				return this.dailyNoteForAgent();
@@ -1412,6 +1415,30 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		return this.machineSeen;
 	}
 
+	/** Which computer runs the model: the settings may be synced to another one, which reads at another speed. */
+	private whereModelRuns(): string {
+		const url = this.client.baseUrl;
+		return !Platform.isMobile && isThisComputer(url) ? `${url} ${describeMachine(this.machine())}`.trim() : url;
+	}
+
+	/** Tokens a second the chat model reads: measured, or assumed for a computer known to have no graphics card of its own. Undefined when nothing is known. */
+	private readSpeed(): number | undefined {
+		const known = this.settings.readSpeed;
+		if (known && sameModel(known.model, this.settings.model) && known.where === this.whereModelRuns()) return known.tokensPerSecond;
+		if (Platform.isMobile || !isThisComputer(this.client.baseUrl)) return undefined;
+		const machine = this.machine();
+		return machine.known && machine.tier === "cpu" ? ASSUMED_SLOW_READING : undefined;
+	}
+
+	private learnReadSpeed(tokensPerSecond: number): void {
+		const known = this.settings.readSpeed;
+		const now = learnReadSpeed(known, { model: this.settings.model, where: this.whereModelRuns(), tokensPerSecond });
+		if (now === known) return;
+		this.settings.readSpeed = now;
+		log.info(`The chat model reads about ${Math.round(now.tokensPerSecond)} tokens a second here`);
+		void this.saveSettings();
+	}
+
 	/** The setup checklist: server, models, index, each with a fix. */
 	openSetup(): void {
 		const local = !Platform.isMobile && isThisComputer(this.client.baseUrl);
@@ -2083,6 +2110,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			autoContinue: s.autoContinue,
 			preSearch: s.preSearch,
 			preSearchPassages: s.preSearchPassages,
+			quickAnswers: s.quickAnswers,
 			outlineSize: s.outlineSize,
 			extraSystemPrompt: s.extraSystemPrompt,
 			citations: s.citations,

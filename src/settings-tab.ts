@@ -430,6 +430,14 @@ export class LocalVaultAgentSettingTab extends PluginSettingTab {
 							}),
 						),
 					),
+					this.row("set.quick", (st) =>
+						st.addToggle((tg) =>
+							tg.setValue(s.quickAnswers).onChange(async (v) => {
+								s.quickAnswers = v;
+								await save();
+							}),
+						),
+					),
 					// The two below are also what "Set up for a slow machine" changes, so each is read when the
 					// row is drawn, not when the rows were built.
 					this.row("set.passages", (st) =>

@@ -670,6 +670,40 @@ describe("Local Vault Agent in Obsidian", function () {
 		expect(mock.chats.length).toBe(chats);
 	});
 
+	it("a slow computer gets a quick answer, and Look further asks the whole assistant", async function () {
+		// A computer that reads 50 tokens a second, with nothing read ahead.
+		await browser.executeObsidian(async ({ app }) => {
+			const plugin = (app as unknown as { plugins: { plugins: Record<string, unknown> } }).plugins.plugins["local-vault-agent"] as PluginUnderTest & { whereModelRuns(): string; agent: { kept: unknown } };
+			Object.assign(plugin.settings, { warmUp: false, readSpeed: { model: "mock-model", where: plugin.whereModelRuns(), tokensPerSecond: 50 } });
+			plugin.agent.kept = null;
+			if (!app.vault.getAbstractFileByPath("Find")) await app.vault.createFolder("Find");
+			if (!app.vault.getFileByPath("Find/Gantry.md")) await app.vault.create("Find/Gantry.md", "# Gantry\n\n## Decisions\n\nSwitch the gantry supply to 24V after the brownouts in March.\n");
+		});
+		await browser.executeObsidianCommand("local-vault-agent:open-chat");
+		await browser.$(".lva-input").waitForExist({ timeout: 20000 });
+		const chats = mock.chats.length;
+		mock.script([{ content: "It is 24V, see [[Find/Gantry]]." }, { content: "Since March it is 24V, see [[Find/Gantry]]." }]);
+		await browser.executeObsidian(({ app }) => {
+			const view = app.workspace.getLeavesOfType("local-vault-agent-view")[0]?.view as unknown as { send(text: string): Promise<void> };
+			void view.send("Which voltage does the gantry supply have after the brownouts?");
+		});
+		const further = browser.$(".lva-quick button");
+		await further.waitForExist({ timeout: 20000, timeoutMsg: "the answer was not a quick one" });
+		expect(mock.chats.length).toBe(chats + 1);
+		// The passages and the question, without the tools and the outline.
+		expect(mock.chats[chats].tools).toBeUndefined();
+		expect(JSON.stringify(mock.chats[chats].messages)).toContain("brownouts in March");
+
+		await further.click();
+		await browser.waitUntil(async () => mock.chats.length === chats + 2, { timeout: 20000, timeoutMsg: "Look further did not ask the model" });
+		expect((mock.chats[chats + 1].tools as unknown[]).length).toBeGreaterThan(5);
+		await browser.waitUntil(async () => (await browser.$(".lva-messages").getText()).includes("Since March it is 24V"), { timeout: 20000, timeoutMsg: "the second answer was not shown" });
+		await browser.executeObsidian(({ app }) => {
+			const plugin = (app as unknown as { plugins: { plugins: Record<string, unknown> } }).plugins.plugins["local-vault-agent"] as PluginUnderTest;
+			Object.assign(plugin.settings, { warmUp: true, readSpeed: null });
+		});
+	});
+
 	it("the settings page renders, with the provider and the report button", async function () {
 		await browser.executeObsidian(({ app }) => {
 			const setting = (app as unknown as { setting: { open(): void; openTabById(id: string): void } }).setting;
