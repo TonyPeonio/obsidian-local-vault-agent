@@ -38,6 +38,18 @@ describe("migrateSettings", () => {
 	});
 });
 
+describe("what an answer links to", () => {
+	it("is headings on a new install, so that asking a question never asks to write", () => {
+		expect(migrateSettings(null).citations).toBe("headings");
+	});
+
+	it("stays as it was on an install already in use", () => {
+		expect(migrateSettings({ citations: "blocks", model: "qwen3:14b" }).citations).toBe("blocks");
+		expect(migrateSettings({ citations: "off" }).citations).toBe("off");
+		expect(migrateSettings({ model: "qwen3:14b" }).citations).toBe("blocks");
+	});
+});
+
 describe("the first-run checklist flag", () => {
 	it("is off for a new install, and on for saved settings from before the flag existed", () => {
 		expect(migrateSettings(null).setupShown).toBe(false);

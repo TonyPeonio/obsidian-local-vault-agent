@@ -388,7 +388,7 @@ export class OllamaClient {
 	 * Downloads a model into Ollama (`/api/pull`), reporting progress as a fraction (0–1, or null while
 	 * the size is not known yet) and the status line Ollama sends.
 	 */
-	async pull(model: string, onProgress: (fraction: number | null, status: string) => void, signal?: AbortSignal): Promise<void> {
+	async pull(model: string, onProgress: (fraction: number | null, status: string, bytes?: { done: number; total: number }) => void, signal?: AbortSignal): Promise<void> {
 		if (this.provider !== "ollama") throw new OllamaError("Downloading models works with Ollama only; load the model in your server's own app.");
 		let response: Response;
 		try {
@@ -403,7 +403,9 @@ export class OllamaClient {
 			if (chunk.error) throw new OllamaError(typeof chunk.error === "string" ? chunk.error : JSON.stringify(chunk.error));
 			const total = typeof chunk.total === "number" ? chunk.total : 0;
 			const done = typeof chunk.completed === "number" ? chunk.completed : 0;
-			onProgress(total > 0 ? Math.min(1, done / total) : null, typeof chunk.status === "string" ? chunk.status : "");
+			const status = typeof chunk.status === "string" ? chunk.status : "";
+			if (total > 0) onProgress(Math.min(1, done / total), status, { done, total });
+			else onProgress(null, status);
 		}
 	}
 
@@ -723,6 +725,11 @@ export async function* ndjson(
 export function canonicalModelName(name: string): string {
 	const n = name.trim().toLowerCase();
 	return n.endsWith(":latest") ? n.slice(0, -":latest".length) : n;
+}
+
+/** A model Ollama lists but runs on its own servers ("gpt-oss:120b-cloud", "qwen3-coder:480b-cloud", "glm-4.6:cloud"). */
+export function isCloudModel(name: string): boolean {
+	return /[:-]cloud$/i.test(name.trim());
 }
 
 /** Same model under either spelling: "nomic-embed-text" is "nomic-embed-text:latest", which is how `ollama list` reports it. */

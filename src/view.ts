@@ -21,6 +21,7 @@ import { t, type I18nKey } from "./i18n";
 import { log } from "./log";
 import { SAMPLE_QUESTIONS } from "./sample";
 import { ScrollFollow } from "./scroll-follow";
+import { isSetupProblem } from "./setup";
 import { StreamRenderer, nextRenderDelay } from "./stream-blocks";
 import { describeCall, describePassage, describeResult, iconFor } from "./tool-cards";
 import { safeMarkdown } from "./safe-markdown";
@@ -35,6 +36,11 @@ import { canPlayRecording, canSearchLectures, formatTimestamp } from "./lecture-
 export const VIEW_TYPE = "local-vault-agent-view";
 
 const SUGGESTIONS: I18nKey[] = ["view.chip.written", "view.chip.compile", "view.chip.cleanup", "view.chip.reformat"];
+
+/** The message behind "Summarize “Note”": the note as a link, so it is attached and there is no doubt which one is meant. */
+function summarizeRequest(path: string, name: string): string {
+	return `Summarize [[${path.replace(/\.md$/i, "")}|${name}]] with the key points as bullets.`;
+}
 
 /**
  * The commands whose answer is a message of the conversation that takes work to make (or, for
@@ -409,16 +415,44 @@ export class AgentView extends ItemView {
 		}
 	}
 
+	/** Whether the empty chat shows questions made from the vault; false while Obsidian has not read it yet, or there is too little in it. */
+	private startersShown = false;
+
+	/** Obsidian has read the vault: an empty chat that had no questions about it yet gets them. */
+	refreshWelcome(): void {
+		const el = this.messagesEl?.querySelector(".lva-welcome");
+		if (!el || this.startersShown || this.plugin.starterQuestions().length === 0) return;
+		el.remove();
+		this.renderWelcome();
+	}
+
 	private renderWelcome(): void {
 		const el = this.messagesEl.createDiv({ cls: "lva-welcome" });
 		el.createEl("p", { text: t("view.welcome") });
 		el.createEl("p", { cls: "lva-welcome-hint", text: t("view.welcome.hint") });
+		el.createDiv({ cls: "lva-welcome-group", text: t("view.welcome.ask") });
 		const list = el.createDiv({ cls: "lva-suggestions" });
-		for (const key of SUGGESTIONS) {
+		const starters = this.plugin.starterQuestions();
+		this.startersShown = starters.length > 0;
+		for (const s of starters) {
+			const text = s.kind === "topic" ? t("view.starter.topic", { name: s.name }) : s.kind === "recent" ? t("view.starter.recent", { name: s.name }) : t("view.starter.tasks");
+			// "Summarize" names the note by its path: two notes may share a name, and the linked one is attached.
+			const message = s.kind === "recent" ? summarizeRequest(s.path, s.name) : text;
+			const chip = list.createEl("button", { cls: "lva-chip lva-starter", text });
+			chip.addEventListener("click", () => {
+				if (!this.running) void this.send(message);
+			});
+		}
+		// With questions about the vault itself, the two templates that ask are left out: those are what they stand for.
+		for (const key of starters.length > 0 ? SUGGESTIONS.slice(1, 2) : SUGGESTIONS) {
 			const s = t(key);
 			const chip = list.createEl("button", { cls: "lva-chip", text: s });
 			chip.addEventListener("click", () => this.prefill(s.endsWith("…?") || s.endsWith("…") ? s.replace(/…\??$/, "") : s));
 		}
+		el.createDiv({ cls: "lva-welcome-group", text: t("view.welcome.noModel") });
+		const free = el.createDiv({ cls: "lva-suggestions" });
+		free.createEl("button", { cls: "lva-chip", text: t("view.chip.garden") }).addEventListener("click", () => void this.runSlash("garden"));
+		free.createEl("button", { cls: "lva-chip", text: t("view.chip.find") }).addEventListener("click", () => void this.runSlash("find"));
 		const start = el.createDiv({ cls: "lva-suggestions lva-start" });
 		const sample = start.createEl("button", { cls: "lva-chip mod-cta", text: t("view.welcome.sample") });
 		sample.addEventListener("click", () => void this.plugin.trySample());
@@ -1536,7 +1570,10 @@ export class AgentView extends ItemView {
 				log.error(`Chat turn failed: ${message}`);
 				const errEl = this.messagesEl.createDiv({ cls: "lva-msg lva-error", attr: { role: "alert" } });
 				errEl.createDiv({ cls: "lva-bubble", text: message });
-				const report = errEl.createEl("button", { cls: "lva-chip", text: t("view.report") });
+				const row = errEl.createDiv({ cls: "lva-fixes" });
+				// No server, or no such model: that is mended in the checklist, not by a bug report.
+				if (isSetupProblem(message)) row.createEl("button", { cls: "lva-chip mod-cta", text: t("view.welcome.setup") }).addEventListener("click", () => this.plugin.openSetup());
+				const report = row.createEl("button", { cls: "lva-chip", text: t("view.report") });
 				report.addEventListener("click", () => this.plugin.reportProblem(message));
 			}
 			this.offerPartialUndo(made);

@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { Agent, PRE_SEARCH_LIMIT, newConversation, type AgentConfig } from "../src/agent";
 import { BusyGate } from "../src/busy";
 import { headingTarget } from "../src/citations";
-import { CARD_SNIPPET_CHARS, FIND_LIMIT, FIND_MAX, cardTarget, findLimit, findWords, foundBlock, foundKind, foundLinks, pathFilter, readFound, restoredFound } from "../src/found";
+import { CARD_SNIPPET_CHARS, FIND_LIMIT, FIND_MAX, cardTarget, findLimit, findWords, foundBlock, foundKind, foundLinks, pathFilter, readFound, readablePassage, restoredFound } from "../src/found";
 import { SemanticIndex, WHOLE_SHARE, type IndexData } from "../src/index";
 import LocalVaultAgentPlugin from "../src/main";
 import { HELP_TEXT, SLASH_COMMANDS, matchCommands, parseSlash } from "../src/mentions";
@@ -94,6 +94,26 @@ describe("the cards of found passages", () => {
 		expect(describePassage(robot)).toEqual({ note: "Chess Robot", where: "Decisions" });
 		expect(describePassage(lecture)).toEqual({ note: "Lectures - CSCI 406", where: "2026-09-10 › Summary" });
 		expect(describePassage(sensors)).toEqual({ note: "Sensors", where: "" });
+	});
+
+	it("show the passage as it reads, not its Markdown", () => {
+		expect(readablePassage("- 2026-10-14 — Switch from 12V to **24V** after brownouts ([[Daily/2026-10-14]]).")).toBe("• 2026-10-14 — Switch from 12V to 24V after brownouts (2026-10-14).");
+		expect(readablePassage("See [[Projects/Hall Sensors|the sensors]], [[Ideas/Plan#Next steps]], [[#Log]] and ![[Pictures/board.png]].")).toBe("See the sensors, Plan › Next steps, Log and board.png.");
+		expect(readablePassage("[The docs](https://example.org/a_(b)) and ![a chart](img/c.png \"C\")")).toBe("The docs and a chart");
+		expect(readablePassage("- [ ] Email Lena\n- [x] Buy ==wire==\n1. [ ] Solder\n2. Test")).toBe("☐ Email Lena\n☑ Buy wire\n☐ Solder\n2. Test");
+		expect(readablePassage("> quoted\n> > twice\n## A heading\nRun `npm test`. ^t21-29")).toBe("quoted\ntwice\nA heading\nRun npm test.");
+		// What only looks like Markdown stays: arithmetic, comparisons, prices, names with an underscore.
+		for (const plain of ["2 * 3 * 4 = 24", "a == b == c", "snake_case_name", "**unclosed", "x^2 + y^2", "~5 mm, ~~ 8 mm", "[1] and [2]", "C# and F#"]) expect(readablePassage(plain)).toBe(plain);
+		// The words of the question are looked for in what is shown, so the excerpt still has them.
+		const card = foundBlock([{ path: "a.md", heading: "", text: `${"[[Some/Long/Folder/Name|x]] ".repeat(30)}the **gantry** supply`, score: 1 }], "gantry supply")!.cards[0];
+		expect(card.snippet).toContain("the gantry supply");
+	});
+
+	it("give the model the passage itself, marks and links included", async () => {
+		const text = "Switch to **24V**, see [[Daily/2026-10-14]].";
+		const vault = new FakeVault({ "a.md": `# A\n${text}` });
+		const ctx = { vault, searchPassages: async () => [{ path: "a.md", heading: "A", text, score: 0.9 }], maxResultChars: 4000 } as unknown as ToolContext;
+		expect(await searchPassages.execute({ query: "24V" }, ctx)).toContain(text);
 	});
 
 	it("are no block at all when nothing was found", () => {

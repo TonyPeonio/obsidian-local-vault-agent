@@ -10,12 +10,17 @@ import type { AgentCallbacks, ChatMessage, ToolCall, UsageInfo } from "../../src
 import type { Conversation } from "../../src/agent";
 import { FakeVault } from "../../tests/fakes";
 import { sampleAnswer, standInRender } from "../bench-render";
-import { Notice, renderLog } from "./obsidian-shim";
+import { KNOWN_SERVERS } from "../../src/find-servers";
+import { SetupModal, type SetupActions } from "../../src/help-modals";
+import type { ModelInfo } from "../../src/ollama";
+import { evaluateSetup, type SetupInput } from "../../src/setup";
+import type { Starter } from "../../src/starters";
+import { Modal, Notice, renderLog } from "./obsidian-shim";
 
 /* eslint-disable */
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-const frame = () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
-async function until(what: string, test: () => boolean, timeoutMs = 8000, detail?: () => unknown): Promise<void> {
+export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+export const frame = () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+export async function until(what: string, test: () => boolean, timeoutMs = 8000, detail?: () => unknown): Promise<void> {
 	const t0 = performance.now();
 	while (!test()) {
 		if (performance.now() - t0 > timeoutMs) throw new Error(`timed out waiting for: ${what}${detail ? ` (${JSON.stringify(detail())})` : ""}`);
@@ -25,6 +30,8 @@ async function until(what: string, test: () => boolean, timeoutMs = 8000, detail
 
 /** One model call of the scripted agent. */
 interface Step {
+	/** The model call fails with this message. */
+	error?: string;
 	/** Time before the first piece (the server loads the model or reads the prompt). */
 	waitMs?: number;
 	thinking?: string;
@@ -53,6 +60,7 @@ class ScriptedAgent {
 				cb.onAssistantStart?.();
 				await sleep(step.waitMs ?? 30);
 				if (signal?.aborted) return;
+				if (step.error) throw new Error(step.error);
 				const pieces = (text: string) => text.match(/[\s\S]{1,4}/g) ?? [];
 				for (const p of pieces(step.thinking ?? "")) {
 					cb.onThinkingDelta?.(p);
@@ -84,7 +92,7 @@ class ScriptedAgent {
 	}
 }
 
-interface Mounted {
+export interface Mounted {
 	view: AgentView;
 	agent: ScriptedAgent;
 	plugin: any;
@@ -101,7 +109,7 @@ interface Mounted {
 }
 
 /** A chat view in a 420 x 560 px panel, on a plugin that is all fakes except the gate. */
-async function mount(title: string): Promise<Mounted> {
+export async function mount(title: string): Promise<Mounted> {
 	const gallery = document.getElementById("gallery")!;
 	const cell = (gallery as any).createDiv({ cls: "cell" });
 	cell.createDiv({ cls: "cell-title", text: title });
@@ -131,7 +139,13 @@ async function mount(title: string): Promise<Mounted> {
 		countAnswer: async () => false,
 		refreshVision: async () => undefined,
 		saveSettings: async () => undefined,
-		openSetup: () => undefined,
+		openSetup: () => void plugin.did.push("setup"),
+		/** What the plugin was asked to do, by name. */
+		did: [] as string[],
+		starters: [] as Starter[],
+		starterQuestions: () => plugin.starters,
+		suggestImprovements: async () => void plugin.did.push("garden"),
+		trySample: async () => void plugin.did.push("sample"),
 		stopJob: () => undefined,
 		reportProblem: () => undefined,
 		revert: async () => true,
@@ -458,13 +472,189 @@ async function pictures(): Promise<void> {
 	m.input.value = "And this one?";
 }
 
+const buttons = (el: ParentNode) => Array.from(el.querySelectorAll("button"));
+export const button = (el: ParentNode, text: string) => buttons(el).find((b) => b.textContent === text) ?? null;
+
+/** 6. The empty chat: questions made from the vault, what needs no model, and a failed message that leads to the checklist. */
+async function firstScreen(): Promise<void> {
+	scenario = "first screen";
+	const m = await mount("First screen: questions from the vault, and what needs no model");
+	const welcome = () => m.box.querySelector(".lva-welcome") as HTMLElement;
+	check("before Obsidian has read the vault it shows the four templates", welcome().querySelectorAll(".lva-suggestions")[0].children.length === 4 && !welcome().querySelector(".lva-starter"));
+	m.plugin.starters = [
+		{ kind: "topic", name: "Chess Robot", path: "Projects/Chess Robot.md" },
+		{ kind: "recent", name: "A rather long note name about greenhouse heating", path: "Ideas/A rather long note name about greenhouse heating.md" },
+		{ kind: "tasks", name: "", path: "" },
+	];
+	m.view.refreshWelcome();
+	const starters = Array.from(welcome().querySelectorAll(".lva-starter")).map((b) => b.textContent);
+	check("then three questions about the user's own notes", starters.join("|") === "What do my notes say about Chess Robot?|Summarize “A rather long note name about greenhouse heating”|Which tasks are still open in my notes?", starters);
+	check("one first screen, not two", m.box.querySelectorAll(".lva-welcome").length === 1);
+	const first = welcome();
+	m.view.refreshWelcome();
+	check("which is not drawn again each time a note is saved", welcome() === first);
+	const wide = buttons(welcome()).filter((b) => b.scrollWidth > b.clientWidth + 1 || b.getBoundingClientRect().right > m.messages.getBoundingClientRect().right);
+	check("no button is cut off or wider than the panel", wide.length === 0, wide.map((b) => b.textContent));
+	button(welcome(), "Check my vault for broken links, duplicates and orphans")!.click();
+	button(welcome(), "Find a passage in my notes")!.click();
+	await sleep(30);
+	check("the vault check runs, and Find waits in the message box for its words", m.plugin.did.join() === "garden" && m.input.value === "/find " && m.agent.calls.length === 0, m.plugin.did);
+	m.input.value = "";
+	m.agent.turns.push([{ error: "Cannot reach Ollama at http://localhost:11434. Is it running? (Failed to fetch)" }], [{ error: "Ollama returned an empty response body" }]);
+	(welcome().querySelector(".lva-starter") as HTMLElement).click();
+	await until("the failed turn to end", () => m.box.querySelectorAll(".lva-error").length === 1 && !m.send.classList.contains("lva-stop"));
+	check("a click asks the question", m.agent.calls[0]?.startsWith("What do my notes say about Chess Robot?"), m.agent.calls[0]);
+	const failed = m.box.querySelector(".lva-error") as HTMLElement;
+	button(failed, "Setup checklist")?.click();
+	check("without a server the message leads to the setup checklist", m.plugin.did.includes("setup"), failed.textContent);
+	await m.type("And now?");
+	await until("the second failed turn to end", () => m.box.querySelectorAll(".lva-error").length === 2 && !m.send.classList.contains("lva-stop"));
+	check("another failure does not", button(m.box.querySelectorAll(".lva-error")[1], "Setup checklist") === null && button(m.box.querySelectorAll(".lva-error")[1], "Report this problem") !== null);
+	(m.view as any).resetConversation();
+}
+
+/** A setup checklist over a scripted server, in a panel of its own. */
+export function checklist(title: string, start: Partial<SetupInput>, shown: Partial<SetupActions> = {}) {
+	const gallery = document.getElementById("gallery")!;
+	const cell = (gallery as any).createDiv({ cls: "cell" });
+	cell.createDiv({ cls: "cell-title", text: title });
+	const panel: HTMLElement = cell.createDiv({ cls: "panel lva-dialog-panel" });
+	const state = { provider: "ollama", models: null, serverError: "net::ERR_CONNECTION_REFUSED", chatModel: "qwen3.5:9b", embeddingModel: "nomic-embed-text", semanticSearch: true, index: { indexedFiles: 0, building: false, pending: 0 }, notes: 214, tier: "8", ...start } as SetupInput;
+	const did: string[] = [];
+	let evaluations = 0;
+	/** Ends the download in progress. */
+	let finish: (() => void) | null = null;
+	let progress: ((f: number | null, status: string, bytes?: { done: number; total: number }) => void) | null = null;
+	const actions: SetupActions = {
+		initialTier: "8",
+		machineNote: "Seen on this computer: NVIDIA GeForce RTX 4060, 8 GB.",
+		evaluate: async (tier) => {
+			evaluations++;
+			await sleep(5);
+			return evaluateSetup({ ...state, tier });
+		},
+		pull: (model, onProgress, signal) =>
+			new Promise<void>((res, rej) => {
+				did.push(`pull ${model}`);
+				progress = onProgress;
+				signal.addEventListener("abort", () => rej(new DOMException("Aborted", "AbortError")));
+				finish = () => {
+					state.models = [...(state.models ?? []), { name: model, size: 1e9 } as ModelInfo];
+					res();
+				};
+			}),
+		use: async (model, role) => {
+			did.push(`use ${model} ${role}`);
+			if (role === "chat") state.chatModel = model;
+			else state.index = { indexedFiles: 40, building: true, pending: 174 };
+		},
+		buildIndex: async () => void did.push("index"),
+		openSettings: () => void did.push("settings"),
+		trySample: async () => void did.push("sample"),
+		slowMachine: async () => [],
+		useServer: async (server) => {
+			did.push(`server ${server.name}`);
+			state.provider = server.provider;
+			state.models = server.models.map((name) => ({ name, size: 0 }));
+			state.chatModel = server.models[0];
+			state.semanticSearch = false;
+		},
+		checkVault: () => void did.push("garden"),
+		findPassage: () => void did.push("find"),
+		...shown,
+	};
+	Modal.host = panel;
+	const modal = new SetupModal({} as any, actions);
+	modal.open();
+	Modal.host = null;
+	return { panel, state, did, modal, evaluations: () => evaluations, finish: () => finish?.(), progress: (...a: Parameters<NonNullable<typeof progress>>) => progress?.(...a) };
+}
+
+/** 7. The setup checklist: no server, a server that appears, everything with one button, Cancel, and another server found. */
+async function setup(): Promise<void> {
+	scenario = "setup checklist";
+	const c = checklist("Setup: everything with one button", {});
+	const list = c.panel.querySelector(".lva-setup-list") as HTMLElement;
+	const stepText = (id: string) => (Array.from(list.querySelectorAll(".lva-setup-step")).find((s) => s.querySelector(".lva-setup-name")?.textContent === id)?.textContent ?? "").trim();
+	await until("the list", () => list.querySelectorAll(".lva-setup-step").length === 4);
+	check("without a server it says what Ollama is, with a button to get it", /free program/.test(list.textContent ?? "") && button(list, "Get Ollama") !== null && button(list, "Open settings") !== null, list.textContent);
+	check("and offers what works without a model", button(list, "Check my vault") !== null && button(list, "Find a passage") !== null);
+	const before = list.firstElementChild;
+	const looked = c.evaluations();
+	await until("it to look again by itself", () => c.evaluations() > looked, 6000);
+	await sleep(40);
+	check("looking again changes nothing on screen while nothing changed", list.firstElementChild === before);
+	c.state.models = [];
+	await until("the server to be noticed", () => button(list, "Set everything up (3.6 GB to download)") !== null, 6000, () => list.textContent);
+	check("a server that was started is noticed without a click, and one button does the rest", c.did.length === 0);
+	const looks = c.evaluations();
+	button(list, "Set everything up (3.6 GB to download)")!.click();
+	await until("the first download", () => c.did.length === 1);
+	c.progress(0.36, "pulling", { done: 1.2e9, total: 3.3e9 });
+	check("the download shows how far it is", (list.textContent ?? "").includes("Downloading qwen3.5:4b: 1.2 GB of 3.3 GB (36%)"), list.textContent);
+	check("meanwhile only Cancel can be pressed", buttons(list).filter((b) => !b.disabled).map((b) => b.textContent).join() === "Cancel the download", buttons(list).map((b) => `${b.textContent}:${b.disabled}`));
+	await sleep(2700);
+	check("and the list is left alone while it runs", c.evaluations() === looks && (list.textContent ?? "").includes("(36%)"));
+	const notices = Notice.shown.length;
+	button(list, "Cancel the download")!.click();
+	await until("the list after Cancel", () => button(list, "Set everything up (3.6 GB to download)")?.disabled === false);
+	check("Cancel stops it, says that what arrived is kept, and offers it again", /go(es)? on from there/.test(Notice.shown[notices]?.message ?? "") && c.did.join() === "pull qwen3.5:4b", Notice.shown[notices]?.message);
+	button(list, "Set everything up (3.6 GB to download)")!.click();
+	await until("the first download again", () => c.did.length === 2);
+	c.finish();
+	await until("the second download", () => c.did.length === 4);
+	c.finish();
+	await until("the finished list", () => /Indexing… 40 of 214 notes/.test(stepText("Notes indexed")), 6000, () => list.textContent);
+	check("both models are downloaded and chosen, in order", c.did.slice(1).join("|") === "pull qwen3.5:4b|use qwen3.5:4b chat|pull nomic-embed-text|use nomic-embed-text embed", c.did);
+	c.state.index = { indexedFiles: 214, building: false, pending: 0 };
+	await until("the index to be shown as ready", () => /214 notes indexed/.test(stepText("Notes indexed")), 6000);
+	check("the index is followed to the end, and then it says all is set", /All set/.test(list.textContent ?? ""));
+	const settled = c.evaluations();
+	await sleep(2800);
+	check("after which it stops looking", c.evaluations() === settled);
+
+	const own = checklist("Setup: LM Studio is running, Ollama is not", { found: [{ ...KNOWN_SERVERS[1], models: ["qwen2.5-7b-instruct"] }] });
+	const ownList = own.panel.querySelector(".lva-setup-list") as HTMLElement;
+	await until("the found server", () => button(ownList, "Use LM Studio") !== null);
+	const boxes = Array.from(ownList.querySelectorAll(".lva-setup-step"));
+	const squeezed = boxes.filter((s) => (s.querySelector(".lva-setup-text") as HTMLElement).clientWidth < 150 || (s as HTMLElement).scrollWidth > (s as HTMLElement).clientWidth + 1);
+	check("two buttons leave room for the text beside them", squeezed.length === 0, squeezed.map((s) => (s as HTMLElement).innerText));
+
+	const left = checklist("closed", { models: [] });
+	const leftList = left.panel.querySelector(".lva-setup-list") as HTMLElement;
+	await until("the list", () => button(leftList, "Download qwen3.5:4b (3.3 GB)") !== null);
+	button(leftList, "Download qwen3.5:4b (3.3 GB)")!.click();
+	await until("the download", () => left.did.length === 1);
+	left.modal.close();
+	const asked = left.evaluations();
+	const said = Notice.shown.length;
+	left.finish();
+	await until("the notice", () => Notice.shown.length > said);
+	check("closed during a download, it goes on, the model is chosen and a notice says so", left.did.join("|") === "pull qwen3.5:4b|use qwen3.5:4b chat" && /qwen3\.5:4b is downloaded and ready/.test(Notice.shown[said].message), left.did);
+	await sleep(2700);
+	check("and the closed dialog asks nothing more", left.evaluations() === asked);
+	(left.panel.parentElement as HTMLElement).remove();
+
+	const have = checklist("Setup: a model is already here", { models: [{ name: "llama3.1:8b", size: 4.9e9 }, { name: "nomic-embed-text:latest", size: 2.7e8 }], index: { indexedFiles: 214, building: false, pending: 0 } });
+	const haveList = have.panel.querySelector(".lva-setup-list") as HTMLElement;
+	await until("the list", () => button(haveList, "Use llama3.1:8b") !== null);
+	check("a model that is already here is offered beside the download", button(haveList, "Download qwen3.5:4b (3.3 GB)")?.classList.contains("mod-cta") === true && button(haveList, "Use llama3.1:8b")?.classList.contains("mod-cta") === false);
+	button(ownList, "Use LM Studio")!.click();
+	await until("the other server in use", () => /All set/.test(ownList.textContent ?? ""), 6000, () => ownList.textContent);
+	check("one click uses the server that was found", own.did.join() === "server LM Studio");
+}
+
 async function run(): Promise<{ results: Result[]; numbers: Record<string, number | string>; error?: string }> {
 	try {
-		for (const s of [streaming, scrolling, progress, queueing, pictures]) await s();
+		// run.mjs opens one page per part, so that the two run side by side.
+		const only = new URLSearchParams(location.search).get("part");
+		if (only !== "setup") for (const s of [streaming, scrolling, progress, queueing, pictures, firstScreen]) await s();
+		if (only !== "chat") await setup();
 	} catch (err) {
 		return { results, numbers, error: `${scenario}: ${(err as Error).stack ?? String(err)}` };
 	}
 	return { results, numbers };
 }
 
+// pictures.ts imports the pieces above for the README's pictures; only run.mjs calls this.
 (window as any).__run = run;

@@ -1,4 +1,6 @@
-import { sameModel, type ModelInfo } from "./ollama";
+import type { FoundServer } from "./find-servers";
+import type { MachineTier } from "./hardware";
+import { isCloudModel, sameModel, type ModelInfo } from "./ollama";
 import { describeChange, measuredSlow, slowBundlePlan, slowOffer, type SlowSettings, type SpeedTest } from "./slow-machine";
 
 /**
@@ -7,17 +9,30 @@ import { describeChange, measuredSlow, slowBundlePlan, slowOffer, type SlowSetti
  * offer. Pure: the dialog fills it in with live data.
  */
 
+export type { MachineTier } from "./hardware";
+
 export type StepState = "ok" | "missing" | "warn" | "unknown";
+
+/** What a button of the checklist does: download a model, switch to an installed one, build the index, open settings, open Ollama's download page, use another server found on this computer, set up for a slow machine or put that back. */
+export type SetupFix =
+	| { kind: "pull"; model: string; role: "chat" | "embed" }
+	| { kind: "use"; model: string; role: "chat" | "embed" }
+	| { kind: "index" }
+	| { kind: "settings" }
+	| { kind: "getOllama" }
+	| { kind: "server"; server: FoundServer }
+	| { kind: "slow" }
+	| { kind: "slowBack" };
 
 export interface SetupStep {
 	id: "server" | "chat" | "embed" | "index" | "speed";
 	state: StepState;
 	detail: string;
-	/** The fix to offer: download a model, switch to an installed one, build the index, open settings, set up for a slow machine or put that back. */
-	fix?: { kind: "pull"; model: string; role: "chat" | "embed" } | { kind: "use"; model: string; role: "chat" | "embed" } | { kind: "index" } | { kind: "settings" } | { kind: "slow" } | { kind: "slowBack" };
+	/** The fix to offer. */
+	fix?: SetupFix;
+	/** A second way, offered beside it as the quieter button. */
+	alt?: SetupFix;
 }
-
-export type MachineTier = "24" | "12" | "8" | "cpu";
 
 /** The chat model the README recommends for each machine (benchmarked on qwen3.5). */
 export const RECOMMENDED: Record<MachineTier, string> = {
@@ -28,11 +43,22 @@ export const RECOMMENDED: Record<MachineTier, string> = {
 };
 export const RECOMMENDED_EMBED = "nomic-embed-text";
 
-/** A first guess at the tier from the browser's coarse memory hint (GB, capped at 8 by browsers). */
-export function guessTier(deviceMemoryGb: number | undefined): MachineTier {
-	if (deviceMemoryGb === undefined) return "12";
-	return deviceMemoryGb >= 8 ? "12" : "8";
+/** Download sizes in MB, as ollama.com lists them (December 2026). Models not listed here have no size on their button. */
+const DOWNLOAD_MB: Record<string, number> = { "qwen3.5:35b-a3b": 22000, "qwen3.5:9b": 6600, "qwen3.5:4b": 3300, "nomic-embed-text": 274 };
+
+/** "3.3 GB", "274 MB". */
+function formatMb(mb: number): string {
+	return mb >= 1000 ? `${(mb / 1000).toFixed(mb >= 10000 ? 0 : 1)} GB` : `${Math.round(mb)} MB`;
 }
+
+/** The size of the downloads together, or "" when one of them is not known. */
+export function downloadSize(models: string[]): string {
+	const sizes = models.map((m) => DOWNLOAD_MB[m]);
+	return sizes.length > 0 && sizes.every((s) => s !== undefined) ? formatMb(sizes.reduce((a, b) => a + b, 0)) : "";
+}
+
+/** Ollama's download page, opened in the browser. */
+export const OLLAMA_DOWNLOAD_URL = "https://ollama.com/download";
 
 /** Models that are probably embedding models (by capability, else by name). */
 export function isEmbedding(m: ModelInfo): boolean {
@@ -42,6 +68,42 @@ export function isEmbedding(m: ModelInfo): boolean {
 /** Models that can call tools (by capability when the server says, else every non-embedding model). */
 export function canCallTools(m: ModelInfo): boolean {
 	return m.capabilities ? m.capabilities.includes("tools") : !isEmbedding(m);
+}
+
+/** Why the agent cannot use an installed model, or null when it can (as far as the server says). */
+export function unusableReason(model: ModelInfo): string | null {
+	// An empty list is a server that could not tell (a model file it cannot inspect), not a model that
+	// can do nothing: it is judged by its name, as when no list is sent. Hiding a model that works is
+	// worse than listing one that does not.
+	const m = model.capabilities?.length ? model : { ...model, capabilities: undefined };
+	if (isEmbedding(m)) return "embedding model";
+	if (!canCallTools(m)) return "cannot call tools";
+	return null;
+}
+
+/** The largest model file, in GB, worth suggesting per tier: it has to fit beside its context. */
+const FITS_GB: Record<MachineTier, number> = { "24": 22.5, "12": 9, "8": 6, cpu: 6 };
+
+/**
+ * The best chat model among those already installed, or null when none can be used: the one
+ * recommended for the machine, else another of the family the plugin is measured on, else the
+ * largest that fits, else the smallest there is. Never one that runs on Ollama's servers
+ * ("gpt-oss:120b-cloud"): the plugin promises that notes stay on this computer, so sending them
+ * away has to be the user's own choice in the model list.
+ */
+export function bestInstalled(models: ModelInfo[], tier: MachineTier): ModelInfo | null {
+	const usable = models.filter((m) => unusableReason(m) === null && !isCloudModel(m.name));
+	const recommended = usable.find((m) => sameModel(m.name, RECOMMENDED[tier]));
+	if (recommended) return recommended;
+	const fits = usable.filter((m) => m.size <= FITS_GB[tier] * 1e9);
+	if (fits.length === 0) return usable.reduce<ModelInfo | null>((a, b) => (a && a.size <= b.size ? a : b), null);
+	const measured = (m: ModelInfo) => (/^qwen3\.5\b/i.test(m.name) ? 1 : 0);
+	return fits.reduce((a, b) => (measured(b) - measured(a) || b.size - a.size) > 0 ? b : a);
+}
+
+/** Whether a failed message is one the setup checklist can mend: no server, or a model that is not there or cannot call tools. */
+export function isSetupProblem(message: string): boolean {
+	return /^Cannot reach |\bmodel\b.*\bnot found\b|try pulling it first|does not support tools/i.test(message);
 }
 
 /** What the plugin knows about the server when it checks it outside the setup checklist. */
@@ -100,6 +162,12 @@ export interface SetupInput {
 	index: { indexedFiles: number; building: boolean; pending: number; lastError?: string | null };
 	notes: number;
 	tier: MachineTier;
+	/** Other model servers found running on this computer while the configured one did not answer. */
+	found?: FoundServer[];
+	/** A phone or tablet: the model has to run on another computer. */
+	mobile?: boolean;
+	/** The configured address is another computer's. */
+	remote?: boolean;
 	/** The settings the set-up for a slow machine works on, and what the last speed test measured. Without it the checklist has its four steps. */
 	slow?: SlowSettings & { speedTest: SpeedTest | null };
 }
@@ -134,7 +202,7 @@ function evaluateBasics(i: SetupInput): SetupStep[] {
 	const steps: SetupStep[] = [];
 	const pullable = i.provider === "ollama";
 	if (!i.models) {
-		steps.push({ id: "server", state: "missing", detail: i.provider === "ollama" ? `Ollama is not reachable${i.serverError ? ` (${i.serverError})` : ""}. Install it from ollama.com and start it, or fix the URL in settings.` : `The server is not reachable${i.serverError ? ` (${i.serverError})` : ""}. Start it (LM Studio: enable the local server) or fix the URL in settings.`, fix: { kind: "settings" } });
+		steps.push(serverMissing(i));
 		steps.push({ id: "chat", state: "unknown", detail: "Waiting for the server." });
 		steps.push({ id: "embed", state: "unknown", detail: "Waiting for the server." });
 		steps.push({ id: "index", state: "unknown", detail: "Waiting for the server." });
@@ -144,20 +212,15 @@ function evaluateBasics(i: SetupInput): SetupStep[] {
 
 	const chat = i.models.find((m) => sameModel(m.name, i.chatModel));
 	const recommended = RECOMMENDED[i.tier];
-	const toolModels = i.models.filter(canCallTools);
+	const best = bestInstalled(i.models, i.tier);
+	const pull: SetupFix = { kind: "pull", model: recommended, role: "chat" };
 	if (chat && canCallTools(chat)) steps.push({ id: "chat", state: "ok", detail: `${chat.name} is installed and can call tools.` });
-	else if (chat) {
-		const alt = toolModels[0];
-		steps.push({ id: "chat", state: "missing", detail: `${chat.name} cannot call tools, which the agent needs.`, fix: alt ? { kind: "use", model: alt.name, role: "chat" } : pullable ? { kind: "pull", model: recommended, role: "chat" } : { kind: "settings" } });
-	} else {
-		const installedRec = i.models.find((m) => sameModel(m.name, recommended));
-		steps.push({
-			id: "chat",
-			state: "missing",
-			detail: `${i.chatModel} is not installed.`,
-			fix: installedRec ? { kind: "use", model: installedRec.name, role: "chat" } : pullable ? { kind: "pull", model: recommended, role: "chat" } : toolModels[0] ? { kind: "use", model: toolModels[0].name, role: "chat" } : { kind: "settings" },
-		});
-	}
+	else if (chat) steps.push({ id: "chat", state: "missing", detail: `${chat.name} cannot call tools, which the agent needs.`, fix: best ? { kind: "use", model: best.name, role: "chat" } : pullable ? pull : { kind: "settings" } });
+	else if (best && (!pullable || sameModel(best.name, recommended))) steps.push({ id: "chat", state: "missing", detail: `${i.chatModel} is not installed, but ${best.name} is.`, fix: { kind: "use", model: best.name, role: "chat" } });
+	else if (best) {
+		// Something that works is here already: a download is the better model, not the only way.
+		steps.push({ id: "chat", state: "missing", detail: `${recommended} is recommended for this machine. You already have ${best.name}, which can call tools; the plugin was not measured with it.`, fix: pull, alt: { kind: "use", model: best.name, role: "chat" } });
+	} else steps.push({ id: "chat", state: "missing", detail: pullable ? `No chat model is installed yet. ${recommended} is recommended for this machine.` : "The server lists no chat model. Load one in it, then check again.", fix: pullable ? pull : { kind: "settings" } });
 
 	if (!i.semanticSearch) steps.push({ id: "embed", state: "warn", detail: "Semantic search is off; keyword search only.", fix: { kind: "settings" } });
 	else if (i.models.some((m) => sameModel(m.name, i.embeddingModel))) steps.push({ id: "embed", state: "ok", detail: `${i.embeddingModel} is installed.` });
@@ -174,11 +237,45 @@ function evaluateBasics(i: SetupInput): SetupStep[] {
 	return steps;
 }
 
+/** The first step when the configured server does not answer: what to do depends on where it should be running. */
+function serverMissing(i: SetupInput): SetupStep {
+	const why = i.serverError ? ` (${i.serverError})` : "";
+	const settings: SetupFix = { kind: "settings" };
+	const step = (detail: string, fix: SetupFix, alt?: SetupFix): SetupStep => ({ id: "server", state: "missing", detail, fix, ...(alt ? { alt } : {}) });
+	const name = i.provider === "ollama" ? "Ollama" : "The model server";
+	if (i.mobile) return step(`${name} is not reachable${why}. A phone or tablet cannot run the model itself: start the server on a computer in your network and set its address in settings.`, settings);
+	const other = i.found?.[0];
+	if (other) {
+		const n = other.models.length;
+		return step(`${name} is not reachable${why}, but ${other.name} is running on this computer with ${n} model${n === 1 ? "" : "s"}.`, { kind: "server", server: other }, i.provider === "ollama" && !i.remote ? { kind: "getOllama" } : settings);
+	}
+	if (i.remote) return step(`${name} is not reachable at its address on another computer${why}. Start it there, or fix the URL in settings.`, settings);
+	if (i.provider === "ollama") return step(`Ollama is not running${why}. It is the free program that runs the model on your computer. Install and start it; this list notices by itself. LM Studio, Jan and llama.cpp work too.`, { kind: "getOllama" }, settings);
+	return step(`The server is not reachable${why}. Start it (LM Studio: enable the local server) or fix the URL in settings.`, settings);
+}
+
+/**
+ * What "Set everything up" does, in order: the first fix of every step that only needs a download,
+ * an installed model or the index. Empty unless the server answers and there are at least two such
+ * steps; a single one has its own button. The index is left out when the embedding model comes with
+ * the plan, because choosing that model starts it.
+ */
+export function setupPlan(steps: SetupStep[]): SetupFix[] {
+	const fixes = steps.filter((s) => s.state === "missing").map((s) => s.fix);
+	if (steps[0]?.state !== "ok" || !fixes.every((f) => f?.kind === "pull" || f?.kind === "use" || f?.kind === "index")) return [];
+	if (fixes.length < 2) return [];
+	const plan = fixes as SetupFix[];
+	const embeds = plan.some((f) => (f.kind === "pull" || f.kind === "use") && f.role === "embed");
+	return embeds ? plan.filter((f) => f.kind !== "index") : plan;
+}
+
 export function setupComplete(steps: SetupStep[]): boolean {
 	return steps.every((s) => s.state === "ok" || s.state === "warn");
 }
 
-/** "1.2 GB of 6.6 GB (18%)" from a pull's progress. */
-export function formatProgress(fraction: number | null, status: string): string {
-	return fraction === null ? status || "starting…" : `${Math.round(fraction * 100)}%`;
+/** "1.2 GB of 6.6 GB (18%)" from a pull's progress; the percentage alone when the size is not known, the server's own words before there is one. */
+export function formatProgress(fraction: number | null, status: string, bytes?: { done: number; total: number }): string {
+	if (fraction === null) return status || "starting…";
+	const pct = `${Math.round(fraction * 100)}%`;
+	return bytes && bytes.total > 0 ? `${formatMb(bytes.done / 1e6)} of ${formatMb(bytes.total / 1e6)} (${pct})` : pct;
 }

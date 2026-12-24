@@ -151,6 +151,7 @@
 
 .lva-tool-icon {
 	display: inline-flex;
+	flex: none;
 }
 .lva-tool-icon svg {
 	width: 14px;
@@ -159,8 +160,15 @@
 .lva-tool-name {
 	font-family: var(--font-monospace);
 	color: var(--text-normal);
+	/* One line: the count beside it ("4 passages") matters more than the end of a long question */
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 .lva-tool-args {
+	flex: none;
+	max-width: 50%;
 	color: var(--text-faint);
 	overflow: hidden;
 	text-overflow: ellipsis;
@@ -591,6 +599,24 @@ button.lva-said-play:hover {
 	color: var(--text-muted);
 }
 
+.lva-welcome-group {
+	margin-top: var(--size-4-4, 16px);
+	font-size: var(--font-ui-smaller);
+	font-weight: var(--font-semibold, 600);
+	color: var(--text-normal);
+}
+/* A question may be longer than the panel is wide: it wraps instead of being cut off */
+.lva-welcome .lva-chip {
+	height: auto;
+	white-space: normal;
+	text-align: left;
+	line-height: 1.35;
+}
+.lva-starter {
+	border: 1px solid var(--interactive-accent);
+	color: var(--text-normal);
+}
+
 /* Option dialogs (Process my daily notes, Edit selection, speed test) */
 .lva-options-modal .lva-modal-help {
 	color: var(--text-muted);
@@ -762,6 +788,29 @@ button.lva-said-play:hover {
 	color: var(--text-muted);
 	font-size: var(--font-ui-small);
 }
+.lva-setup-buttons {
+	display: flex;
+	flex-wrap: wrap;
+	flex: none;
+	gap: var(--size-4-2);
+	justify-content: flex-end;
+	max-width: 50%;
+}
+.lva-setup-all {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--size-4-2);
+	padding: var(--size-4-2) 0 var(--size-4-3);
+}
+.lva-setup-meanwhile {
+	padding: var(--size-4-3) 0;
+}
+.lva-setup-meanwhile .lva-setup-buttons {
+	justify-content: flex-start;
+	max-width: none;
+	margin-top: var(--size-4-2);
+}
 .lva-setup-done {
 	padding: var(--size-4-3) 0;
 	color: var(--text-success);
@@ -772,7 +821,7 @@ button.lva-said-play:hover {
 
 /* First-run actions, survey, error actions */
 .lva-start {
-	margin-top: var(--size-4-2);
+	margin-top: var(--size-4-4, 16px);
 }
 .lva-survey {
 	text-align: left;
@@ -946,4 +995,8 @@ button.lva-said-play:hover {
 }
 .is-mobile .lva-setup-step {
 	flex-wrap: wrap;
+}
+.is-mobile .lva-setup-buttons {
+	max-width: none;
+	justify-content: flex-start;
 }

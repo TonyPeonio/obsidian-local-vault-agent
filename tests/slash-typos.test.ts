@@ -141,7 +141,7 @@ describe("a mistyped command", () => {
 			"/c/Users/me/vault",
 			"/r/obsidian has a thread about this",
 			"/notes.md",
-			"/readme.md what is in it?",
+			"/guide.md what is in it?",
 			"/gardn/",
 			"/a/b",
 			"/and/or",
@@ -274,7 +274,7 @@ describe("the help text", () => {
 
 	it("puts every command in a group: a new command has to be put in one by hand", () => {
 		// When this fails, a command was added or removed. Say in COMMAND_MODEL (src/mentions.ts)
-		// whether it asks a model, name it in the README's paragraph about the message box and in its
+		// whether it asks a model, name it in the guide's paragraph (docs/guide.md) about the message box and in its
 		// table of commands, and then change this list: a command that is not in COMMAND_MODEL is
 		// listed by /help as working without the model.
 		expect(SLASH_COMMANDS.map((c) => `${c.id}: ${commandModel(c) ?? "none"}`)).toEqual([
@@ -308,11 +308,11 @@ describe("the help text", () => {
 		for (const c of SLASH_COMMANDS) expect(lines.filter((l) => named(l).includes(c.name)).length, c.name).toBe(1);
 	});
 
-	it("and the README's paragraph about the message box name every command, in the same groups", () => {
-		const readme = readFileSync("README.md", "utf8");
-		const start = readme.indexOf("**Composer.**");
+	it("and the guide's paragraph about the message box name every command, in the same groups", () => {
+		const guide = readFileSync("docs/guide.md", "utf8");
+		const start = guide.indexOf("**Composer.**");
 		expect(start).toBeGreaterThan(0);
-		const composer = readme.slice(start, readme.indexOf("**While a reply is written.**", start)).replace(/\s+/g, " ");
+		const composer = guide.slice(start, guide.indexOf("**While a reply is written.**", start)).replace(/\s+/g, " ");
 		for (const c of SLASH_COMMANDS) expect(composer, c.name).toContain(`\`${c.name}\``);
 		// Each group is one sentence of that paragraph, and names the commands of its group only.
 		const sentence = (opening: string) => {
@@ -333,7 +333,7 @@ describe("the help text", () => {
 			);
 		}
 		// The table of commands names each one too.
-		const table = readme.slice(readme.indexOf("### Commands"), readme.indexOf("### How it works"));
+		const table = guide.slice(guide.indexOf("### Commands"), guide.indexOf("### How it works"));
 		for (const c of SLASH_COMMANDS) expect(table, c.name).toContain(`\`${c.name}\``);
 	});
 });

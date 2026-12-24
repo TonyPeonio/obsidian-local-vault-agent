@@ -34,7 +34,7 @@ import type { OrphanOffer } from "./view";
 import { GistCache, type GistData, type GistStatus } from "./gists";
 import { SemanticIndex, weakMatchThreshold, type IndexData, type IndexManifest, type IndexStatus, type StoredFile } from "./index";
 import { ObsidianVault, excludedMessage, findEditorView } from "./obsidian-vault";
-import { OllamaClient, placementWarning, type ModelInfo } from "./ollama";
+import { OllamaClient, placementWarning, sameModel, type ModelInfo } from "./ollama";
 import { effectiveContext } from "./openai";
 import { InstructionModal, ProcessDailyModal } from "./prompt-modals";
 import { applyConceptLinks, conceptNames, isConceptNote, suggestConcepts } from "./concepts";
@@ -49,7 +49,10 @@ import { setLocale, t } from "./i18n";
 import { log } from "./log";
 import { buildReport, chatTranscript, reportTitle, surveyUrl, type ReportInfo } from "./report";
 import { SAMPLE_FOLDER, sampleNotes } from "./sample";
-import { checksServerAtStartup, evaluateSetup, guessTier, serverProblem, type MachineTier } from "./setup";
+import { findServers, type FoundServer } from "./find-servers";
+import { describeMachine, guessMachine, isThisComputer, readRenderer, type MachineGuess } from "./hardware";
+import { bestInstalled, checksServerAtStartup, evaluateSetup, isEmbedding, serverProblem, type MachineTier } from "./setup";
+import { starters, type Starter } from "./starters";
 import { editSelectionPrompt, processDailyNotesPrompt, reformatPrompt, summarizePrompt } from "./prompts";
 import { frontmatterText, keywordSearch } from "./search";
 import { DEFAULT_SETTINGS, SAMPLING, commandAllowedOn, isExcluded, migrateSettings, type LocalVaultAgentSettings } from "./settings";
@@ -518,6 +521,14 @@ export default class LocalVaultAgentPlugin extends Plugin {
 				if (!(f instanceof TFile)) return;
 				this.index.rename(old, f.path);
 				this.gists.rename(old, f.path);
+			}),
+		);
+
+		// A panel that opens with Obsidian is drawn before the links and tasks are known: its first
+		// questions are made from them as soon as they are. Cheap afterwards: it only looks at an empty chat.
+		this.registerEvent(
+			this.app.metadataCache.on("resolved", () => {
+				for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) if (leaf.view instanceof AgentView) leaf.view.refreshWelcome();
 			}),
 		);
 
@@ -1389,26 +1400,50 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		})();
 	}
 
+	private machineSeen: MachineGuess | null = null;
+
+	/** What this computer can run: the graphics card WebGL names and the size of the memory. Looked up once, when first needed. */
+	private machine(): MachineGuess {
+		if (this.machineSeen) return this.machineSeen;
+		// Electron's own count, in KB (absent on phones); no Node module is needed.
+		const memory = (window as unknown as { process?: { getSystemMemoryInfo?(): { total?: number } } }).process?.getSystemMemoryInfo?.().total;
+		this.machineSeen = guessMachine({ renderer: readRenderer(createEl("canvas")), ramGb: memory ? memory / 1024 / 1024 : null });
+		log.info(`Machine: ${describeMachine(this.machineSeen) || "not recognised"} (tier ${this.machineSeen.tier})`);
+		return this.machineSeen;
+	}
+
 	/** The setup checklist: server, models, index, each with a fix. */
 	openSetup(): void {
-		const deviceMemory = (navigator as unknown as { deviceMemory?: number }).deviceMemory;
+		const local = !Platform.isMobile && isThisComputer(this.client.baseUrl);
+		const machine = local ? this.machine() : null;
+		let lastError = "";
 		new SetupModal(this.app, {
-			initialTier: guessTier(deviceMemory),
+			// Another computer runs the model: nothing is known about it, so the choice that fits most.
+			initialTier: machine?.tier ?? "8",
+			machineNote: !machine ? t("setup.machine.remote", { url: this.client.baseUrl }) : machine.known ? t("setup.machine", { machine: describeMachine(machine) }) : t("setup.machine.unknown"),
 			evaluate: async (tier: MachineTier) => {
-				let models = null;
+				let models: ModelInfo[] | null = null;
 				let serverError: string | undefined;
+				let found: FoundServer[] = [];
 				try {
 					models = await this.client.listModels();
 				} catch (err) {
 					serverError = (err as Error).message;
-					log.warn(`Setup: ${serverError}`);
+					// The open checklist asks every few seconds: the same answer is written down once.
+					if (serverError !== lastError) log.warn(`Setup: ${serverError}`);
+					lastError = serverError;
+					// Someone who has LM Studio or Jan running needs no Ollama. (A phone runs no server.)
+					if (!Platform.isMobile) found = await findServers(async (url) => requestUrl({ url, throw: false }), this.client.baseUrl);
 				}
-				return evaluateSetup({ provider: this.settings.provider, models, serverError, chatModel: this.settings.model, embeddingModel: this.settings.embeddingModel, semanticSearch: this.settings.semanticSearch, index: this.index.status(), notes: this.vault.listNotes().length, tier, slow: this.settings });
+				return evaluateSetup({ provider: this.settings.provider, models, serverError, chatModel: this.settings.model, embeddingModel: this.settings.embeddingModel, semanticSearch: this.settings.semanticSearch, index: this.index.status(), notes: this.vault.listNotes().length, tier, found, mobile: Platform.isMobile, remote: !isThisComputer(this.client.baseUrl), slow: this.settings });
 			},
 			slowMachine: (apply) => (apply ? this.setUpForSlowMachine() : this.putBackSlowMachine()),
-			pull: async (model, onProgress) => {
+			useServer: (server) => this.useServer(server),
+			checkVault: () => void this.suggestImprovements(),
+			findPassage: () => void this.activateView().then((view) => view?.runSlash("find")),
+			pull: async (model, onProgress, signal) => {
 				log.info(`Pulling ${model}`);
-				await this.client.pull(model, onProgress);
+				await this.client.pull(model, onProgress, signal);
 				log.info(`Pulled ${model}`);
 			},
 			use: async (model, role) => {
@@ -1428,6 +1463,55 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			},
 			trySample: () => this.trySample(),
 		}).open();
+	}
+
+	/**
+	 * Switches to a model server found on this computer, pressed in the setup checklist: its address,
+	 * and the best of its models when the chosen ones are not there. The other provider's address is
+	 * left as it was, so switching back in settings is one choice.
+	 */
+	async useServer(server: FoundServer): Promise<void> {
+		const s = this.settings;
+		s.provider = server.provider;
+		if (server.provider === "ollama") s.ollamaUrl = server.url;
+		else s.openaiUrl = server.url;
+		let models: ModelInfo[] = [];
+		try {
+			models = await this.client.listModels();
+		} catch {
+			models = server.models.map((name) => ({ name, size: 0 }));
+		}
+		let usable = models.some((m) => sameModel(m.name, s.model));
+		if (!usable) {
+			const best = bestInstalled(models, this.machine().tier);
+			if (best) s.model = best.name;
+			usable = best !== null;
+		}
+		const embed = models.some((m) => sameModel(m.name, s.embeddingModel)) ? null : models.find(isEmbedding);
+		if (embed) s.embeddingModel = embed.name;
+		await this.saveSettings();
+		log.info(`Now using ${server.name} at ${server.url} with ${usable ? s.model : "no model yet"}`);
+		new Notice(usable ? t("notice.server.used", { name: server.name, model: s.model }) : t("notice.server.usedNoModel", { name: server.name }), 8000);
+		void this.refreshVision();
+		if (embed && s.semanticSearch) void this.index.syncAll();
+	}
+
+	/** Questions for the empty chat, made from this vault's own names (see `starters`). Empty while Obsidian is still reading the vault. */
+	starterQuestions(): Starter[] {
+		const notes = this.vault.listNotes();
+		const known = new Set(notes.map((n) => n.path));
+		const linkedFrom = new Map<string, number>();
+		const { resolvedLinks } = this.app.metadataCache;
+		for (const from of Object.keys(resolvedLinks)) {
+			// A link in an excluded folder does not count: what is in there is not to show anywhere.
+			if (!known.has(from)) continue;
+			for (const to of Object.keys(resolvedLinks[from])) if (to !== from && known.has(to)) linkedFrom.set(to, (linkedFrom.get(to) ?? 0) + 1);
+		}
+		const isDaily = dailyNoteTest(this.dailyFolder);
+		const conventions = this.settings.conventionsNote.trim() ? this.vault.resolve(this.settings.conventionsNote) : null;
+		const skip = (p: string) => isDaily(p) || p === conventions || p.startsWith(`${SAMPLE_FOLDER}/`);
+		const openTasks = notes.some((n) => !n.path.startsWith(`${SAMPLE_FOLDER}/`) && (this.app.metadataCache.getCache(n.path)?.listItems?.some((i) => i.task === " ") ?? false));
+		return starters({ notes, linkedFrom, openTasks, skip });
 	}
 
 	/**

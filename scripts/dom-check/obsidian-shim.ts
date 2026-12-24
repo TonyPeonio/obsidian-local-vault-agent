@@ -131,15 +131,91 @@ export function setIcon(el: HTMLElement, name: string): void {
 	const icon = document.createElement("span");
 	icon.className = "svg-icon";
 	icon.dataset.icon = name;
-	icon.textContent = { "arrow-down": "↓", "send-horizontal": "➤", square: "■", x: "×", "undo-2": "↩", clock: "◷", "alert-triangle": "⚠", plus: "+", copy: "⧉", "refresh-cw": "↻", "clipboard-copy": "⧉", "file-input": "⇥", mic: "●" }[name] ?? "•";
+	// The README pictures draw the icons Obsidian has (pictures.ts); the check needs only something to click.
+	const drawn = (window as any).__icons?.[name] as string | undefined;
+	if (drawn) icon.innerHTML = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${drawn}</svg>`;
+	else icon.textContent = { "arrow-down": "↓", "send-horizontal": "➤", square: "■", x: "×", "undo-2": "↩", clock: "◷", "alert-triangle": "⚠", plus: "+", copy: "⧉", "refresh-cw": "↻", "clipboard-copy": "⧉", "file-input": "⇥", mic: "●" }[name] ?? "•";
 	el.appendChild(icon);
+}
+
+/** A dialog with the elements Obsidian gives one, drawn into `Modal.host` (the page by default). */
+export class Modal {
+	static host: HTMLElement | null = null;
+	containerEl: HTMLElement;
+	modalEl: HTMLElement;
+	titleEl: HTMLElement;
+	contentEl: HTMLElement;
+	scope = { register: () => undefined };
+	constructor(public app: unknown) {
+		this.containerEl = make("div", { cls: "modal-container" });
+		this.modalEl = (this.containerEl as any).createDiv({ cls: "modal" });
+		this.titleEl = (this.modalEl as any).createDiv({ cls: "modal-title" });
+		this.contentEl = (this.modalEl as any).createDiv({ cls: "modal-content" });
+	}
+	onOpen(): void {}
+	onClose(): void {}
+	open(): void {
+		(Modal.host ?? document.body).appendChild(this.containerEl);
+		this.onOpen();
+	}
+	close(): void {
+		this.containerEl.remove();
+		this.onClose();
+	}
+}
+
+/** A settings row: name and description on the left, its controls on the right. */
+export class Setting {
+	settingEl: HTMLElement;
+	nameEl: HTMLElement;
+	descEl: HTMLElement;
+	controlEl: HTMLElement;
+	constructor(container: HTMLElement) {
+		this.settingEl = (container as any).createDiv({ cls: "setting-item" });
+		const info = (this.settingEl as any).createDiv({ cls: "setting-item-info" });
+		this.nameEl = info.createDiv({ cls: "setting-item-name" });
+		this.descEl = info.createDiv({ cls: "setting-item-description" });
+		this.controlEl = (this.settingEl as any).createDiv({ cls: "setting-item-control" });
+	}
+	setName(text: string): this {
+		this.nameEl.textContent = text;
+		return this;
+	}
+	setDesc(text: string): this {
+		this.descEl.textContent = text;
+		return this;
+	}
+	addButton(fill: (b: any) => unknown): this {
+		const buttonEl = (this.controlEl as any).createEl("button") as HTMLButtonElement;
+		const b = {
+			buttonEl,
+			setButtonText: (text: string) => ((buttonEl.textContent = text), b),
+			setCta: () => (buttonEl.classList.add("mod-cta"), b),
+			onClick: (fn: () => unknown) => (buttonEl.addEventListener("click", () => void fn()), b),
+		};
+		fill(b);
+		return this;
+	}
+	addDropdown(fill: (d: any) => unknown): this {
+		const selectEl = (this.controlEl as any).createEl("select", { cls: "dropdown" }) as HTMLSelectElement;
+		const d = {
+			selectEl,
+			addOptions: (options: Record<string, string>) => {
+				// Obsidian adds them in the object's order, which puts keys that are numbers first.
+				for (const [value, text] of Object.entries(options)) (selectEl as any).createEl("option", { value, text });
+				return d;
+			},
+			setValue: (value: string) => ((selectEl.value = value), d),
+			onChange: (fn: (value: string) => unknown) => (selectEl.addEventListener("change", () => void fn(selectEl.value)), d),
+		};
+		fill(d);
+		return this;
+	}
 }
 
 // What other modules of the plugin import; none of it runs in the check.
 export class Plugin {}
-export class Modal {}
 export class PluginSettingTab {}
-export class Setting {}
 export class TFile {}
 export class MarkdownView {}
 export function normalizePath(p: string): string {

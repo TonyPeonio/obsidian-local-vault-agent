@@ -3,7 +3,7 @@ import { englishKeys, hasKey, answerLanguageLine, locale, setLocale, t } from ".
 import { RingLog, formatLogLine } from "../src/log";
 import { MAX_URL_CHARS, buildReport, chatTranscript, issueUrl, redact, reportTitle, safeSettings, surveyUrl, withChatSection, withDescription, type ReportInfo } from "../src/report";
 import { SAMPLE_FOLDER, SAMPLE_QUESTIONS, sampleNotes } from "../src/sample";
-import { RECOMMENDED, evaluateSetup, formatProgress, guessTier, setupComplete, type SetupInput } from "../src/setup";
+import { RECOMMENDED, evaluateSetup, formatProgress, setupComplete, type SetupInput } from "../src/setup";
 
 describe("redact", () => {
 	it("drops URL credentials, query strings and fragments but keeps host and path", () => {
@@ -239,7 +239,7 @@ describe("setup checklist", () => {
 
 	it("explains an unreachable server and an empty index; never pulls from an OpenAI-compatible server", () => {
 		const down = evaluateSetup({ ...BASE, models: null, serverError: "ECONNREFUSED" });
-		expect(down[0]).toMatchObject({ state: "missing", fix: { kind: "settings" } });
+		expect(down[0]).toMatchObject({ state: "missing", fix: { kind: "getOllama" }, alt: { kind: "settings" } });
 		expect(down[0].detail).toMatch(/ECONNREFUSED/);
 		expect(down.slice(1).every((s) => s.state === "unknown")).toBe(true);
 		expect(evaluateSetup({ ...BASE, index: { indexedFiles: 0, building: false, pending: 0 } })[3]).toMatchObject({ state: "missing", fix: { kind: "index" } });
@@ -247,9 +247,7 @@ describe("setup checklist", () => {
 		expect(lm[1].fix).toEqual({ kind: "use", model: "qwen2.5-7b-instruct", role: "chat" });
 	});
 
-	it("guesses a tier and formats progress", () => {
-		expect(guessTier(undefined)).toBe("12");
-		expect(guessTier(4)).toBe("8");
+	it("formats progress", () => {
 		expect(formatProgress(0.426, "pulling")).toBe("43%");
 		expect(formatProgress(null, "pulling manifest")).toBe("pulling manifest");
 	});

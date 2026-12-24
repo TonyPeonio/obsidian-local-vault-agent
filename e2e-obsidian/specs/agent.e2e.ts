@@ -620,6 +620,56 @@ describe("Local Vault Agent in Obsidian", function () {
 		expect(mock.chats.length).toBe(chats);
 	});
 
+	it("without a server the checklist says how to get one, and notices by itself when it is there", async function () {
+		const chats = mock.chats.length;
+		const use = (url: string) =>
+			browser.executeObsidian(
+				async ({ app }, { url }) => {
+					const plugin = (app as unknown as { plugins: { plugins: Record<string, unknown> } }).plugins.plugins["local-vault-agent"] as PluginUnderTest;
+					plugin.settings.ollamaUrl = url;
+					await plugin.saveSettings();
+				},
+				{ url },
+			);
+		const modal = browser.$(".lva-setup-modal");
+		try {
+			// Nothing listens on port 9.
+			await use("http://127.0.0.1:9");
+			await browser.executeObsidianCommand("local-vault-agent:setup-checklist");
+			await modal.waitForExist({ timeout: 20000 });
+			await modal.$(".lva-setup-meanwhile").waitForExist({ timeout: 20000, timeoutMsg: "the checklist did not say what works without a model" });
+			expect(await modal.$(".lva-setup-list").getText()).toContain("Get Ollama");
+			// The server "starts": nobody presses "Check again".
+			await use(mock.url);
+			await browser.waitUntil(async () => (await modal.$$(".lva-setup-step.lva-setup-ok")).length >= 2, { timeout: 20000, timeoutMsg: "the checklist did not notice the server" });
+			expect(await modal.$(".lva-setup-meanwhile").isExisting()).toBe(false);
+		} finally {
+			await use(mock.url);
+			if (await modal.isExisting()) await browser.keys("Escape");
+		}
+		await modal.waitForExist({ reverse: true, timeout: 10000 });
+		expect(mock.chats.length).toBe(chats);
+	});
+
+	it("the first screen checks the vault with one click, without the model", async function () {
+		const chats = mock.chats.length;
+		await browser.executeObsidianCommand("local-vault-agent:open-chat");
+		const input = browser.$(".lva-input");
+		await input.waitForExist({ timeout: 20000 });
+		await input.click();
+		await input.setValue("/new");
+		await browser.keys("Enter");
+		const chip = browser.$("//div[contains(@class,'lva-welcome')]//button[starts-with(normalize-space(.),'Check my vault')]");
+		await chip.waitForExist({ timeout: 20000, timeoutMsg: "the first screen did not offer the vault check" });
+		await chip.click();
+		await browser.waitUntil(async () => (await browser.$$(".lva-assistant .lva-markdown")).length === 1 && (await browser.$(".lva-assistant .lva-markdown").getText()).includes("Vault suggestions"), {
+			timeout: 20000,
+			timeoutMsg: "the vault report was not shown",
+		});
+		expect(await browser.$(".lva-welcome").isExisting()).toBe(false);
+		expect(mock.chats.length).toBe(chats);
+	});
+
 	it("the settings page renders, with the provider and the report button", async function () {
 		await browser.executeObsidian(({ app }) => {
 			const setting = (app as unknown as { setting: { open(): void; openTabById(id: string): void } }).setting;

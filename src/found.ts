@@ -30,13 +30,32 @@ export function foundKind(passages: Passage[]): FoundKind {
 	return passages.length > 0 && passages.every((p) => p.by === "words") ? "words" : "meaning";
 }
 
+/**
+ * A passage as it reads, for its card: links by their text (a note by its name, without the
+ * folder), no marks for bold, highlight or code, a dot for a list item and a box for a task, no
+ * block id. The card is plain text, and a line of `**24V**` and `[[Projects/…` is not how the note
+ * looks. The passage itself, which the model is given, is untouched.
+ */
+export function readablePassage(text: string): string {
+	return text
+		.replace(/!?\[\[([^\]|]*)(?:\|([^\]]*))?\]\]/g, (_all, target: string, shown?: string) => shown?.trim() || target.replace(/^.*\//, "").replace(/#\^?/g, " › ").replace(/^ › /, ""))
+		.replace(/!?\[([^\]]*)\]\((?:[^()\s]|\([^()]*\))*(?:\s+"[^"]*")?\)/g, "$1")
+		.replace(/^[ \t]*(?:[-*+]|\d+[.)])[ \t]+\[([^\]])\][ \t]+/gm, (_all, mark: string) => (mark === " " ? "☐ " : "☑ "))
+		.replace(/^[ \t]*[-*+][ \t]+/gm, "• ")
+		.replace(/^[ \t]*(?:>[ \t]?)+/gm, "")
+		.replace(/^#{1,6}[ \t]+/gm, "")
+		.replace(/[ \t]\^[A-Za-z0-9-]+[ \t]*$/gm, "")
+		.replace(/(\*\*|==|~~)(?=\S)([^\n]*?\S)\1/g, "$2")
+		.replace(/`([^`\n]+)`/g, "$1");
+}
+
 /** The cards for passages found for `query`, or null when there are none: then nothing is shown. */
 export function foundBlock(passages: Passage[], query: string, kind: FoundKind = foundKind(passages)): FoundBlock | null {
 	if (passages.length === 0) return null;
 	const terms = queryTerms(query);
 	const cards = passages.map((p): FoundCard => {
 		const crumb = p.crumb && p.crumb !== p.heading ? { crumb: p.crumb } : {};
-		return { path: p.path, heading: p.heading, ...crumb, snippet: snippetNear(p.text, terms, CARD_SNIPPET_CHARS) };
+		return { path: p.path, heading: p.heading, ...crumb, snippet: snippetNear(readablePassage(p.text), terms, CARD_SNIPPET_CHARS) };
 	});
 	return { kind, cards };
 }

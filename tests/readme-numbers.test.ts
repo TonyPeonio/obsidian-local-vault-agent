@@ -5,11 +5,11 @@ import LocalVaultAgentPlugin from "../src/main";
 import { DEFAULT_SETTINGS } from "../src/settings";
 
 /**
- * Three numbers the README and the release notes state. Each test fails when the code's number
+ * Three numbers the documentation (docs/, until 0.13.0 the README) and the release notes state. Each test fails when the code's number
  * changes, and names the sentence that then has to change with it.
  */
 
-const readme = readFileSync("README.md", "utf8").replace(/\s+/g, " ");
+const settings = readFileSync("docs/settings.md", "utf8").replace(/\s+/g, " ");
 const notes = readFileSync("release-notes/0.9.0.md", "utf8").replace(/\s+/g, " ");
 
 describe("60 steps per message by default", () => {
@@ -17,8 +17,8 @@ describe("60 steps per message by default", () => {
 		expect(DEFAULT_SETTINGS.maxIterations).toBe(60);
 	});
 
-	it("is what the README says", () => {
-		expect(readme).toContain("**Max tool calls per message** — default 60");
+	it("is what the documentation says", () => {
+		expect(settings).toContain("**Max tool calls per message** — default 60");
 	});
 });
 
@@ -74,8 +74,8 @@ describe("the warm-up runs at most once in four minutes", () => {
 		expect(calls).toEqual({ warm: 0, context: 2 });
 	});
 
-	it("is what the README and the release notes say", () => {
-		expect(readme).toContain("at most once in four minutes");
+	it("is what the documentation and the release notes say", () => {
+		expect(settings).toContain("at most once in four minutes");
 		expect(notes).toContain("at most once in four minutes");
 	});
 });
@@ -102,8 +102,8 @@ describe("the search before the first reply is skipped for a message of more tha
 		expect(looksLikeVaultQuestion("What did I decide about the gantry?\n")).toBe(true);
 	});
 
-	it("is what the README and the release notes say", () => {
-		expect(readme).toContain("messages of more than one line");
+	it("is what the documentation and the release notes say", () => {
+		expect(settings).toContain("messages of more than one line");
 		expect(notes).toContain("messages of more than one line or more than 400 characters");
 	});
 });

@@ -1,7 +1,8 @@
 import { App, Modal, Notice, Setting } from "obsidian";
 import { t } from "./i18n";
 import { issueUrl, withChatSection, withDescription } from "./report";
-import { RECOMMENDED, formatProgress, setupComplete, type MachineTier, type SetupStep } from "./setup";
+import type { FoundServer } from "./find-servers";
+import { OLLAMA_DOWNLOAD_URL, RECOMMENDED, downloadSize, formatProgress, setupComplete, setupPlan, type MachineTier, type SetupFix, type SetupStep } from "./setup";
 
 /**
  * "Report a problem": the issue body is built from what the user writes plus redacted diagnostics,
@@ -108,7 +109,7 @@ export class ReportModal extends Modal {
 
 export interface SetupActions {
 	evaluate(tier: MachineTier): Promise<SetupStep[]>;
-	pull(model: string, onProgress: (fraction: number | null, status: string) => void): Promise<void>;
+	pull(model: string, onProgress: (fraction: number | null, status: string, bytes?: { done: number; total: number }) => void, signal: AbortSignal): Promise<void>;
 	use(model: string, role: "chat" | "embed"): Promise<void>;
 	buildIndex(): Promise<void>;
 	openSettings(): void;
@@ -116,15 +117,54 @@ export interface SetupActions {
 	/** "Set up for a slow machine" (true) or "Put it back" (false); resolves to what it changed, one line each. */
 	slowMachine(apply: boolean): Promise<string[]>;
 	initialTier: MachineTier;
+	/** One line under "Which model fits your machine?": what was seen, or that another computer runs the model. */
+	machineNote: string;
+	/** Switches to another model server found on this computer. */
+	useServer(server: FoundServer): Promise<void>;
+	/** Two things that need no model, for whoever has none yet. */
+	checkVault(): void;
+	findPassage(): void;
 }
 
-/** The setup checklist: live status of each step with one fix button, and the model recommendation. */
+/** How often the open checklist looks again by itself while the server is missing or the index is being built. */
+const RECHECK_MS = 2500;
+
+function fixLabel(fix: SetupFix): string {
+	switch (fix.kind) {
+		case "pull": {
+			const size = downloadSize([fix.model]);
+			return size ? t("setup.pull.size", { model: fix.model, size }) : t("setup.pull", { model: fix.model });
+		}
+		case "use":
+			return t("setup.useModel", { model: fix.model });
+		case "index":
+			return t("setup.buildIndex");
+		case "server":
+			return t("setup.useServer", { name: fix.server.name });
+		case "getOllama":
+			return t("setup.getOllama");
+		case "slow":
+			return t("setup.slow");
+		case "slowBack":
+			return t("setup.slowBack");
+		case "settings":
+			return t("setup.openSettings");
+	}
+}
+
+/** The setup checklist: live status of each step with its fix, one button for all of them, and the model recommendation. */
 export class SetupModal extends Modal {
 	private tier: MachineTier;
 	private listEl!: HTMLElement;
 	private busy = false;
 	/** What the last press of "Set up for a slow machine" or "Put it back" changed, one line each. */
 	private slowResult: string[] = [];
+	private closed = false;
+	private timer = 0;
+	/** Every evaluation has a number: an answer that comes after a newer question is dropped. */
+	private asked = 0;
+	/** What the list shows, so that looking again draws it only when something changed (a redraw takes the focus and is read aloud). */
+	private drawn = "";
 
 	constructor(
 		app: App,
@@ -141,6 +181,7 @@ export class SetupModal extends Modal {
 		contentEl.createEl("p", { cls: "lva-modal-help", text: t("setup.help") });
 		new Setting(contentEl)
 			.setName(t("setup.recommend"))
+			.setDesc(this.actions.machineNote)
 			.addDropdown((d) =>
 				d
 					.addOptions({
@@ -162,11 +203,34 @@ export class SetupModal extends Modal {
 		void this.render();
 	}
 
-	private async render(): Promise<void> {
-		this.listEl.empty();
-		this.listEl.createDiv({ cls: "lva-setup-checking", text: t("setup.checking") });
+	/** Asks again and draws the list. `quiet` is the look the open dialog takes by itself: nothing moves unless something changed. */
+	private async render(quiet = false): Promise<void> {
+		window.clearTimeout(this.timer);
+		const asked = ++this.asked;
+		if (!quiet) {
+			this.listEl.empty();
+			this.listEl.createDiv({ cls: "lva-setup-checking", text: t("setup.checking") });
+		}
 		const steps = await this.actions.evaluate(this.tier);
+		if (this.closed || this.busy || asked !== this.asked) return;
+		const waiting = steps[0]?.state === "missing" || steps.some((s) => s.id === "index" && s.state === "warn" && !s.fix);
+		if (waiting) this.timer = window.setTimeout(() => void this.render(true), RECHECK_MS);
+		const now = JSON.stringify(steps);
+		if (quiet && now === this.drawn) return;
+		this.drawn = now;
+		this.draw(steps);
+	}
+
+	private draw(steps: SetupStep[]): void {
 		this.listEl.empty();
+		const plan = setupPlan(steps);
+		if (plan.length > 0) {
+			const size = downloadSize(plan.flatMap((f) => (f.kind === "pull" ? [f.model] : [])));
+			const all = this.listEl.createDiv({ cls: "lva-setup-all" });
+			const btn = all.createEl("button", { cls: "mod-cta", text: size ? t("setup.all.size", { size }) : t("setup.all") });
+			const progress = all.createDiv({ cls: "lva-setup-detail" });
+			btn.addEventListener("click", () => void this.runFixes(plan, btn, progress));
+		}
 		const names: Record<SetupStep["id"], string> = { server: t("setup.server"), chat: t("setup.chat"), embed: t("setup.embed"), index: t("setup.index"), speed: t("setup.speed") };
 		for (const step of steps) {
 			const row = this.listEl.createDiv({ cls: `lva-setup-step lva-setup-${step.state}`, attr: { role: "listitem" } });
@@ -176,13 +240,24 @@ export class SetupModal extends Modal {
 			text.createDiv({ cls: "lva-setup-name", text: names[step.id] });
 			const detail = text.createDiv({ cls: "lva-setup-detail", text: step.detail });
 			row.setAttribute("aria-label", `${names[step.id]}: ${step.state}. ${step.detail}`);
-			if (step.fix) {
-				const fix = step.fix;
-				const label =
-					fix.kind === "pull" ? t("setup.pull", { model: fix.model }) : fix.kind === "use" ? t("setup.useModel", { model: fix.model }) : fix.kind === "index" ? t("setup.buildIndex") : fix.kind === "slow" ? t("setup.slow") : fix.kind === "slowBack" ? t("setup.slowBack") : t("setup.openSettings");
-				const btn = row.createEl("button", { text: label, cls: step.state === "missing" ? "mod-cta" : "" });
-				btn.addEventListener("click", () => void this.runFix(fix, btn, detail));
+			if (!step.fix) continue;
+			const buttons = row.createDiv({ cls: "lva-setup-buttons" });
+			for (const fix of step.alt ? [step.fix, step.alt] : [step.fix]) {
+				// One prominent button at a time: with "Set everything up" above, the steps' own are the quiet ones.
+				const btn = buttons.createEl("button", { text: fixLabel(fix), cls: step.state === "missing" && fix === step.fix && plan.length === 0 ? "mod-cta" : "" });
+				btn.addEventListener("click", () => void this.runFixes([fix], btn, detail));
 			}
+		}
+		if (steps[0]?.state === "missing") {
+			const meanwhile = this.listEl.createDiv({ cls: "lva-setup-meanwhile" });
+			meanwhile.createDiv({ cls: "lva-setup-detail", text: t("setup.noModel") });
+			const row = meanwhile.createDiv({ cls: "lva-setup-buttons" });
+			const leave = (then: () => void) => () => {
+				this.close();
+				then();
+			};
+			row.createEl("button", { text: t("setup.noModel.garden") }).addEventListener("click", leave(() => this.actions.checkVault()));
+			row.createEl("button", { text: t("setup.noModel.find") }).addEventListener("click", leave(() => this.actions.findPassage()));
 		}
 		if (setupComplete(steps)) this.listEl.createDiv({ cls: "lva-setup-done", text: t("setup.done") });
 		if (this.slowResult.length > 0) {
@@ -191,33 +266,73 @@ export class SetupModal extends Modal {
 		}
 	}
 
-	private async runFix(fix: NonNullable<SetupStep["fix"]>, btn: HTMLButtonElement, detail: HTMLElement): Promise<void> {
+	/** Runs one fix, or all of them in order; `detail` is where their progress is written. The first that fails ends it. */
+	private async runFixes(fixes: SetupFix[], btn: HTMLButtonElement, detail: HTMLElement): Promise<void> {
 		if (this.busy) return;
 		this.busy = true;
-		btn.disabled = true;
+		window.clearTimeout(this.timer);
+		// The others would do nothing while this one runs.
+		for (const b of Array.from(this.listEl.querySelectorAll("button"))) b.disabled = true;
 		try {
-			if (fix.kind === "pull") {
-				await this.actions.pull(fix.model, (f, status) => detail.setText(t("setup.pulling", { model: fix.model, pct: formatProgress(f, status) })));
-				// The role comes from the step that offered the download, never from the model's name (bge-m3 has no "embed" in it).
-				await this.actions.use(fix.model, fix.role);
-			} else if (fix.kind === "use") await this.actions.use(fix.model, fix.role);
-			else if (fix.kind === "index") await this.actions.buildIndex();
-			// What it changed, old value → new value: shown under the list when it is drawn again.
-			else if (fix.kind === "slow" || fix.kind === "slowBack") this.slowResult = await this.actions.slowMachine(fix.kind === "slow");
-			else {
-				this.actions.openSettings();
-				this.close();
-				return;
+			for (const fix of fixes) {
+				if (!(await this.runFix(fix, btn, detail))) return;
 			}
 		} catch (err) {
 			new Notice((err as Error).message, 10000);
 		} finally {
 			this.busy = false;
 		}
-		await this.render();
+		if (!this.closed) await this.render();
+	}
+
+	/** Runs one fix. False when the dialog has been left for another place. */
+	private async runFix(fix: SetupFix, btn: HTMLButtonElement, detail: HTMLElement): Promise<boolean> {
+		switch (fix.kind) {
+			case "pull": {
+				const download = new AbortController();
+				const cancel = btn.parentElement?.createEl("button", { text: t("setup.cancel") });
+				cancel?.addEventListener("click", () => download.abort());
+				try {
+					await this.actions.pull(fix.model, (f, status, bytes) => detail.setText(t("setup.pulling", { model: fix.model, pct: formatProgress(f, status, bytes) })), download.signal);
+				} catch (err) {
+					if (!download.signal.aborted) throw err;
+					throw new Error(t("setup.cancelled"));
+				} finally {
+					cancel?.remove();
+				}
+				// The role comes from the step that offered the download, never from the model's name (bge-m3 has no "embed" in it).
+				await this.actions.use(fix.model, fix.role);
+				// The download goes on when the dialog is closed; whoever closed it is told when it is there.
+				if (this.closed && fix.role === "chat") new Notice(t("setup.ready", { model: fix.model }), 10000);
+				return true;
+			}
+			case "use":
+				await this.actions.use(fix.model, fix.role);
+				return true;
+			case "index":
+				await this.actions.buildIndex();
+				return true;
+			case "server":
+				await this.actions.useServer(fix.server);
+				return true;
+			case "getOllama":
+				window.open(OLLAMA_DOWNLOAD_URL);
+				return true;
+			case "slow":
+			case "slowBack":
+				// What it changed, old value → new value: shown under the list when it is drawn again.
+				this.slowResult = await this.actions.slowMachine(fix.kind === "slow");
+				return true;
+			case "settings":
+				this.actions.openSettings();
+				this.close();
+				return false;
+		}
 	}
 
 	onClose(): void {
+		this.closed = true;
+		window.clearTimeout(this.timer);
 		this.contentEl.empty();
 	}
 }

@@ -4,7 +4,9 @@
  *
  *   npm run e2e:dom
  *
- * Prints every check, writes a screenshot of the panels to .e2e/dom-check/panels.png, and exits
+ * Two parts that do not depend on each other run at the same time, each in a browser of its own:
+ * the chat, and the setup checklist (which mostly waits for its own timer). Prints every check,
+ * writes a screenshot per part to .e2e/dom-check/ (chat.png, setup.png), and exits
  * with 1 when a check fails. Without a browser it says so and exits with 0: it complements the unit
  * tests, it does not replace opening the plugin in Obsidian.
  */
@@ -18,7 +20,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "../..");
 const out = join(root, ".e2e", "dom-check");
 
-function findBrowser() {
+export function findBrowser() {
 	const candidates = [
 		process.env.CHROME_PATH,
 		"C:/Program Files/Google/Chrome/Application/chrome.exe",
@@ -54,6 +56,11 @@ button.mod-cta { background: var(--interactive-accent); color: var(--text-on-acc
 .clickable-icon { border: none; background: transparent; padding: 4px 6px; }
 textarea { font: inherit; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-s); padding: 6px 8px; }
 pre { background: var(--background-secondary); padding: 6px; border-radius: var(--radius-s); }
+.lva-dialog-panel { width: 640px; height: auto; border-radius: 8px; }
+.modal { padding: 16px; } .modal-title { font-size: 20px; font-weight: 600; margin-bottom: 8px; }
+.setting-item { display: flex; align-items: center; gap: 16px; padding: 8px 0; } .setting-item-info { flex: 1; }
+.setting-item-description { color: var(--text-muted); font-size: 12px; } .setting-item-control { display: flex; gap: 8px; }
+.modal button { padding: 4px 12px; }
 table { border-collapse: collapse; } td { border: 1px solid var(--background-modifier-border); padding: 2px 6px; }
 `;
 
@@ -78,13 +85,15 @@ async function build() {
 }
 
 /** A minimal Chrome DevTools Protocol client over the page's WebSocket. */
-function connect(url) {
+export function connect(url) {
 	return new Promise((resolveSocket, reject) => {
 		const ws = new WebSocket(url);
 		let next = 1;
 		const waiting = new Map();
 		/** Errors the page threw outside of what was evaluated (a script that failed to load, say). */
 		const thrown = [];
+		/** What to do with an event, by its method. */
+		const events = new Map();
 		ws.addEventListener("open", () =>
 			resolveSocket({
 				send(method, params = {}) {
@@ -92,6 +101,7 @@ function connect(url) {
 					ws.send(JSON.stringify({ id, method, params }));
 					return new Promise((res, rej) => waiting.set(id, { res, rej }));
 				},
+				on: (method, handler) => events.set(method, handler),
 				close: () => ws.close(),
 				thrown,
 			}),
@@ -99,6 +109,7 @@ function connect(url) {
 		ws.addEventListener("message", (e) => {
 			const msg = JSON.parse(typeof e.data === "string" ? e.data : "{}");
 			if (msg.method === "Runtime.exceptionThrown") thrown.push(msg.params?.exceptionDetails?.exception?.description ?? msg.params?.exceptionDetails?.text ?? "unknown error");
+			if (msg.method) events.get(msg.method)?.(msg.params);
 			const w = waiting.get(msg.id);
 			if (!w) return;
 			waiting.delete(msg.id);
@@ -116,15 +127,23 @@ async function main() {
 		return 0;
 	}
 	const page = await build();
-	const profile = join(out, "profile");
+	const codes = await Promise.all([runPart(browser, page, "chat", 9300), runPart(browser, page, "setup", 9800)]);
+	return Math.max(...codes);
+}
+
+/** One part of the check in its own browser; its lines are printed together when it is done. */
+async function runPart(browser, page, part, firstPort) {
+	const lines = [];
+	const print = (line) => lines.push(line);
+	const profile = join(out, `profile-${part}`);
 	rmSync(profile, { recursive: true, force: true });
-	const port = 9300 + Math.floor(Math.random() * 500);
+	const port = firstPort + Math.floor(Math.random() * 500);
 	// --disable-gpu: frames are drawn in software, so they keep coming when the graphics card is busy
 	// (running a model, say); with the GPU compositor the page then gets no animation frames at all,
 	// and scroll events come with frames.
 	const child = spawn(
 		browser,
-		["--headless=new", `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--disable-gpu", "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--window-size=1340,1240", pathToFileURL(page).href],
+		["--headless=new", `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--disable-gpu", "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--window-size=1340,1240", `${pathToFileURL(page).href}?part=${part}`],
 		{ stdio: "ignore" },
 	);
 	let code = 1;
@@ -157,28 +176,32 @@ async function main() {
 		const { results, numbers, error } = evaluated.result.value;
 		let current = "";
 		for (const r of results) {
-			if (r.scenario !== current) console.log(`\n${(current = r.scenario)}`);
-			console.log(`  ${r.ok ? "PASS" : "FAIL"}  ${r.check}${r.ok || !r.detail ? "" : `\n        ${r.detail}`}`);
+			if (r.scenario !== current) print(`\n${(current = r.scenario)}`);
+			print(`  ${r.ok ? "PASS" : "FAIL"}  ${r.check}${r.ok || !r.detail ? "" : `\n        ${r.detail}`}`);
 		}
-		console.log("");
-		for (const [k, v] of Object.entries(numbers)) console.log(`${k}: ${v}`);
-		if (error) console.log(`\nSTOPPED EARLY: ${error}`);
+		print("");
+		for (const [k, v] of Object.entries(numbers)) print(`${k}: ${v}`);
+		if (error) print(`\nSTOPPED EARLY: ${error}`);
 		const shot = await cdp.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true });
-		writeFileSync(join(out, "panels.png"), Buffer.from(shot.data, "base64"));
+		writeFileSync(join(out, `${part}.png`), Buffer.from(shot.data, "base64"));
 		const failed = results.filter((r) => !r.ok).length;
-		console.log(`\n${results.length - failed} of ${results.length} checks passed in ${((Date.now() - started) / 1000).toFixed(1)} s (${browser.split(/[\\/]/).pop()}). Screenshot: ${join(out, "panels.png")}`);
+		print(`\n${results.length - failed} of ${results.length} checks passed in ${((Date.now() - started) / 1000).toFixed(1)} s (${browser.split(/[\\/]/).pop()}). Screenshot: ${join(out, `${part}.png`)}`);
 		code = failed === 0 && !error ? 0 : 1;
 		cdp.close();
 	} finally {
 		child.kill();
+		console.log(lines.join("\n"));
 	}
 	return code;
 }
 
-main().then(
-	(code) => process.exit(code),
-	(err) => {
-		console.error(`DOM check failed to run: ${err?.message ?? err}`);
-		process.exit(1);
-	},
-);
+// pictures.mjs uses the browser and the connection above; it does not run the check.
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+	main().then(
+		(code) => process.exit(code),
+		(err) => {
+			console.error(`DOM check failed to run: ${err?.message ?? err}`);
+			process.exit(1);
+		},
+	);
+}

@@ -1,5 +1,7 @@
-import { sameModel, type ModelInfo, type RunningModel } from "./ollama";
-import { canCallTools, isEmbedding } from "./setup";
+import { isCloudModel, sameModel, type ModelInfo, type RunningModel } from "./ollama";
+import { unusableReason } from "./setup";
+
+export { unusableReason } from "./setup";
 
 /**
  * The chat model list for the picker in the chat header and the one in settings: only models the
@@ -26,17 +28,6 @@ export function formatModelSize(bytes: number): string {
 	return `${Math.max(1, Math.round(bytes / 1e6))} MB`;
 }
 
-/** Why the agent cannot use an installed model, or null when it can (as far as the server says). */
-export function unusableReason(model: ModelInfo): string | null {
-	// An empty list is a server that could not tell (a model file it cannot inspect), not a model that
-	// can do nothing: it is judged by its name, as when no list is sent. Hiding a model that works is
-	// worse than listing one that does not.
-	const m = model.capabilities?.length ? model : { ...model, capabilities: undefined };
-	if (isEmbedding(m)) return "embedding model";
-	if (!canCallTools(m)) return "cannot call tools";
-	return null;
-}
-
 function loadedNote(m: ModelInfo, running: RunningModel[]): string | null {
 	const r = running.find((x) => sameModel(x.name, m.name));
 	if (!r) return null;
@@ -57,7 +48,9 @@ export function chatModelOptions(models: ModelInfo[], running: RunningModel[], c
 		const reason = unusableReason(m);
 		if (reason && !isCurrent) continue;
 		const loaded = loadedNote(m, running);
-		const parts = [m.name, formatModelSize(m.size), loaded].filter((p): p is string => !!p);
+		// Listed, because the user installed it, but never as if it were local: notes sent to it leave the computer.
+		const cloud = isCloudModel(m.name);
+		const parts = [m.name, cloud ? "not local: runs on Ollama's servers" : formatModelSize(m.size), loaded].filter((p): p is string => !!p);
 		out.push({ value: m.name, label: reason ? `${parts.join(" · ")} (${reason})` : parts.join(" · "), current: isCurrent && !sawCurrent, usable: !reason, loaded: loaded !== null });
 		if (isCurrent) sawCurrent = true;
 	}

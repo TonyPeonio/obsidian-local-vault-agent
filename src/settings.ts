@@ -137,7 +137,9 @@ export const DEFAULT_SETTINGS: LocalVaultAgentSettings = {
 	dailyInboxHeading: "Capture",
 	dailyTopicsFolder: "Topics",
 	dailyMoveItems: true,
-	citations: "blocks",
+	// Not "blocks": those ask to write an id into a note as soon as a question is answered, and the first
+	// thing a new user did was ask a question. A heading link needs no write.
+	citations: "headings",
 	visionModel: "",
 	conceptFolders: [...DEFAULT_CONCEPT_FOLDERS],
 	quizQuestions: 5,
@@ -165,6 +167,8 @@ export const DEFAULT_SETTINGS: LocalVaultAgentSettings = {
  * brings a context window above 32k back to 32k once: the benchmark scored the same at 64k, the
  * history sent to the model is capped at the 32k budget anyway, and the extra KV cache is what
  * forces Ollama to evict the embedding model on a 12 GB card. Both can be set again.
+ * New installs link headings under an answer since 0.14.0 (`citations`); one already in use keeps the
+ * block ids it had, chosen or not.
  * The checks of /garden (`gardenChecks`) need no version: a check that was never saved is on.
  */
 export function migrateSettings(data: Partial<LocalVaultAgentSettings> | null): LocalVaultAgentSettings {
@@ -183,6 +187,7 @@ export function migrateSettings(data: Partial<LocalVaultAgentSettings> | null): 
 	// Saved settings from before the setup checklist existed: an install already in use, which
 	// must not get the first-run checklist on upgrade. A new install has no saved data yet.
 	if (data && saved.setupShown === undefined) settings.setupShown = true;
+	if (data && saved.citations === undefined) settings.citations = "blocks";
 	if (version < 2 && saved.temperature === 0.3) settings.temperature = DEFAULT_SETTINGS.temperature;
 	if (version < 3 && saved.thinking === "auto") settings.thinking = "off";
 	if (version < 4) {

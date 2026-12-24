@@ -184,12 +184,12 @@ describe("the setting Passages from that search", () => {
 		return { options, chosen };
 	};
 
-	it("offers every number from 2 to 8, as the README and the release notes say", () => {
+	it("offers every number from 2 to 8, as the documentation and the release notes say", () => {
 		expect(PASSAGE_CHOICES).toEqual([2, 3, 4, 5, 6, 7, 8]);
 		expect(drawn()).toEqual({ options: ["2", "3", "4", "5", "6", "7", "8"], chosen: "4" });
 		expect(drawn(7).chosen).toBe("7");
 		// A number set by hand in the settings file is shown too, after the ones on offer.
 		expect(drawn(12)).toEqual({ options: ["2", "3", "4", "5", "6", "7", "8", "12"], chosen: "12" });
-		for (const file of ["README.md", "release-notes/0.12.0.md"]) expect(readFileSync(file, "utf8"), file).toMatch(/Passages\s+from\s+that\s+search\*+,?\s+\(?2 to 8/);
+		for (const file of ["docs/settings.md", "release-notes/0.12.0.md"]) expect(readFileSync(file, "utf8"), file).toMatch(/Passages\s+from\s+that\s+search\*+,?\s+\(?2 to 8/);
 	});
 });
