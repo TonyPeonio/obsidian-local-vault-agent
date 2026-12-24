@@ -47,6 +47,8 @@ about a second for the ones after it, and wrote 6.5 tokens (some five words) a s
   came from.
 - **Keep what is good.** One button saves an answer as a note of its own, with its links, and past
   chats stay in a list where you can open them again and go on.
+- **Write a prompt once.** Each note in a folder of yours becomes a command, `/translate German` for
+  one, with its own hotkey if you like.
 - **Read pictures and PDFs** in your notes, and work through your daily notes at night, for you to
   review in the morning.
 

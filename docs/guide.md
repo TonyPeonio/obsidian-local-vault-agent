@@ -46,6 +46,8 @@ message that fails because there is no server or no model leads to the setup che
 | *(chat only)* `/garden-restore` | Brings back the suggestions of `/garden` you turned down; the folder renames it learned are kept |
 | Check this note | The same checks for the open note only: its broken links, names it mentions without a link, whether it is an orphan (and where its home would be), a stub or a copy of another note (`/check`). No model; writes nothing itself. Also in the right-click menu of a note, and *Check this folder* in the menu of a folder |
 | *(chat only)* `/new` | Starts a new chat, like the **New chat** button. The one you leave goes into the list of past chats |
+| Your prompt: … | One command for each note in the folder of your prompts |
+| *(chat only)* `/prompts` | Your own prompts, and how to write one |
 | Open a past chat | The chats you left, newest first: open one to read it or to go on with it (`/chats`) |
 | *(chat only)* `/help` | What the agent can do, how mentions work, and the commands, sorted by whether they need the model. The answer is a message of the chat and is still there after a restart |
 | Rebuild semantic index | Re-embeds every note from scratch (`/index`) |
@@ -345,6 +347,23 @@ or Escape leaves everything as it was. Changes the first attempt made to your no
 above the box says so, and `/undo-all` takes them back. It is there for the last question only, and
 not when a picture came with it or when a `/find` or another command was answered after it.
 
+**Your own prompts.** Every note in the folder `Prompts` (*Settings → Folder of your prompts*), and
+in the folders in it, is a command. The note *Explain simply* is typed as `/explain-simply`, and is
+in Obsidian's command palette as *Your prompt: Explain simply*, where you can give it a hotkey. What
+is sent is the note's text without its properties, exactly as if you had typed it, so everything the
+agent then changes still waits for your approval. Three words in double braces are filled in:
+
+| In the prompt | Stands for |
+|---|---|
+| `{{selection}}` | The text selected in the note you last worked in |
+| `{{note}}` | The open note, attached like a note picked with `@` |
+| `{{input}}` | What you type after the command: `German` in `/translate German` |
+
+Words typed after a prompt without `{{input}}` are added at its end. When something a prompt needs is
+missing, a notice says what, and nothing is sent. `/prompts` lists yours and makes three examples when
+there are none. A prompt named like a command of the plugin gets `my-` before its name
+(`/my-summarize`); the first 100 by name are used. Notes in an excluded folder are never prompts.
+
 **Keeping an answer.** Three buttons under every answer: **Copy**, **Insert at cursor** (into the note
 open beside the chat), and **Save as a new note**. The last makes a note named after your question,
 with the question as a quote and the answer with its links below it. It shows the diff first, like
@@ -477,7 +496,7 @@ some words: shows the matching passages of your notes), `/said` (and some words:
 said in your recorded lectures, with Lecture Companion), `/garden`,
 `/garden-forget`, `/garden-restore`, `/garden-checks` (which checks of `/garden` are on),
 `/check` (the checks of `/garden` for the open note only), `/concepts`, `/related` (the notes
-closest to the open note), `/history`, `/review`, `/undo`, `/undo-all`, `/new`, `/chats` and `/help`. These ask the chat model
+closest to the open note), `/history`, `/review`, `/undo`, `/undo-all`, `/new`, `/prompts`, `/chats` and `/help`. These ask the chat model
 and are as slow as a reply: `/reformat`, `/summarize`, `/edit`, `/daily`, `/quiz` and `/gists` (which
 works through every note in the background). `/index` uses the embedding model, in the background.
 `/help` shows the same three groups; its answer is a message of the chat like any other, saved with

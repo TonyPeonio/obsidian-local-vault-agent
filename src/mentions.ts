@@ -163,6 +163,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
 	{ id: "undo", name: "/undo", description: "Undo the agent's last change" },
 	{ id: "undo-all", name: "/undo-all", description: "Undo every change from the agent's last message" },
 	{ id: "new", name: "/new", description: "Start a new chat; the one you leave is kept in the list of past chats" },
+	{ id: "prompts", name: "/prompts", description: "Your own prompts: each note in the prompts folder is a command. Lists them, and how to write one" },
 	{ id: "chats", name: "/chats", description: "Past chats: open one again to read it or go on with it" },
 	{ id: "gists", name: "/gists", description: "Rebuild the one-line gists of every note" },
 	{ id: "index", name: "/index", description: "Rebuild the semantic index" },
@@ -209,7 +210,7 @@ const SLASH_WORD = /^\/([a-z][a-z0-9_-]{0,29})[.,;:!?]*(?=\s|$)/i;
  * read in the message itself to think or not to think about it. Where the server does not take the
  * setting, a message that begins with one is the way to say it, and it must arrive as it was typed.
  */
-const MODEL_SWITCHES = new Set(["think", "no_think", "nothink"]);
+export const MODEL_SWITCHES = new Set(["think", "no_think", "nothink"]);
 
 /**
  * Whether a message is a mistyped command: a single line that starts with "/" and a word no

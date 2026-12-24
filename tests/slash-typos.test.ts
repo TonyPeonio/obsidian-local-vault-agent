@@ -258,7 +258,7 @@ describe("the help text", () => {
 
 	it("says which commands work without the model", () => {
 		const without = line("- Without the model");
-		expect(named(without)).toEqual(["/find", "/said", "/check", "/garden", "/garden-forget", "/garden-restore", "/garden-checks", "/concepts", "/related", "/history", "/review", "/undo", "/undo-all", "/new", "/chats", "/help"]);
+		expect(named(without)).toEqual(["/find", "/said", "/check", "/garden", "/garden-forget", "/garden-restore", "/garden-checks", "/concepts", "/related", "/history", "/review", "/undo", "/undo-all", "/new", "/prompts", "/chats", "/help"]);
 		const chat = line("- With the chat model");
 		// "/gists" is named twice on that line: once more in the remark about it.
 		expect(Array.from(new Set(named(chat)))).toEqual(["/reformat", "/summarize", "/edit", "/daily", "/quiz", "/gists"]);
@@ -297,6 +297,7 @@ describe("the help text", () => {
 			"undo: none",
 			"undo-all: none",
 			"new: none",
+			"prompts: none",
 			"chats: none",
 			"gists: chat",
 			"index: embedding",

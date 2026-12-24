@@ -16,6 +16,7 @@ import { SetupModal, type SetupActions } from "../../src/help-modals";
 import type { ChatRequest, ChatResponse, ModelInfo } from "../../src/ollama";
 import { evaluateSetup, type SetupInput } from "../../src/setup";
 import type { Starter } from "../../src/starters";
+import { examplePrompts, fillPrompt } from "../../src/own-prompts";
 import { PastChats } from "../../src/past-chats";
 import { PastChatsModal } from "../../src/past-chats-modal";
 import { Modal, Notice, renderLog } from "./obsidian-shim";
@@ -593,6 +594,54 @@ async function quickAnswers(): Promise<void> {
 	check("after a restart the line stands under the same answer", again.length === 1 && !!button(again[0], "Look further"), again.length);
 }
 
+/** The user's own prompts: listed under "/", filled in, sent as if typed; and what happens when something is missing. */
+async function promptsOfOnesOwn(): Promise<void> {
+	scenario = "own prompts";
+	const m = await mount("Your own prompts");
+	m.plugin.settings.promptsFolder = "Prompts";
+	let selection = "";
+	const missed: string[] = [];
+	m.plugin.fillOwnPrompt = async (p: { path: string }, input: string) => (await sleep(30), fillPrompt(await m.plugin.vault.read(p.path), { input, selection, note: "Ideas/Plan.md" }));
+	m.plugin.sayMissing = (_: unknown, what: string) => void missed.push(what);
+	m.plugin.makeExamplePrompts = async () => { for (const n of examplePrompts("Prompts")) await m.plugin.vault.create(n.path, n.content); };
+	const items = () => Array.from(m.box.querySelectorAll(".lva-suggest-item")).map((i) => i.querySelector(".lva-suggest-title")!.textContent);
+	const typing = (text: string) => { m.input.value = text; m.input.selectionStart = m.input.selectionEnd = text.length; m.input.dispatchEvent(new Event("input", { bubbles: true })); };
+	const bubbles = () => Array.from(m.messages.querySelectorAll(".lva-user .lva-bubble")).map((b) => b.textContent);
+	const enter = () => m.input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+
+	await m.type("/prompts");
+	await until("the answer to /prompts", () => /no prompts of your own yet/.test(m.messages.textContent ?? ""));
+	const make = Array.from(m.messages.querySelectorAll("button")).find((b) => b.textContent === "Make three examples") as HTMLButtonElement;
+	check("without any, a button makes three", !!make);
+	make.click();
+	await until("the list of them", () => /\/translate/.test(m.messages.textContent ?? ""));
+	check("and then lists them", /\/explain-simply[\s\S]*\/open-questions[\s\S]*\/translate/.test(m.messages.textContent ?? ""));
+	check("no model was asked", m.agent.turns.length === 0 && m.box.querySelectorAll(".lva-stats").length === 0);
+
+	typing("/");
+	check("the own come first under /, then the plugin's", items().slice(0, 4).join(" ") === "/explain-simply /open-questions /translate /find", items());
+	typing("/tr");
+	enter();
+	check("picking one leaves room for words", m.input.value === "/translate " && items().length === 0, m.input.value);
+	m.input.value = "/translate German";
+	enter();
+	await sleep(80);
+	check("without a selection nothing is sent, and the line stays", missed.join() === "selection" && m.input.value === "/translate German" && bubbles().length === 2, { missed, box: m.input.value, bubbles: bubbles() });
+
+	selection = "Good morning";
+	m.agent.turns.push([{ content: "Guten Morgen." }]);
+	enter();
+	enter();
+	await until("the translation", () => (m.messages.textContent ?? "").includes("Guten Morgen."));
+	check("it is sent once, filled in, and shown as it was sent", bubbles().length === 3 && /into German[\s\S]*Good morning/.test(bubbles()[2] ?? "") && m.input.value === "", bubbles());
+	await until("the turn to end", () => m.box.querySelectorAll(".lva-stats").length === 1 && !m.send.classList.contains("lva-stop"));
+	m.agent.turns.push([{ content: "Not a prompt." }]);
+	await m.type("translate nothing");
+	await until("an ordinary message", () => (m.messages.textContent ?? "").includes("Not a prompt."));
+	check("a message without the slash is an ordinary one", bubbles()[3] === "translate nothing");
+	check("nothing is wider than the panel", m.messages.scrollWidth <= m.messages.clientWidth + 1);
+}
+
 /** Edit and ask again: the last question comes back into the box, and only sending it replaces the old exchange. */
 async function editQuestion(): Promise<void> {
 	scenario = "edit a question";
@@ -601,7 +650,8 @@ async function editQuestion(): Promise<void> {
 	const bubbles = () => Array.from(m.messages.querySelectorAll(".lva-bubble")).map((b) => b.textContent?.trim());
 	const said = () => (m.view as any).conversation.messages.map((x: ChatMessage) => x.content) as string[];
 	const bar = () => Array.from(m.box.querySelectorAll(".lva-job-bar")).find((b) => shown(b)) as HTMLElement | undefined;
-	const ended = (n: number) => () => m.box.querySelectorAll(".lva-stats").length === n && !m.send.classList.contains("lva-stop");
+	// The last answer is drawn a moment after the turn is over: until then its bubble is empty.
+	const ended = (n: number) => () => m.box.querySelectorAll(".lva-stats").length === n && !m.send.classList.contains("lva-stop") && bubbles().every((b) => b);
 	const key = (k: string) => m.input.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
 
 	m.agent.turns.push([{ content: "First answer." }], [{ waitMs: 200, content: "Second answer." }]);
@@ -919,7 +969,7 @@ async function run(): Promise<{ results: Result[]; numbers: Record<string, numbe
 	try {
 		// run.mjs opens one page per part, so that the two run side by side.
 		const only = new URLSearchParams(location.search).get("part");
-		if (only !== "setup") for (const s of [streaming, scrolling, progress, queueing, pictures, firstScreen, quickAnswers, pastChats, editQuestion]) await s();
+		if (only !== "setup") for (const s of [streaming, scrolling, progress, queueing, pictures, firstScreen, quickAnswers, pastChats, editQuestion, promptsOfOnesOwn]) await s();
 		if (only !== "chat") await setup();
 	} catch (err) {
 		return { results, numbers, error: `${scenario}: ${(err as Error).stack ?? String(err)}` };

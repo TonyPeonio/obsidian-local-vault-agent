@@ -704,6 +704,35 @@ describe("Local Vault Agent in Obsidian", function () {
 		});
 	});
 
+	it("a note in the prompts folder is a command of the chat and of the palette, and goes with its note", async function () {
+		const path = "Prompts/Say it back.md";
+		await browser.executeObsidian(async ({ app }, p) => {
+			if (!app.vault.getFolderByPath("Prompts")) await app.vault.createFolder("Prompts");
+			await app.vault.create(p, "---\ntags: [prompt]\n---\nRepeat this word: {{input}}");
+		}, path);
+		const hasCommand = () => browser.executeObsidian(({ app }) => "local-vault-agent:prompt-say-it-back" in (app as unknown as { commands: { commands: object } }).commands.commands);
+		await browser.waitUntil(hasCommand, { timeout: 10000, timeoutMsg: "the prompt is no command" });
+		await browser.executeObsidianCommand("local-vault-agent:open-chat");
+		const input = browser.$(".lva-input");
+		await input.waitForExist({ timeout: 20000 });
+		// From the palette it waits in the box for its word.
+		await input.setValue("");
+		await browser.executeObsidianCommand("local-vault-agent:prompt-say-it-back");
+		await browser.waitUntil(async () => (await input.getValue()) === "/say-it-back ", { timeout: 10000, timeoutMsg: "the prompt does not wait for its word" });
+		mock.script([{ content: "Marmalade it is." }]);
+		await input.setValue("/say-it-back marmalade");
+		await browser.keys("Enter");
+		await browser.waitUntil(async () => (await browser.$(".lva-messages").getText()).includes("Marmalade it is."), { timeout: 20000, timeoutMsg: "the prompt was not answered" });
+		const sent = JSON.stringify(mock.chats[mock.chats.length - 1].messages);
+		expect(sent).toContain("Repeat this word: marmalade");
+		expect(sent).not.toContain("/say-it-back");
+		await browser.executeObsidian(async ({ app }, p) => {
+			const file = app.vault.getFileByPath(p);
+			if (file) await app.vault.delete(file);
+		}, path);
+		await browser.waitUntil(async () => !(await hasCommand()), { timeout: 10000, timeoutMsg: "the command outlived its note" });
+	});
+
 	it("the last question is edited and asked again, and the first attempt is gone", async function () {
 		await browser.executeObsidianCommand("local-vault-agent:open-chat");
 		const input = browser.$(".lva-input");

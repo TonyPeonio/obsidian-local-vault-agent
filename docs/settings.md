@@ -78,6 +78,9 @@
   and has it read its instructions and the vault outline, so the first message does not wait
   for that. It uses the GPU as soon as you click into the box, at most once in four minutes.
   Turn it off if you often open the chat without sending anything.
+- **Folder of your prompts** — `Prompts` by default. Every note in it becomes a command of the chat
+  and of the command palette ([Your own prompts](guide.md#usage)); *Make examples* writes three to
+  begin with. Leave it empty to have none.
 - **Conventions note** — `AGENT.md` by default; *Create / open* writes a starter you can edit,
   and the command *Draft the conventions note from this vault* fills in what can be counted
   (which folders hold what, how their notes are named and sectioned, properties and tags in

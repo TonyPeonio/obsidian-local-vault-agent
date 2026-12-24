@@ -4,6 +4,7 @@ import { allChecksOn, normalizeChecks, type GardenChecks } from "./garden-checks
 import type { JobId } from "./scheduler";
 import type { Provider } from "./openai";
 import type { OutlineSize } from "./outline";
+import { DEFAULT_PROMPTS_FOLDER } from "./own-prompts";
 import { DEFAULT_PAST_CHATS, normalizePastChats } from "./past-chats";
 import { normalizeReadSpeed, type ReadSpeed } from "./quick";
 import { DEFAULT_PASSAGES, normalizeOutlineSize, normalizePassages, normalizeSlowChanges, normalizeSpeedTest, type SlowChange, type SpeedTest } from "./slow-machine";
@@ -92,6 +93,8 @@ export interface LocalVaultAgentSettings {
 	quickAnswers: boolean;
 	/** How many chats left with "New chat" are kept (0: none); see past-chats.ts. */
 	pastChats: number;
+	/** Every note in this folder is a command of the chat (see own-prompts.ts); empty for none. */
+	promptsFolder: string;
 	/** How fast the chat model reads, learned from its replies; null before the first. */
 	readSpeed: ReadSpeed | null;
 }
@@ -165,6 +168,7 @@ export const DEFAULT_SETTINGS: LocalVaultAgentSettings = {
 	speedTest: null,
 	quickAnswers: true,
 	pastChats: DEFAULT_PAST_CHATS,
+	promptsFolder: DEFAULT_PROMPTS_FOLDER,
 	readSpeed: null,
 };
 

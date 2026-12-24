@@ -125,6 +125,10 @@ jobs:
         if: always()
         working-directory: e2e-obsidian
         run: grep -F "✓ a slow computer gets a quick answer, and Look further asks the whole assistant" wdio.log
+      - name: "Spec: your own prompts"
+        if: always()
+        working-directory: e2e-obsidian
+        run: grep -F "✓ a note in the prompts folder is a command of the chat and of the palette, and goes with its note" wdio.log
       - name: "Spec: edit a question"
         if: always()
         working-directory: e2e-obsidian

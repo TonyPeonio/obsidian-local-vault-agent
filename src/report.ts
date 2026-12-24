@@ -15,7 +15,7 @@ export const MAX_URL_CHARS = 7000;
 /** Setting keys that are secrets or personal text, never included. */
 const SECRET_KEYS = /key|token|secret|password|auth|bearer/i;
 /** Folder, note and heading names count as personal: they are vault-relative, so no path redaction catches them, and the excluded list is where people put what is private. */
-const PERSONAL_KEYS = new Set(["extraSystemPrompt", "jobRuns", "excludedFolders", "conceptFolders", "conventionsNote", "dailyTopicsFolder", "dailyInboxHeading", "quizReviewFolder", "digestFolder"]);
+const PERSONAL_KEYS = new Set(["extraSystemPrompt", "jobRuns", "excludedFolders", "conceptFolders", "conventionsNote", "promptsFolder", "dailyTopicsFolder", "dailyInboxHeading", "quizReviewFolder", "digestFolder"]);
 
 export interface ReportPaths {
 	/** Absolute path of the vault folder, replaced by `<vault>`. */

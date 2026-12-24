@@ -9,11 +9,12 @@ import type { Lease } from "./busy";
 import { MAX_IMAGES_PER_MESSAGE, attachmentName, checkImage, withImages, type ReadImage } from "./composer-images";
 import { ComposerSuggest } from "./composer-suggest";
 import { changesSince, lastQuestion, questionText } from "./edit-question";
+import { ownPrompts, parseOwnPrompt, promptsReply, slashItems, type OwnPrompt } from "./own-prompts";
 import { checkLabel, parseCheckRequest, type GardenCheck } from "./garden-checks";
 import type { GardenFix, GardenReport } from "./gardener";
 import { addLinksLabel, type OrphanHome, type OrphanProposal } from "./orphan-homes";
 import { addRelatedLabel, addableRelated, type RelatedProposal } from "./related";
-import { HELP_TEXT, attachMentions, correctedCommand, matchCommands, matchNotes, namesInVault, parseSlash, unknownSlash, unknownSlashReply, unusedWords, unusedWordsReply, wordsAfter, type UnknownSlash } from "./mentions";
+import { HELP_TEXT, attachMentions, correctedCommand, matchNotes, namesInVault, parseSlash, unknownSlash, unknownSlashReply, unusedWords, unusedWordsReply, wordsAfter, type UnknownSlash } from "./mentions";
 import { MessageQueue, queuePreview, restoredDraft, withDraft, type QueuedMessage } from "./message-queue";
 import { conversationToMarkdown } from "./transcript";
 import { QuizSession, isNonAnswer, parseQuizRequest, questionMarkdown, renderReview, resultMarkdown, reviewNotePath, selectQuizNotes } from "./quiz";
@@ -48,7 +49,7 @@ function summarizeRequest(path: string, name: string): string {
  * `/help`, is simply long): picked from the `/` list while a reply is being written, they wait in
  * the queue for it (see `runSlash`).
  */
-const ANSWERS_IN_CHAT = new Set(["help", "check", "related", "garden"]);
+const ANSWERS_IN_CHAT = new Set(["help", "check", "related", "garden", "prompts"]);
 
 /** Homes for orphans as the plugin hands them over: the proposal, and the optional question to the model about those without one. */
 export interface OrphanOffer {
@@ -272,8 +273,10 @@ export class AgentView extends ItemView {
 			},
 			{
 				char: "/",
-				items: (q) => matchCommands(q).map((c) => ({ key: c.id, title: c.name, detail: c.description })),
+				items: (q) => slashItems(q, this.ownPrompts()),
 				pick: (item, replace) => {
+					// One of the user's own goes into the box: words may follow, and Enter sends it.
+					if (item.key.startsWith("own:")) return replace(`${item.title} `);
 					replace("");
 					void this.runSlash(item.key);
 				},
@@ -955,6 +958,9 @@ export class AgentView extends ItemView {
 			case "new":
 				this.resetConversation();
 				break;
+			case "prompts":
+				await this.showOwnPrompts();
+				break;
 			case "chats":
 				await this.plugin.showPastChats(this);
 				break;
@@ -1378,11 +1384,59 @@ export class AgentView extends ItemView {
 		}
 	}
 
+	private ownPrompts(): OwnPrompt[] {
+		return ownPrompts(this.plugin.vault.listNotes(), this.plugin.settings.promptsFolder ?? "");
+	}
+
+	/** `/prompts`: the user's own prompts, and how to write one. No model is asked. */
+	private async showOwnPrompts(): Promise<void> {
+		const prompts = this.ownPrompts();
+		const root = await this.appendExchange("/prompts", promptsReply(prompts, this.plugin.settings.promptsFolder ?? ""), true);
+		if (prompts.length > 0) return;
+		const btn = root.createDiv({ cls: "lva-fixes" }).createEl("button", { cls: "lva-chip mod-cta", text: t("prompt.examples") });
+		btn.addEventListener("click", () => {
+			btn.disabled = true;
+			void this.plugin.makeExamplePrompts().then(() => this.runSlash("prompts"));
+		});
+		this.scrollToBottom();
+	}
+
+	/** A prompt is being read from its note: a second Enter does not send it twice. */
+	private filling = false;
+
+	/**
+	 * What is sent for one of the user's prompts: its text, filled in; null when it cannot be sent
+	 * yet, which a notice has said (the message box is left as it is).
+	 */
+	private async fillOwn(prompt: OwnPrompt, input: string): Promise<string | null> {
+		if (this.filling) return null;
+		if (this.quiz) {
+			new Notice(t("prompt.quiz"));
+			return null;
+		}
+		this.filling = true;
+		try {
+			const filled = await this.plugin.fillOwnPrompt(prompt, input);
+			if ("text" in filled) return filled.text;
+			this.plugin.sayMissing(prompt, filled.missing);
+		} catch (err) {
+			new Notice(err instanceof Error ? err.message : String(err));
+		} finally {
+			this.filling = false;
+		}
+		return null;
+	}
+
 	/** The message box was submitted: the message is sent, or queued while the model is busy. Either way the box is free for the next one. */
 	private async submit(): Promise<void> {
 		const images = this.pendingImages;
 		// A picture alone is a question too.
-		const text = this.inputEl.value.trim() || (images.length ? t(images.length === 1 ? "view.image.question" : "view.image.question.many") : "");
+		const typed = this.inputEl.value.trim() || (images.length ? t(images.length === 1 ? "view.image.question" : "view.image.question.many") : "");
+		if (!typed) return;
+		// (No prompt has the name of a command of the plugin.)
+		const own = typed.startsWith("/") && !parseSlash(typed) ? parseOwnPrompt(typed, this.ownPrompts()) : null;
+		// Only a prompt has to be read first: every other message and command is sent in the same moment as ever.
+		const text = own ? await this.fillOwn(own.prompt, own.input) : typed;
 		if (!text) return;
 		const editing = this.editing;
 		// What was being typed before the question was edited is there again.

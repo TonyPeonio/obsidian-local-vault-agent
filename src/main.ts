@@ -39,6 +39,7 @@ import { effectiveContext } from "./openai";
 import { InstructionModal, ProcessDailyModal } from "./prompt-modals";
 import { applyConceptLinks, conceptNames, isConceptNote, suggestConcepts } from "./concepts";
 import { ConceptModal, HistoryModal, QuizModal } from "./feature-modals";
+import { DEFAULT_PROMPTS_FOLDER, examplePrompts, fillPrompt, ownPrompts, promptUses, type Missing, type OwnPrompt } from "./own-prompts";
 import { PastChats, parseChat, slimMessages, type SavedChat } from "./past-chats";
 import { PastChatsModal } from "./past-chats-modal";
 import { answerNoteName, answerNoteText, freePath } from "./answer-note";
@@ -526,6 +527,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 				if (!(f instanceof TFile)) return;
 				this.index.remove(f.path);
 				this.gists.remove(f.path);
+				this.promptsMayHaveChanged();
 			}),
 		);
 		this.registerEvent(
@@ -533,6 +535,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 				if (!(f instanceof TFile)) return;
 				this.index.rename(old, f.path);
 				this.gists.rename(old, f.path);
+				this.promptsMayHaveChanged();
 			}),
 		);
 
@@ -549,6 +552,9 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			// file, which queued the whole vault again on each launch. Notes added while Obsidian was
 			// closed are found by syncAll below.
 			this.registerEvent(this.app.vault.on("create", (f) => f instanceof TFile && f.extension === "md" && changed(f)));
+			this.registerEvent(this.app.vault.on("create", (f) => f instanceof TFile && this.promptsMayHaveChanged()));
+			this.register(() => this.promptTimer !== null && window.clearTimeout(this.promptTimer));
+			this.syncPromptCommands();
 			await this.loadDailyNoteSettings();
 			// No notice at start-up: the server is checked aloud when the chat is opened or a command is run.
 			// With a scheduled job switched on it is looked at now, for the log only.
@@ -691,6 +697,81 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	takeUpChat(chat: SavedChat): void {
 		this.chatTime = chat.time ?? Date.now();
 		this.writeChat({ ...chat, time: this.chatTime });
+	}
+
+	/** The notes of the prompts folder, each a command. */
+	ownPrompts(): OwnPrompt[] {
+		return ownPrompts(this.vault.listNotes(), this.settings.promptsFolder);
+	}
+
+	/** Ids of the Obsidian commands made from the prompts folder, each with the title it was given. */
+	private promptCommands = new Map<string, string>();
+	private promptTimer: number | null = null;
+
+	/** A note came, went or was renamed, or the settings were saved: the commands follow, once for many at a time. */
+	private promptsMayHaveChanged(): void {
+		if (this.promptTimer !== null) window.clearTimeout(this.promptTimer);
+		this.promptTimer = window.setTimeout(() => {
+			this.promptTimer = null;
+			this.syncPromptCommands();
+		}, 500);
+	}
+
+	/** Every prompt is an Obsidian command too, so that it can have a hotkey; one whose note is gone is taken away. */
+	private syncPromptCommands(): void {
+		const wanted = new Map(this.ownPrompts().map((p) => [p.id, p.title]));
+		for (const [id, title] of Array.from(this.promptCommands)) {
+			if (wanted.get(id) === title) continue;
+			this.removeCommand(`prompt-${id}`);
+			this.promptCommands.delete(id);
+		}
+		for (const [id, title] of wanted) {
+			if (this.promptCommands.has(id)) continue;
+			this.addCommand({ id: `prompt-${id}`, name: t("cmd.prompt", { title }), callback: () => void this.runOwnPrompt(id) });
+			this.promptCommands.set(id, title);
+		}
+	}
+
+	/** A prompt run from the command palette or by its hotkey. One that needs words waits for them in the message box. */
+	private async runOwnPrompt(id: string): Promise<void> {
+		const prompt = this.ownPrompts().find((p) => p.id === id);
+		if (!prompt) return;
+		// Before the panel takes the focus: which note was worked in is known now.
+		const filled = await this.fillOwnPrompt(prompt, "");
+		if ("text" in filled) await (await this.activateView())?.send(filled.text);
+		else if (filled.missing === "input") (await this.activateView())?.prefill(`/${id} `, true);
+		else this.sayMissing(prompt, filled.missing);
+	}
+
+	/** The message a prompt makes of the selection, the open note and the words after it. */
+	async fillOwnPrompt(prompt: OwnPrompt, input: string): Promise<{ text: string } | { missing: Missing | "excluded" }> {
+		const content = await this.vault.read(prompt.path);
+		const editor = this.activeEditorView();
+		const note = this.activeNote()?.path ?? null;
+		const filled = fillPrompt(content, { input, selection: editor?.editor.getSelection() ?? "", note });
+		if ("missing" in filled) return filled;
+		// The rule of every command: text or a name out of an excluded folder is not sent.
+		const uses = promptUses(content);
+		if (uses.has("selection") && editor?.file && this.stopsOnExcluded(editor.file.path)) return { missing: "excluded" };
+		if (uses.has("note") && note && this.stopsOnExcluded(note)) return { missing: "excluded" };
+		return filled;
+	}
+
+	sayMissing(prompt: OwnPrompt, missing: Missing | "excluded"): void {
+		if (missing !== "excluded") new Notice(t(`prompt.missing.${missing}`, { title: prompt.title, id: prompt.id }), 6000);
+	}
+
+	/** The button "Make three examples": notes in the prompts folder, none of them written over. */
+	async makeExamplePrompts(): Promise<void> {
+		const folder = normalizePath(this.settings.promptsFolder.trim() || DEFAULT_PROMPTS_FOLDER);
+		if (this.stopsOnExcluded(`${folder}/`)) return;
+		if (this.settings.promptsFolder !== folder) {
+			this.settings.promptsFolder = folder;
+			await this.saveSettings();
+		}
+		const n = await this.createStarterNotes(examplePrompts(folder), "Example prompt");
+		new Notice(n ? t("prompt.examples.made", { n, folder }) : t("prompt.examples.there", { folder }));
+		this.syncPromptCommands();
 	}
 
 	/** The list of past chats, over the chat panel. */
@@ -1630,21 +1711,26 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	 * the user's own request, so they are written without a diff, and recorded in the change history.
 	 */
 	async trySample(): Promise<void> {
-		const notes = sampleNotes(SAMPLE_FOLDER);
+		const created = await this.createStarterNotes(sampleNotes(SAMPLE_FOLDER), "Sample note");
+		new Notice(created ? t("notice.sampleCreated", { n: created, folder: SAMPLE_FOLDER }) : t("notice.sampleExists", { folder: SAMPLE_FOLDER }));
+		log.info(`Sample notes: ${created} created`);
+		const view = await this.activateView();
+		view?.showSampleQuestions();
+	}
+
+	/** Writes the notes that are not there yet, for a button that says so; each is in the change history. Returns how many. */
+	private async createStarterNotes(notes: { path: string; content: string }[], what: string): Promise<number> {
 		let created = 0;
 		for (const n of notes) {
 			if (this.vault.exists(n.path)) continue;
 			const folder = n.path.slice(0, n.path.lastIndexOf("/"));
 			if (!this.app.vault.getFolderByPath(folder)) await this.app.vault.createFolder(folder);
 			await this.vault.create(n.path, n.content);
-			this.undo.push({ tool: "create_note", path: n.path, before: "", after: n.content, time: Date.now(), turn: 0, chat: "plugin", summary: `Sample note ${n.path}` });
+			this.undo.push({ tool: "create_note", path: n.path, before: "", after: n.content, time: Date.now(), turn: 0, chat: "plugin", summary: `${what} ${n.path}` });
 			this.index.enqueue(n.path);
 			created++;
 		}
-		new Notice(created ? t("notice.sampleCreated", { n: created, folder: SAMPLE_FOLDER }) : t("notice.sampleExists", { folder: SAMPLE_FOLDER }));
-		log.info(`Sample notes: ${created} created`);
-		const view = await this.activateView();
-		view?.showSampleQuestions();
+		return created;
 	}
 
 	/** Called after each answered message: shows the one-question survey once, after the fifth answer. */
@@ -2349,6 +2435,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	}
 
 	async saveSettings(): Promise<void> {
+		this.promptsMayHaveChanged();
 		await this.saveData(this.settings);
 	}
 }

@@ -521,6 +521,16 @@ export class LocalVaultAgentSettingTab extends PluginSettingTab {
 								}),
 							),
 					),
+					this.row("set.prompts", (st) =>
+						st
+							.addText((tx) =>
+								tx.setPlaceholder(DEFAULT_SETTINGS.promptsFolder).setValue(s.promptsFolder).onChange(async (v) => {
+									s.promptsFolder = v.trim();
+									await save();
+								}),
+							)
+							.addButton((b) => b.setButtonText(t("set.prompts.button")).onClick(async () => void (await p.makeExamplePrompts()))),
+					),
 					this.row("set.inbox", (st) =>
 						st.addText((tx) =>
 							tx.setPlaceholder(DEFAULT_SETTINGS.dailyInboxHeading).setValue(s.dailyInboxHeading).onChange(async (v) => {
