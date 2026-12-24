@@ -25,7 +25,8 @@ What it touches in your vault, and why:
   configured there; this plugin sends it nowhere else and keeps no copy.
 - **Reads images** a note embeds, and PDFs, only when the agent calls `read_image`; they go to the
   same Ollama server.
-- Stores the search index, the chat, the change history (`history.json`, with the text each change
+- Stores the search index, the chat, the chats you left with *New chat* (`chats/`; as many as
+  *Settings → Past chats to keep* says, and you can delete them), the change history (`history.json`, with the text each change
   replaced), queued scheduled changes (`pending.json`) and image readings (`image-cache.json`) in
   the plugin's own folder inside your vault's config directory.
 

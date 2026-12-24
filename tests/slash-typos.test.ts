@@ -20,13 +20,13 @@ describe("the / list", () => {
 	it("puts the commands that begin with what was typed before those that only contain it", () => {
 		// Before 0.12.0 these came in the order of the list: garden-restore between the two, garden-checks first.
 		expect(matchCommands("re").map((c) => c.id)).toEqual(["reformat", "related", "review", "garden-restore"]);
-		expect(matchCommands("h").map((c) => c.id)).toEqual(["history", "help", "check", "garden-checks"]);
+		expect(matchCommands("h").map((c) => c.id)).toEqual(["history", "help", "check", "garden-checks", "chats"]);
 		expect(matchCommands("u").map((c) => c.id)).toEqual(["undo", "undo-all", "summarize", "quiz"]);
 		expect(matchCommands("e")[0]?.id).toBe("edit");
 		expect(matchCommands("/RE").map((c) => c.id)).toEqual(["reformat", "related", "review", "garden-restore"]);
 		// The commands that came with 0.12.0 are ranked like the others.
 		expect(matchCommands("f").map((c) => c.id)).toEqual(["find", "reformat", "garden-forget"]);
-		expect(matchCommands("c").map((c) => c.id)).toEqual(["check", "concepts", "garden-checks"]);
+		expect(matchCommands("c").map((c) => c.id)).toEqual(["check", "concepts", "chats", "garden-checks"]);
 		expect(matchCommands("rel").map((c) => c.id)).toEqual(["related"]);
 	});
 
@@ -258,7 +258,7 @@ describe("the help text", () => {
 
 	it("says which commands work without the model", () => {
 		const without = line("- Without the model");
-		expect(named(without)).toEqual(["/find", "/said", "/check", "/garden", "/garden-forget", "/garden-restore", "/garden-checks", "/concepts", "/related", "/history", "/review", "/undo", "/undo-all", "/new", "/help"]);
+		expect(named(without)).toEqual(["/find", "/said", "/check", "/garden", "/garden-forget", "/garden-restore", "/garden-checks", "/concepts", "/related", "/history", "/review", "/undo", "/undo-all", "/new", "/chats", "/help"]);
 		const chat = line("- With the chat model");
 		// "/gists" is named twice on that line: once more in the remark about it.
 		expect(Array.from(new Set(named(chat)))).toEqual(["/reformat", "/summarize", "/edit", "/daily", "/quiz", "/gists"]);
@@ -297,6 +297,7 @@ describe("the help text", () => {
 			"undo: none",
 			"undo-all: none",
 			"new: none",
+			"chats: none",
 			"gists: chat",
 			"index: embedding",
 			"help: none",

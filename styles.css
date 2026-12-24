@@ -750,6 +750,45 @@ button.lva-said-play:hover {
 	max-height: 40vh;
 }
 
+/* Past chats */
+.lva-past-filter {
+	width: 100%;
+	margin-bottom: var(--size-4-2);
+}
+.lva-past-row {
+	display: flex;
+	align-items: center;
+	gap: var(--size-4-2);
+}
+.lva-past-row .lva-past-open {
+	flex: 1 1 auto;
+	min-width: 0;
+	height: auto;
+	display: block;
+	padding: var(--size-4-1) var(--size-4-2);
+	text-align: start;
+	white-space: normal;
+	background: none;
+	box-shadow: none;
+}
+.lva-past-row .lva-past-open:hover {
+	background: var(--background-modifier-hover);
+}
+.lva-past-title {
+	overflow-wrap: anywhere;
+}
+.lva-past-about {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+.lva-past-delete {
+	flex: none;
+}
+.lva-past-foot {
+	margin-top: var(--size-4-3);
+	text-align: end;
+}
+
 /* Scheduled changes waiting for review */
 .lva-pending-badge {
 	cursor: pointer;

@@ -16,6 +16,8 @@ import { SetupModal, type SetupActions } from "../../src/help-modals";
 import type { ChatRequest, ChatResponse, ModelInfo } from "../../src/ollama";
 import { evaluateSetup, type SetupInput } from "../../src/setup";
 import type { Starter } from "../../src/starters";
+import { PastChats } from "../../src/past-chats";
+import { PastChatsModal } from "../../src/past-chats-modal";
 import { Modal, Notice, renderLog } from "./obsidian-shim";
 
 /* eslint-disable */
@@ -54,7 +56,8 @@ class ScriptedAgent {
 		this.calls.push(message);
 		this.running++;
 		try {
-			conversation.messages.push({ role: "user", content: message });
+			// The context is what tells a question the agent was asked from a line the plugin answered.
+			conversation.messages.push({ role: "user", content: message, context: "Today is Tuesday." });
 			const steps = this.turns.shift() ?? [{ content: "Done." }];
 			for (const step of steps) {
 				cb.onStatus?.("");
@@ -130,7 +133,10 @@ export async function mount(title: string): Promise<Mounted> {
 		onGistStatus: () => () => undefined,
 		loadChat: async () => null,
 		saveChat: () => undefined,
-		clearChat: async () => undefined,
+		leaveChat: () => undefined,
+		takeUpChat: () => undefined,
+		answers: [] as string[][],
+		saveAnswer: async (question: string, answer: string) => void plugin.answers.push([question, answer]),
 		lastChatId: null,
 		lastChatUsage: null,
 		undo: { byId: () => undefined },
@@ -587,6 +593,197 @@ async function quickAnswers(): Promise<void> {
 	check("after a restart the line stands under the same answer", again.length === 1 && !!button(again[0], "Look further"), again.length);
 }
 
+/** Edit and ask again: the last question comes back into the box, and only sending it replaces the old exchange. */
+async function editQuestion(): Promise<void> {
+	scenario = "edit a question";
+	const m = await mount("Edit and ask again");
+	const pencils = () => m.box.querySelectorAll(".lva-edit");
+	const bubbles = () => Array.from(m.messages.querySelectorAll(".lva-bubble")).map((b) => b.textContent?.trim());
+	const said = () => (m.view as any).conversation.messages.map((x: ChatMessage) => x.content) as string[];
+	const bar = () => Array.from(m.box.querySelectorAll(".lva-job-bar")).find((b) => shown(b)) as HTMLElement | undefined;
+	const ended = (n: number) => () => m.box.querySelectorAll(".lva-stats").length === n && !m.send.classList.contains("lva-stop");
+	const key = (k: string) => m.input.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+
+	m.agent.turns.push([{ content: "First answer." }], [{ waitMs: 200, content: "Second answer." }]);
+	await m.type("First question?");
+	await until("the first answer", ended(1));
+	check("the pencil stands under the question", pencils().length === 1 && !!pencils()[0].closest(".lva-user"));
+	await m.type("Wich motor?");
+	await sleep(60);
+	check("not while a reply is written", pencils().length === 0, pencils().length);
+	await until("the second answer", ended(2));
+	check("then only under the last question", pencils().length === 1 && pencils()[0].closest(".lva-user")!.textContent!.includes("Wich"), pencils().length);
+
+	m.input.value = "half a thought";
+	(pencils()[0] as HTMLButtonElement).click();
+	check("the question is in the box, and the line says what sending does", m.input.value === "Wich motor?" && /Its answer is replaced when you send it\.Cancel$/.test(bar()?.textContent ?? ""), { box: m.input.value, bar: bar()?.textContent });
+	check("the chat is as it was", bubbles().join("|") === "First question?|First answer.|Wich motor?|Second answer.", bubbles());
+	key("Escape");
+	check("Escape brings back what was being typed", m.input.value === "half a thought" && !bar(), m.input.value);
+
+	(pencils()[0] as HTMLButtonElement).click();
+	m.agent.turns.push([{ content: "A NEMA 17." }]);
+	await m.type("Which motor?");
+	check("the draft is in the box again after sending", m.input.value === "half a thought", m.input.value);
+	await until("the new answer", ended(2));
+	check("the new exchange stands in place of the old one", bubbles().join("|") === "First question?|First answer.|Which motor?|A NEMA 17.", bubbles());
+	check("and the model reads only the new one", said().join("|") === "First question?|First answer.|Which motor?|A NEMA 17.", said());
+
+	// The very first question of a chat, by the keyboard, after a turn that failed.
+	(m.view as any).resetConversation();
+	m.input.value = "";
+	key("ArrowUp");
+	check("the up arrow does nothing in an empty chat", m.input.value === "" && !bar());
+	m.agent.turns.push([{ error: "The server went away." }]);
+	await m.type("Again?");
+	await until("the error", () => !!m.box.querySelector(".lva-error") && !m.send.classList.contains("lva-stop"));
+	key("ArrowUp");
+	check("a question that failed can be asked again", m.input.value === "Again?", m.input.value);
+	m.agent.turns.push([{ content: "Now it works." }]);
+	key("Enter");
+	await until("the answer to it", () => bubbles().includes("Now it works."));
+	await until("the turn to end", ended(1));
+	check("without the error left standing", !m.box.querySelector(".lva-error") && bubbles().join("|") === "Again?|Now it works.", bubbles());
+
+	// A line of the plugin after the question: nothing is taken back that the new answer would not replace.
+	await (m.view as any).appendExchange("/help", "What the agent can do.", true);
+	key("ArrowUp");
+	check("not offered when something else came after it", pencils().length === 0 && m.input.value === "", { pencils: pencils().length, box: m.input.value });
+	const wide = m.messages.scrollWidth <= m.messages.clientWidth + 1;
+	check("nothing is wider than the panel", wide);
+
+	// A change to a note that the question led to is named before it is asked again.
+	(m.view as any).resetConversation();
+	const id = (m.view as any).chatId;
+	m.plugin.undo.byId = (n: number) => (n === 7 ? { id: 7, chat: id } : undefined);
+	(m.view as any).conversation.messages.push({ role: "user", content: "Fix it", context: "x" }, { role: "tool", content: "ok", changes: [7] }, { role: "assistant", content: "Fixed." });
+	await (m.view as any).renderHistory((m.view as any).conversation.messages);
+	key("ArrowUp");
+	check("the line names a change that stays", /The change it made to your notes stays; \/undo-all takes it back\./.test(bar()?.textContent ?? ""), bar()?.textContent);
+	check("in a restored chat too", pencils().length === 1);
+}
+
+/** Past chats: New chat keeps the one on screen, the list opens it again, and deleting asks first. */
+async function pastChats(): Promise<void> {
+	scenario = "past chats";
+	const m = await mount("Past chats");
+	const files = new Map<string, string>();
+	const store = new PastChats(
+		{
+			exists: async (p) => files.has(p) || (p === "chats" && files.size > 0),
+			read: async (p) => files.get(p) ?? Promise.reject(new Error("no file")),
+			write: async (p, d) => void files.set(p, d),
+			remove: async (p) => void files.delete(p),
+			mkdir: async () => undefined,
+			list: async () => ({ files: [...files.keys()] }),
+		},
+		"chats",
+		() => 100,
+	);
+	let clock = Date.UTC(2026, 10, 3, 12);
+	m.plugin.leaveChat = (messages: ChatMessage[], id: string, usage: UsageInfo | null) => void store.keep({ id, messages, usage }, (clock += 60_000));
+	m.plugin.openPastChat = (id: string) => store.open(id);
+	const host = document.createElement("div");
+	host.className = "modal-host";
+	m.box.parentElement!.appendChild(host);
+	let dialog: PastChatsModal | null = null;
+	m.plugin.showPastChats = async (view: AgentView) => {
+		Modal.host = host;
+		dialog = new PastChatsModal(m.plugin.app as any, { list: () => store.list(), open: (id) => view.openPastChat(id), delete: (ids) => store.delete(ids), current: () => view.chatId });
+		dialog.open();
+		Modal.host = null;
+	};
+	const icon = (label: string) => m.box.querySelector(`.lva-header [aria-label="${label}"]`) as HTMLButtonElement;
+	const rows = () => Array.from(host.querySelectorAll(".lva-past-row")) as HTMLElement[];
+	const rowTitles = () => rows().map((r) => r.querySelector(".lva-past-title")?.textContent);
+	const bubbles = () => Array.from(m.messages.querySelectorAll(".lva-bubble")).map((b) => b.textContent?.trim());
+	const ended = (n: number) => () => m.box.querySelectorAll(".lva-stats").length === n && !m.send.classList.contains("lva-stop");
+
+	icon("Past chats").click();
+	await until("the empty list", () => !!host.querySelector(".lva-modal-help"));
+	check("without past chats the dialog says how they come about", /No past chats yet/.test(host.textContent ?? "") && !host.querySelector("input"));
+	dialog!.close();
+
+	m.agent.turns.push([{ content: "A NEMA 17 turns it." }], [{ content: "It is 24V." }]);
+	await m.type("Which motor turns the gantry?");
+	await until("the first answer", ended(1));
+	icon("New chat").click();
+	check("New chat shows the first screen", !!m.messages.querySelector(".lva-welcome") && bubbles().length === 0);
+	await m.type("Which voltage has the supply?");
+	await until("the second answer", ended(1));
+
+	icon("Past chats").click();
+	await until("the list", () => rows().length > 0);
+	check("the chat that was left is in the list", rowTitles().join() === "Which motor turns the gantry?", rowTitles());
+	check("with its date and size", /^2026-11-03 \d\d:\d\d · 1 message from you$/.test(rows()[0].querySelector(".lva-past-about")?.textContent ?? ""), rows()[0].textContent);
+	(rows()[0].querySelector(".lva-past-open") as HTMLButtonElement).click();
+	await until("the past chat", () => bubbles().includes("A NEMA 17 turns it."));
+	await until("the dialog to close", () => rows().length === 0);
+	check("it is back as it was, and only it", bubbles().join("|") === "Which motor turns the gantry?|A NEMA 17 turns it.", bubbles());
+	check("a line says which chat this is", /^Your chat of .*2026.*Ask on to continue it\.$/.test(m.messages.querySelector(".lva-note")?.textContent ?? ""), m.messages.querySelector(".lva-note")?.textContent);
+
+	const save = () => m.messages.querySelector('.lva-actions [aria-label="Save as a new note"]') as HTMLButtonElement | null;
+	save()?.click();
+	save()?.click();
+	await sleep(20);
+	check("an answer can be saved as a note, with its question, once per click", JSON.stringify(m.plugin.answers) === JSON.stringify([["Which motor turns the gantry?", "A NEMA 17 turns it."]]) && !save()?.disabled, m.plugin.answers);
+
+	let seen: string[] = [];
+	const run = m.agent.run.bind(m.agent);
+	m.agent.run = async (c, message, cb, signal) => {
+		seen = c.messages.map((x) => x.content);
+		return run(c, message, cb, signal);
+	};
+	m.agent.turns.push([{ content: "Two of them." }]);
+	await m.type("How many?");
+	await until("the answer that goes on with it", ended(1));
+	check("the model is given the chat it goes on with", seen.join("|") === "Which motor turns the gantry?|A NEMA 17 turns it.", seen);
+
+	icon("Past chats").click();
+	await until("the list again", () => rows().length === 2);
+	check("both chats are there, the one on screen marked and without a way to delete it", /open now/.test(rows().find((r) => /motor/.test(r.textContent ?? ""))?.textContent ?? "") && host.querySelectorAll(".lva-past-row .lva-past-delete").length === 1, rows().map((r) => r.textContent));
+	const filter = host.querySelector("input") as HTMLInputElement;
+	filter.value = "voltage";
+	filter.dispatchEvent(new Event("input"));
+	check("the filter leaves the chats with these words", rowTitles().join() === "Which voltage has the supply?", rowTitles());
+	const wide = rows().every((r) => r.scrollWidth <= r.clientWidth + 1);
+	check("no row is wider than the dialog", wide);
+	const remove = rows()[0].querySelector(".lva-past-delete") as HTMLButtonElement;
+	remove.click();
+	await sleep(30);
+	check("the first click on Delete only asks", remove.textContent === "Delete for good?" && [...files.keys()].filter((f) => /chat-/.test(f)).length === 2, remove.textContent);
+	remove.click();
+	await until("the chat to be deleted", () => [...files.keys()].filter((f) => /chat-/.test(f)).length === 1);
+	dialog!.close();
+
+	// While a reply is written a past chat is not opened over it; New chat stops it and starts clean.
+	icon("New chat").click();
+	m.agent.turns.push([{ waitMs: 60, content: "Slowly written answer. ".repeat(30), pieceMs: 10 }]);
+	await m.type("A long one?");
+	await until("the reply to begin", () => !!m.box.querySelector(".lva-streaming"));
+	const id = (await store.list())[0].id;
+	const before = Notice.shown.length;
+	const opened = await m.view.openPastChat(id);
+	check("a past chat is not opened over a reply being written", !opened && Notice.shown.slice(before).map((n) => n.message).join() === "Wait for the reply, or stop it, before you open another chat." && bubbles()[0] === "A long one?", { opened, notices: Notice.shown.slice(before).map((n) => n.message), first: bubbles()[0] });
+	icon("New chat").click();
+	await until("the stopped turn to end", () => m.agent.running === 0 && !m.send.classList.contains("lva-stop"));
+	await sleep(60);
+	check("New chat during a reply leaves nothing of it on the first screen", !!m.messages.querySelector(".lva-welcome") && m.messages.children.length === 1, m.messages.textContent?.slice(0, 200));
+	check("and keeps its question", (await store.list()).some((c) => c.title === "A long one?"));
+
+	// New chat right after opening one: nothing of it is drawn into the new chat.
+	const opening = m.view.openPastChat(id);
+	await until("the past chat to begin", () => !!m.box.querySelector(".lva-user"));
+	(m.view as any).resetConversation();
+	await opening;
+	await sleep(30);
+	check("New chat while a past chat is being drawn leaves nothing of it", m.messages.children.length === 1 && !!m.messages.querySelector(".lva-welcome"), m.messages.textContent?.slice(0, 200));
+
+	// Left open for the picture.
+	icon("Past chats").click();
+	await until("the list for the picture", () => rows().length === 2);
+}
+
 /** A setup checklist over a scripted server, in a panel of its own. */
 export function checklist(title: string, start: Partial<SetupInput>, shown: Partial<SetupActions> = {}) {
 	const gallery = document.getElementById("gallery")!;
@@ -722,7 +919,7 @@ async function run(): Promise<{ results: Result[]; numbers: Record<string, numbe
 	try {
 		// run.mjs opens one page per part, so that the two run side by side.
 		const only = new URLSearchParams(location.search).get("part");
-		if (only !== "setup") for (const s of [streaming, scrolling, progress, queueing, pictures, firstScreen, quickAnswers]) await s();
+		if (only !== "setup") for (const s of [streaming, scrolling, progress, queueing, pictures, firstScreen, quickAnswers, pastChats, editQuestion]) await s();
 		if (only !== "chat") await setup();
 	} catch (err) {
 		return { results, numbers, error: `${scenario}: ${(err as Error).stack ?? String(err)}` };

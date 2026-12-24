@@ -45,6 +45,8 @@ about a second for the ones after it, and wrote 6.5 tokens (some five words) a s
   fix them.
 - **Study.** *"Quiz me on CSCI 470 since October 1."* Each answer is graded against the paragraph it
   came from.
+- **Keep what is good.** One button saves an answer as a note of its own, with its links, and past
+  chats stay in a list where you can open them again and go on.
 - **Read pictures and PDFs** in your notes, and work through your daily notes at night, for you to
   review in the morning.
 

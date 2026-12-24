@@ -7,6 +7,7 @@ import type LocalVaultAgentPlugin from "./main";
 import { TuneModal, type SlowMachineUi } from "./prompt-modals";
 import { conventionsTemplate } from "./prompts";
 import { DEFAULT_SETTINGS } from "./settings";
+import { PAST_CHAT_CHOICES, normalizePastChats } from "./past-chats";
 import { PASSAGE_CHOICES, measuredSlow, normalizeOutlineSize, normalizePassages, slowOffer } from "./slow-machine";
 import { genTokPerSec, measure, recommend } from "./tune";
 
@@ -462,6 +463,15 @@ export class LocalVaultAgentSettingTab extends PluginSettingTab {
 									await save();
 								}),
 						),
+					),
+					this.row("set.pastChats", (st) =>
+						st.addDropdown((d) => {
+							for (const n of PAST_CHAT_CHOICES) d.addOption(String(n), n === 0 ? t("set.pastChats.none") : String(n));
+							d.setValue(String(s.pastChats)).onChange(async (v) => {
+								s.pastChats = normalizePastChats(Number(v));
+								await save();
+							});
+						}),
 					),
 					this.row("set.warmUp", (st) =>
 						st.addToggle((tg) =>

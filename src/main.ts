@@ -39,6 +39,9 @@ import { effectiveContext } from "./openai";
 import { InstructionModal, ProcessDailyModal } from "./prompt-modals";
 import { applyConceptLinks, conceptNames, isConceptNote, suggestConcepts } from "./concepts";
 import { ConceptModal, HistoryModal, QuizModal } from "./feature-modals";
+import { PastChats, parseChat, slimMessages, type SavedChat } from "./past-chats";
+import { PastChatsModal } from "./past-chats-modal";
+import { answerNoteName, answerNoteText, freePath } from "./answer-note";
 import { cosine } from "./index";
 import { LECTURE_TOOLS, allowedLectures, lectureCompanionApi, type LectureCompanionApi, type LocalVaultAgentApi } from "./lecture-companion";
 import { QuizEngine, sourceBudget } from "./quiz";
@@ -182,6 +185,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		this.words = new WordIndex(this.vault, { shouldIndex: (p) => p.endsWith(".md") && !isExcluded(p, this.settings.excludedFolders) });
 
 		this.chatPath = `${pluginDir}/chat.json`;
+		this.pastChats = new PastChats(this.app.vault.adapter, `${pluginDir}/chats`, () => this.settings.pastChats);
 		const gistPath = `${pluginDir}/gists.json`;
 		this.gists = new GistCache(
 			this.client,
@@ -404,6 +408,11 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			callback: () => this.showHistory(),
 		});
 		this.addCommand({
+			id: "past-chats",
+			name: t("cmd.pastChats"),
+			callback: () => void this.showPastChats(),
+		});
+		this.addCommand({
 			id: "quiz-me",
 			name: t("cmd.quiz"),
 			callback: () => void this.startQuiz(),
@@ -610,11 +619,13 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	async loadChat(): Promise<ChatMessage[] | null> {
 		try {
 			if (!this.chatPath || !(await this.app.vault.adapter.exists(this.chatPath))) return null;
-			const data = JSON.parse(await this.app.vault.adapter.read(this.chatPath)) as { messages?: ChatMessage[]; id?: string; usage?: Partial<UsageInfo> | null };
-			if (typeof data.id === "string") this.lastChatId = data.id;
-			const u = data.usage;
-			this.lastChatUsage = u && typeof u.promptTokens === "number" && typeof u.completionTokens === "number" && typeof u.numCtx === "number" && u.numCtx > 0 ? { promptTokens: u.promptTokens, completionTokens: u.completionTokens, numCtx: u.numCtx } : null;
-			return Array.isArray(data.messages) ? data.messages : null;
+			const chat = parseChat(await this.app.vault.adapter.read(this.chatPath));
+			if (!chat) return null;
+			if (chat.id) this.lastChatId = chat.id;
+			this.lastChatUsage = chat.usage ?? null;
+			// Saved before 0.16.0 without a time: the file has one.
+			this.chatTime = chat.time ?? (await this.app.vault.adapter.stat(this.chatPath))?.mtime ?? Date.now();
+			return chat.messages;
 		} catch {
 			return null;
 		}
@@ -624,25 +635,74 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	lastChatId: string | null = null;
 	/** The context use of the chat restored from chat.json, for the status line. */
 	lastChatUsage: UsageInfo | null = null;
+	/** When the current chat was last added to. */
+	private chatTime = 0;
+	/** Writes and removals of chat.json, one after the other: a chat being left must not take the file of the next one with it. */
+	private chatWrites: Promise<void> = Promise.resolve();
+	private pastChats!: PastChats;
+
+	private writeChat(chat: SavedChat): void {
+		const data = JSON.stringify({ id: chat.id || undefined, time: chat.time, messages: slimMessages(chat.messages), usage: chat.usage ?? undefined });
+		this.chatWrites = this.chatWrites.then(() => this.app.vault.adapter.write(this.chatPath, data)).catch((err: unknown) => log.warn(`The chat could not be saved: ${err instanceof Error ? err.message : String(err)}`));
+	}
 
 	saveChat(messages: ChatMessage[], id?: string, usage?: UsageInfo | null): void {
 		if (!this.chatPath) return;
+		this.chatTime = Date.now();
 		if (this.chatSaveTimer !== null) window.clearTimeout(this.chatSaveTimer);
 		this.chatSaveTimer = window.setTimeout(() => {
 			this.chatSaveTimer = null;
-			// Thinking is dropped: it is large and never shown again.
-			const slim = messages.map((m) => (m.thinking || m.images ? { ...m, thinking: undefined, images: undefined } : m));
-			void this.app.vault.adapter.write(this.chatPath, JSON.stringify({ id, messages: slim, usage: usage ?? undefined }));
+			this.writeChat({ id: id ?? "", messages, usage, time: this.chatTime });
 		}, 500);
 	}
 
-	async clearChat(): Promise<void> {
+	/** The chat on screen is left for a new one or a past one: it goes into the list of past chats. */
+	leaveChat(messages: ChatMessage[], id: string, usage: UsageInfo | null): void {
 		if (!this.chatPath) return;
-		try {
-			if (await this.app.vault.adapter.exists(this.chatPath)) await this.app.vault.adapter.remove(this.chatPath);
-		} catch {
-			// nothing to clear
-		}
+		// What was about to be saved is being put away; saved later, it would be back after a restart.
+		if (this.chatSaveTimer !== null) window.clearTimeout(this.chatSaveTimer);
+		this.chatSaveTimer = null;
+		const kept = this.pastChats.keep({ id, messages, usage }, this.chatTime || Date.now());
+		// Its failure is told below, when its turn comes.
+		kept.catch(() => undefined);
+		this.chatWrites = this.chatWrites.then(async () => {
+			try {
+				await kept;
+			} catch (err) {
+				const error = err instanceof Error ? err.message : String(err);
+				log.warn(`The chat could not be kept: ${error}`);
+				new Notice(t("past.notKept", { error }), 10000);
+				return;
+			}
+			try {
+				if (await this.app.vault.adapter.exists(this.chatPath)) await this.app.vault.adapter.remove(this.chatPath);
+			} catch {
+				// nothing to clear
+			}
+		});
+	}
+
+	/** Reads a past chat. */
+	openPastChat(id: string): Promise<SavedChat | null> {
+		return this.pastChats.open(id);
+	}
+
+	/** A past chat is the current one now, as old as it was: opening it is not adding to it. */
+	takeUpChat(chat: SavedChat): void {
+		this.chatTime = chat.time ?? Date.now();
+		this.writeChat({ ...chat, time: this.chatTime });
+	}
+
+	/** The list of past chats, over the chat panel. */
+	async showPastChats(view?: AgentView): Promise<void> {
+		const target = view ?? (await this.activateView());
+		if (!target) return;
+		new PastChatsModal(this.app, {
+			list: () => this.pastChats.list(),
+			open: (id) => target.openPastChat(id),
+			delete: (ids) => this.pastChats.delete(ids),
+			current: () => target.chatId,
+		}).open();
 	}
 
 	private dailyFormat = "YYYY-MM-DD";
@@ -1675,6 +1735,22 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		}
 		this.undo.push({ tool: existed ? req.tool : "create_note", path: req.path, before: existed ? req.before : "", after: req.after, time: Date.now(), turn, chat, summary: req.summary });
 		return true;
+	}
+
+	/** Writes an answer of the chat into a new note, where Obsidian puts new notes, after its diff was approved; then opens it. */
+	async saveAnswer(question: string, answer: string, chat: string, turn: number): Promise<void> {
+		// "Look further in my notes: …" is the button's wording, not the question's.
+		const asked = question.replace(t("view.quick.furtherAsk", { question: "" }), "");
+		const name = answerNoteName(asked, new Date().toLocaleDateString("sv"));
+		const folder = this.app.fileManager.getNewFileParent(this.app.workspace.getActiveFile()?.path ?? "", `${name}.md`).path;
+		const path = freePath(folder, name, (p) => this.vault.exists(p));
+		try {
+			if (!(await this.writeWithApproval({ tool: "create_note", path, before: "", after: answerNoteText(asked, answer), summary: t("saveNote.summary", { path }) }, chat, turn))) return;
+		} catch (err) {
+			new Notice(t("saveNote.failed", { error: err instanceof Error ? err.message : String(err) }), 8000);
+			return;
+		}
+		await this.app.workspace.openLinkText(path, "", "tab");
 	}
 
 	showHistory(): void {

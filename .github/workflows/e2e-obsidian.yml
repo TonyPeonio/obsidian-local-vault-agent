@@ -125,6 +125,18 @@ jobs:
         if: always()
         working-directory: e2e-obsidian
         run: grep -F "✓ a slow computer gets a quick answer, and Look further asks the whole assistant" wdio.log
+      - name: "Spec: edit a question"
+        if: always()
+        working-directory: e2e-obsidian
+        run: grep -F "✓ the last question is edited and asked again, and the first attempt is gone" wdio.log
+      - name: "Spec: save an answer"
+        if: always()
+        working-directory: e2e-obsidian
+        run: grep -F "✓ an answer is saved as a new note after its diff is approved, and opens" wdio.log
+      - name: "Spec: past chats"
+        if: always()
+        working-directory: e2e-obsidian
+        run: grep -F "✓ a chat left with New chat is in the list of past chats and opens again, without the model" wdio.log
       - name: "Spec: settings page"
         if: always()
         working-directory: e2e-obsidian

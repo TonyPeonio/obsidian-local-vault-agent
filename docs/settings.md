@@ -70,6 +70,10 @@
   links, links to notes that do not exist, daily inboxes, unlinked mentions, duplicates, orphans,
   stubs. One that is off is left out of `/garden`, and each report says so. The same as saying
   "I don't care about orphans" in the chat.
+- **Past chats to keep** — 100. How many of the chats you left with **New chat** stay in the list of
+  past chats; the oldest beyond that are deleted when you leave the next one. *None* deletes a chat
+  when you start a new one, as every version before 0.16.0 did, and the first time also those kept
+  until then.
 - **Get the model ready while you type** — on by default. Focusing the chat box loads the model
   and has it read its instructions and the vault outline, so the first message does not wait
   for that. It uses the GPU as soon as you click into the box, at most once in four minutes.

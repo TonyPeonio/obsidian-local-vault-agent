@@ -704,6 +704,112 @@ describe("Local Vault Agent in Obsidian", function () {
 		});
 	});
 
+	it("the last question is edited and asked again, and the first attempt is gone", async function () {
+		await browser.executeObsidianCommand("local-vault-agent:open-chat");
+		const input = browser.$(".lva-input");
+		await input.waitForExist({ timeout: 20000 });
+		await browser.executeObsidian(({ app }) => {
+			const view = app.workspace.getLeavesOfType("local-vault-agent-view")[0]?.view as unknown as { runSlash(id: string): Promise<void> };
+			void view.runSlash("new");
+		});
+		mock.script([{ content: "The first attempt." }, { content: "The second attempt." }]);
+		const text = () => browser.$(".lva-messages").getText();
+		await input.click();
+		await input.setValue("Say somthing kind");
+		await browser.keys("Enter");
+		const pencil = browser.$(".lva-user .lva-edit");
+		await pencil.waitForExist({ timeout: 20000, timeoutMsg: "the question has no button to edit it" });
+		expect(await text()).toContain("The first attempt.");
+		await pencil.click();
+		expect(await input.getValue()).toBe("Say somthing kind");
+		await input.setValue("Say something kind");
+		await browser.keys("Enter");
+		await browser.waitUntil(async () => (await text()).includes("The second attempt."), { timeout: 20000, timeoutMsg: "the edited question was not answered" });
+		expect(await text()).not.toContain("The first attempt.");
+		expect(await text()).not.toContain("somthing");
+		// What the model was sent the second time has nothing of the first.
+		const sent = JSON.stringify(mock.chats[mock.chats.length - 1].messages);
+		expect(sent).toContain("Say something kind");
+		expect(sent).not.toContain("The first attempt.");
+	});
+
+	it("an answer is saved as a new note after its diff is approved, and opens", async function () {
+		await browser.executeObsidianCommand("local-vault-agent:open-chat");
+		await browser.$(".lva-input").waitForExist({ timeout: 20000 });
+		mock.script([{ content: "The harbour light is green, see [[E2E note]]." }]);
+		await browser.executeObsidian(({ app }) => {
+			const view = app.workspace.getLeavesOfType("local-vault-agent-view")[0]?.view as unknown as { runSlash(id: string): Promise<void>; send(text: string): Promise<void> };
+			void view.runSlash("new").then(() => view.send("Say something about the harbour: light?"));
+		});
+		const save = browser.$("(//button[@aria-label='Save as a new note'])[last()]");
+		await save.waitForExist({ timeout: 20000, timeoutMsg: "the answer has no button to save it" });
+		await save.click();
+		const modal = browser.$(".lva-approval-modal");
+		await modal.waitForExist({ timeout: 20000 });
+		const read = () =>
+			browser.executeObsidian(async ({ app }) => {
+				const file = app.vault.getMarkdownFiles().find((f) => f.basename === "Say something about the harbour light");
+				return file ? app.vault.read(file) : "(missing)";
+			});
+		expect(await read()).toBe("(missing)");
+		await modal.$("button.mod-cta").click();
+		await browser.waitUntil(async () => (await read()) === "> Say something about the harbour: light?\n\nThe harbour light is green, see [[E2E note]].\n", { timeout: 20000, timeoutMsg: "the note was not written as shown" });
+		await browser.waitUntil(
+			() => browser.executeObsidian(({ app }) => app.workspace.getLeavesOfType("markdown").some((leaf) => (leaf.view as unknown as { file?: { basename?: string } | null }).file?.basename === "Say something about the harbour light")),
+			{ timeout: 20000, timeoutMsg: "the new note was not opened" },
+		);
+	});
+
+	it("a chat left with New chat is in the list of past chats and opens again, without the model", async function () {
+		const view = <T>(run: string, arg = "") =>
+			browser.executeObsidian(
+				({ app }, run, arg) => {
+					const v = app.workspace.getLeavesOfType("local-vault-agent-view")[0]?.view as unknown as Record<string, (a?: string) => unknown>;
+					return v[run](arg) as never;
+				},
+				run,
+				arg,
+			) as Promise<T>;
+		await browser.executeObsidianCommand("local-vault-agent:open-chat");
+		await browser.$(".lva-input").waitForExist({ timeout: 20000 });
+		await view("runSlash", "new");
+		mock.script([{ content: "The lighthouse was built in 1871." }]);
+		const chats = mock.chats.length;
+		await view("send", "Tell me something short, zanzibar");
+		await browser.waitUntil(async () => (await browser.$(".lva-messages").getText()).includes("1871"), { timeout: 20000, timeoutMsg: "the answer was not shown" });
+		await browser.waitUntil(async () => !(await browser.$(".lva-send.lva-stop").isExisting()), { timeout: 20000 });
+		expect(mock.chats.length).toBe(chats + 1);
+
+		await browser.$(".lva-header [aria-label='New chat']").click();
+		await browser.waitUntil(async () => !(await browser.$(".lva-messages").getText()).includes("1871"), { timeout: 20000, timeoutMsg: "New chat did not clear the panel" });
+		await browser.$(".lva-header [aria-label='Past chats']").click();
+		const row = browser.$("//button[contains(@class,'lva-past-open') and contains(.,'zanzibar')]");
+		await row.waitForExist({ timeout: 20000, timeoutMsg: "the chat is not in the list" });
+		await row.click();
+		await browser.waitUntil(async () => (await browser.$(".lva-messages").getText()).includes("1871"), { timeout: 20000, timeoutMsg: "the past chat was not shown" });
+		await browser.$(".lva-past-open").waitForExist({ reverse: true, timeout: 10000 });
+
+		// Its file is in the plugin's folder, and goes when it is deleted.
+		const kept = () =>
+			browser.executeObsidian(async ({ app }) => {
+				const list = await app.vault.adapter.list(`${app.vault.configDir}/plugins/local-vault-agent/chats`);
+				return list.files.filter((f) => /\/chat-[\w-]+\.json$/.test(f)).length;
+			});
+		const before = await kept();
+		expect(before).toBeGreaterThan(0);
+		await browser.$(".lva-header [aria-label='New chat']").click();
+		await browser.$(".lva-header [aria-label='Past chats']").click();
+		await row.waitForExist({ timeout: 20000 });
+		const remove = browser.$("//div[contains(@class,'lva-past-row') and contains(.,'zanzibar')]//button[contains(@class,'lva-past-delete')]");
+		await remove.click();
+		expect(await kept()).toBe(before);
+		await remove.click();
+		await row.waitForExist({ reverse: true, timeout: 20000 });
+		expect(await kept()).toBe(before - 1);
+		await browser.keys("Escape");
+		expect(mock.chats.length).toBe(chats + 1);
+	});
+
 	it("the settings page renders, with the provider and the report button", async function () {
 		await browser.executeObsidian(({ app }) => {
 			const setting = (app as unknown as { setting: { open(): void; openTabById(id: string): void } }).setting;

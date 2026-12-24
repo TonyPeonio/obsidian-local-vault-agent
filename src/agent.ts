@@ -703,7 +703,7 @@ export function outlineDrift(then: Set<string>, now: Iterable<string>): { text: 
 	return { text: parts.join(" "), changes: added.length + removed.length };
 }
 
-export function newConversation(): Conversation {
+export function newConversation(): Conversation & { id: string } {
 	return { id: `chat-${Date.now().toString(36)}`, messages: [], approveAll: false };
 }
 

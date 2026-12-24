@@ -45,7 +45,8 @@ message that fails because there is no server or no model leads to the setup che
 | *(chat only)* `/garden-checks` | Lists the checks of `/garden` and which of them you turned off. Turn one off by saying so in the chat ("I don't care about orphan notes"), and on again with "check orphans again" |
 | *(chat only)* `/garden-restore` | Brings back the suggestions of `/garden` you turned down; the folder renames it learned are kept |
 | Check this note | The same checks for the open note only: its broken links, names it mentions without a link, whether it is an orphan (and where its home would be), a stub or a copy of another note (`/check`). No model; writes nothing itself. Also in the right-click menu of a note, and *Check this folder* in the menu of a folder |
-| *(chat only)* `/new` | Starts a new chat, like the **New chat** button |
+| *(chat only)* `/new` | Starts a new chat, like the **New chat** button. The one you leave goes into the list of past chats |
+| Open a past chat | The chats you left, newest first: open one to read it or to go on with it (`/chats`) |
 | *(chat only)* `/help` | What the agent can do, how mentions work, and the commands, sorted by whether they need the model. The answer is a message of the chat and is still there after a restart |
 | Rebuild semantic index | Re-embeds every note from scratch (`/index`) |
 | Rebuild note gists | Regenerates the one-sentence gist of every note (`/gists`) |
@@ -337,6 +338,19 @@ how many and offers **Undo these changes**: each applied change was a complete, 
 the button takes the whole message back. There is no separate backup folder: the change history
 holds the text every change replaced.
 
+**Asking again.** The pencil under your last question, or the up arrow in an empty message box, puts
+the question back into the box. Correct it and send it: the new answer takes the place of the old
+one, and the model does not read the first attempt. Until you send it nothing changes, and *Cancel*
+or Escape leaves everything as it was. Changes the first attempt made to your notes stay; the line
+above the box says so, and `/undo-all` takes them back. It is there for the last question only, and
+not when a picture came with it or when a `/find` or another command was answered after it.
+
+**Keeping an answer.** Three buttons under every answer: **Copy**, **Insert at cursor** (into the note
+open beside the chat), and **Save as a new note**. The last makes a note named after your question,
+with the question as a quote and the answer with its links below it. It shows the diff first, like
+every note the plugin writes, puts the note where Obsidian puts new ones (*Settings → Files and links
+→ Default location for new notes*), and opens it. A name that is taken gets a number.
+
 **Paragraph citations.** Under an answer drawn from notes, a *Passages* line links the exact
 paragraphs it used: the ones it quotes, the transcript paragraphs whose `[m:ss]` it names, or the
 ones it paraphrases closely. A paragraph that already has a block id is linked as
@@ -463,7 +477,7 @@ some words: shows the matching passages of your notes), `/said` (and some words:
 said in your recorded lectures, with Lecture Companion), `/garden`,
 `/garden-forget`, `/garden-restore`, `/garden-checks` (which checks of `/garden` are on),
 `/check` (the checks of `/garden` for the open note only), `/concepts`, `/related` (the notes
-closest to the open note), `/history`, `/review`, `/undo`, `/undo-all`, `/new` and `/help`. These ask the chat model
+closest to the open note), `/history`, `/review`, `/undo`, `/undo-all`, `/new`, `/chats` and `/help`. These ask the chat model
 and are as slow as a reply: `/reformat`, `/summarize`, `/edit`, `/daily`, `/quiz` and `/gists` (which
 works through every note in the background). `/index` uses the embedding model, in the background.
 `/help` shows the same three groups; its answer is a message of the chat like any other, saved with
@@ -490,7 +504,18 @@ and the answer to a mistyped command say is read by the model with your next mes
 message still counts as the first question of the chat (see *Search before the first reply*). The header has a **Copy conversation** button that copies the whole chat,
 including tool calls and results, as markdown. The footer shows index and gist status and the
 context used by the last model call. The chat is saved and restored when you reopen the panel or
-restart Obsidian; **New chat** clears it.
+restart Obsidian.
+
+**Past chats.** **New chat** puts the chat you leave into a list, which the button with the clock
+opens (also `/chats` and the command *Open a past chat*). It has the newest first, with the first
+thing you asked as the title, and a filter that looks at what you asked in the whole chat. Opening
+one shows it as it was, with its cards and Undo buttons, and your next message goes on with it; the
+chat that was on screen joins the list. A long chat that outgrew what the model can read has lost
+its beginning, here as on screen. While a reply is being written no other chat is opened. A chat
+without a message of yours (only `/help` or `/find`) is not kept. The last 100 are kept; *Settings →
+Past chats to keep* offers none, 20, 100 or 500. Each can be deleted from the list, or all at once,
+after a second click. They are files in the plugin's folder in your vault, so whatever syncs or
+backs up that folder has them too.
 
 **While a reply is written.** The footer says what the turn is doing: *Loading the model…* (when
 Ollama does not have it in memory yet), *Reading about 11k tokens…*, *Thinking…* or *Writing… about

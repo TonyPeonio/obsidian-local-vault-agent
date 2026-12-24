@@ -2,12 +2,13 @@ import { chatModelOptions } from "./model-picker";
 import { sameModel } from "./ollama";
 import { ItemView, MarkdownRenderer, Notice, WorkspaceLeaf, setIcon } from "obsidian";
 import type LocalVaultAgentPlugin from "./main";
-import { GROUNDING_PREFIX, QUESTION_CONTINUE_TEXT, QUESTION_FOLLOW_THROUGH_TEXT, isAgentLine, newConversation, type Conversation } from "./agent";
+import { GROUNDING_PREFIX, QUESTION_CONTINUE_TEXT, QUESTION_FOLLOW_THROUGH_TEXT, isAgentLine, newConversation, ownWords, type Conversation } from "./agent";
 import { unattendedWrites } from "./approval";
 import { recordOutcomes, restoredCards, type ToolOutcome } from "./chat-restore";
 import type { Lease } from "./busy";
 import { MAX_IMAGES_PER_MESSAGE, attachmentName, checkImage, withImages, type ReadImage } from "./composer-images";
 import { ComposerSuggest } from "./composer-suggest";
+import { changesSince, lastQuestion, questionText } from "./edit-question";
 import { checkLabel, parseCheckRequest, type GardenCheck } from "./garden-checks";
 import type { GardenFix, GardenReport } from "./gardener";
 import { addLinksLabel, type OrphanHome, type OrphanProposal } from "./orphan-homes";
@@ -66,6 +67,10 @@ export class AgentView extends ItemView {
 	private approveAllEl!: HTMLElement;
 	private approveAllText!: HTMLElement;
 	private approveAllShown: "chat" | "setting" | null = null;
+	/** The question being edited, and what stood in the message box before; null when none is. */
+	private editing: { message: ChatMessage; draft: string } | null = null;
+	private editBar!: HTMLElement;
+	private editText!: HTMLElement;
 	/** The bar that names a scheduled job while it runs, with "Stop". */
 	private jobBarEl!: HTMLElement;
 	private jobBarText!: HTMLElement;
@@ -144,6 +149,9 @@ export class AgentView extends ItemView {
 		const newChat = header.createEl("button", { cls: "clickable-icon lva-icon-btn", attr: { "aria-label": t("view.newChat") } });
 		setIcon(newChat, "plus");
 		newChat.addEventListener("click", () => this.resetConversation());
+		const pastChats = header.createEl("button", { cls: "clickable-icon lva-icon-btn", attr: { "aria-label": t("view.pastChats") } });
+		setIcon(pastChats, "history");
+		pastChats.addEventListener("click", () => void this.plugin.showPastChats(this));
 		const copyChat = header.createEl("button", { cls: "clickable-icon lva-icon-btn", attr: { "aria-label": t("view.copyChat") } });
 		setIcon(copyChat, "clipboard-copy");
 		copyChat.addEventListener("click", () => {
@@ -234,6 +242,16 @@ export class AgentView extends ItemView {
 		});
 		this.syncJobBar();
 
+		// The last question is being edited: says what sending it does, with a way out.
+		this.editBar = root.createDiv({ cls: "lva-job-bar", attr: { role: "status" } });
+		setIcon(this.editBar.createSpan({ cls: "lva-job-bar-icon" }), "pencil");
+		this.editText = this.editBar.createSpan({ cls: "lva-job-bar-text" });
+		this.editBar.createEl("button", { cls: "lva-chip", text: t("view.edit.cancel") }).addEventListener("click", () => {
+			this.cancelEdit();
+			this.inputEl.focus();
+		});
+		this.editBar.hide();
+
 		// Pictures pasted or dropped into the message box wait here until the message is sent.
 		this.pendingEl = root.createDiv({ cls: "lva-pending" });
 		this.pendingEl.hide();
@@ -265,6 +283,13 @@ export class AgentView extends ItemView {
 			if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
 				e.preventDefault();
 				void this.submit();
+			} else if (e.key === "Escape" && this.editing) {
+				e.preventDefault();
+				this.cancelEdit();
+			} else if (e.key === "ArrowUp" && !this.inputEl.value && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+				// As in a terminal: the last question again, to correct it.
+				this.beginEdit();
+				if (this.editing) e.preventDefault();
 			}
 		});
 		this.inputEl.addEventListener("input", () => this.autoGrow());
@@ -345,6 +370,7 @@ export class AgentView extends ItemView {
 	 * no way back.
 	 */
 	prefill(text: string, keepDraft = false): void {
+		this.cancelEdit();
 		this.inputEl.value = keepDraft ? withDraft(text, this.inputEl.value) : text;
 		this.autoGrow();
 		this.inputEl.focus();
@@ -478,15 +504,17 @@ export class AgentView extends ItemView {
 		this.plugin.saveChat(this.conversation.messages, this.conversation.id, this.usage);
 	}
 
-	private async renderHistory(messages: ChatMessage[]): Promise<void> {
+	private async renderHistory(messages: ChatMessage[], note = t("view.restored")): Promise<void> {
+		const chat = this.conversation;
 		for (let i = 0; i < messages.length; i++) {
+			// Another chat took its place while this one was being drawn.
+			if (this.conversation !== chat) return;
 			const m = messages[i];
 			if (m.role === "user") {
 				if (isAgentLine(m.content)) {
 					this.messagesEl.createDiv({ cls: "lva-msg lva-note", text: "(auto-continued)" });
 				} else {
-					const user = this.messagesEl.createDiv({ cls: "lva-msg lva-user" });
-					user.createDiv({ cls: "lva-bubble", text: m.content.split("\n\n(The user attached")[0] });
+					this.userBubble(m.content.split("\n\n(The user attached")[0]);
 				}
 			} else if (m.role === "assistant") {
 				const root = this.messagesEl.createDiv({ cls: "lva-msg lva-assistant" });
@@ -512,7 +540,7 @@ export class AgentView extends ItemView {
 					await this.renderMarkdown(m.content, bubble);
 					// Only a reply of the model, as during the session: one the plugin wrote itself (a quiz step, `/help`, `/garden`) never had playable times.
 					if (modelTurn(messages, i)) this.playableTimestamps([bubble], this.turnNotes(messages, i));
-					addAnswerActions(this, root, m.content);
+					addAnswerActions(this, root, m.content, askedBefore(messages, i));
 					if (m.quick) addLookFurther(this, root, askedBefore(messages, i));
 				}
 				// Each card as it ended: failed calls red, a call the turn never finished marked as stopped,
@@ -530,23 +558,65 @@ export class AgentView extends ItemView {
 				if (found) renderFound(this, root, found);
 			}
 		}
-		this.messagesEl.createDiv({ cls: "lva-msg lva-note", text: t("view.restored") });
+		if (this.conversation !== chat) return;
+		this.messagesEl.createDiv({ cls: "lva-msg lva-note", text: note });
+		this.offerEdit();
 	}
 
 	private resetConversation(): void {
+		this.leaveConversation(newConversation(), null);
+		this.renderWelcome();
+		this.inputEl.focus();
+	}
+
+	/** Puts the chat on screen away into the list of past chats, and an empty panel in its place, for `next`. */
+	private leaveConversation(next: Conversation, usage: UsageInfo | null): void {
+		this.cancelEdit();
 		this.stop();
 		this.quiz = null;
 		this.quizSources.clear();
-		this.asides = [];
-		void this.plugin.clearChat();
-		this.conversation = newConversation();
+		this.flushAsides();
+		recordOutcomes(this.conversation.messages, this.outcomes);
+		this.plugin.leaveChat(this.conversation.messages, this.chatId, this.usage);
+		this.conversation = next;
 		this.syncApproveAll();
-		this.usage = null;
+		this.usage = usage;
 		this.messagesEl.empty();
 		this.follow.jump();
 		this.syncJump();
-		this.renderWelcome();
+	}
+
+	/** The id of the chat on screen. */
+	get chatId(): string {
+		const id = this.conversation.id ?? newConversation().id;
+		this.conversation.id = id;
+		return id;
+	}
+
+	/** Shows a past chat in place of the one on screen, which joins the list. False when it cannot be shown now. */
+	async openPastChat(id: string): Promise<boolean> {
+		if (this.restored) await this.restored;
+		if (id === this.conversation.id) return true;
+		const chat = await this.plugin.openPastChat(id);
+		if (!chat) {
+			new Notice(t("past.gone"));
+			return false;
+		}
+		// Asked last, right before the change: a reply may have begun while the file was read.
+		if (this.running || this.gardening || this.quizBusy) {
+			new Notice(t("past.busy"));
+			return false;
+		}
+		this.leaveConversation({ id: chat.id, messages: chat.messages, approveAll: false }, chat.usage ?? null);
+		this.plugin.takeUpChat(chat);
+		// A message sent while it is being drawn waits for it, as after a restart.
+		const date = new Date(chat.time ?? Date.now()).toLocaleDateString();
+		this.restored = this.renderHistory(chat.messages, t("view.past.restored", { date })).catch((err: unknown) => log.warn(`The past chat could not be drawn: ${err instanceof Error ? err.message : String(err)}`));
+		await this.restored;
+		this.updateStatus();
+		this.scrollToBottom(true);
 		this.inputEl.focus();
+		return true;
 	}
 
 	private autoGrow(): void {
@@ -885,6 +955,9 @@ export class AgentView extends ItemView {
 			case "new":
 				this.resetConversation();
 				break;
+			case "chats":
+				await this.plugin.showPastChats(this);
+				break;
 			case "gists":
 				new Notice("Regenerating gists in the background…");
 				void this.plugin.gists.syncAll(true);
@@ -966,8 +1039,7 @@ export class AgentView extends ItemView {
 	private async appendExchange(userText: string, markdown: string, about = false): Promise<HTMLElement> {
 		if (this.restored) await this.restored;
 		this.messagesEl.querySelector(".lva-welcome")?.remove();
-		const user = this.messagesEl.createDiv({ cls: "lva-msg lva-user" });
-		user.createDiv({ cls: "lva-bubble", text: userText });
+		this.userBubble(userText);
 		const root = this.messagesEl.createDiv({ cls: "lva-msg lva-assistant" });
 		await this.renderMarkdown(markdown, root.createDiv({ cls: "lva-bubble lva-markdown" }));
 		// History must start with a user message, hence the pair.
@@ -1011,7 +1083,7 @@ export class AgentView extends ItemView {
 	/** Draws a `/find` and its reply at the end of the chat. */
 	private async showFind(userText: string, reply: string, found: FoundBlock | null): Promise<void> {
 		this.messagesEl.querySelector(".lva-welcome")?.remove();
-		this.messagesEl.createDiv({ cls: "lva-msg lva-user" }).createDiv({ cls: "lva-bubble", text: userText });
+		this.userBubble(userText);
 		await this.drawFind(this.messagesEl.createDiv({ cls: "lva-msg lva-assistant" }), reply, found);
 		this.scrollToBottom(true);
 	}
@@ -1050,7 +1122,7 @@ export class AgentView extends ItemView {
 		const answer: ChatMessage = { role: "assistant", content: reply, aside: true };
 		if (said) answer.said = said;
 		this.messagesEl.querySelector(".lva-welcome")?.remove();
-		this.messagesEl.createDiv({ cls: "lva-msg lva-user" }).createDiv({ cls: "lva-bubble", text: user.content });
+		this.userBubble(user.content);
 		await this.drawSaid(this.messagesEl.createDiv({ cls: "lva-msg lva-assistant" }), reply, said);
 		this.scrollToBottom(true);
 		this.keepAside([user, answer]);
@@ -1312,8 +1384,12 @@ export class AgentView extends ItemView {
 		// A picture alone is a question too.
 		const text = this.inputEl.value.trim() || (images.length ? t(images.length === 1 ? "view.image.question" : "view.image.question.many") : "");
 		if (!text) return;
-		this.inputEl.value = "";
+		const editing = this.editing;
+		// What was being typed before the question was edited is there again.
+		this.inputEl.value = this.endEdit() ?? "";
 		this.autoGrow();
+		// A command typed instead is a command: the question stays.
+		if (editing && !parseSlash(text)) this.takeBack(editing.message);
 		if (images.length) {
 			this.pendingImages = [];
 			this.renderPending();
@@ -1452,15 +1528,17 @@ export class AgentView extends ItemView {
 			progress();
 		};
 		let ticker: number | null = null;
+		/** The chat the message belongs to, once the turn has begun. */
+		let asked: Conversation | null = null;
 
 		// From here to the `finally` that gives the gate back, everything is inside the try: a
 		// lease that leaked would leave the chat refusing messages until Obsidian is restarted.
 		try {
 			this.messagesEl.querySelector(".lva-welcome")?.remove();
 			this.setSendState(true);
+			asked = this.conversation;
 			ticker = window.setInterval(progress, 1000);
-			const user = this.messagesEl.createDiv({ cls: "lva-msg lva-user" });
-			user.createDiv({ cls: "lva-bubble", text });
+			const user = this.userBubble(text);
 			const noted = attach ? await attachMentions(text, this.plugin.vault, this.plugin.settings.maxToolResultChars * 2) : { message: text, attached: [] as string[] };
 			const attached = noted.attached;
 			let message = noted.message;
@@ -1603,19 +1681,21 @@ export class AgentView extends ItemView {
 			lease.release();
 			this.lease = null;
 			if (ticker !== null) window.clearInterval(ticker);
+			// "New chat" stopped it: what is on screen by now is another chat, which this says nothing about.
+			const left = asked !== null && asked !== this.conversation;
 			// Nothing is left to stop.
 			shown.enough?.remove();
 			if (lease.stopped) {
 				// What was being drawn when Stop was pressed is left as it is, not as if it were still coming.
 				live.turn?.abandon();
 				this.offerPartialUndo(made);
-				this.messagesEl.createDiv({ cls: "lva-msg lva-note", text: t("view.stopped") });
+				if (!left) this.messagesEl.createDiv({ cls: "lva-msg lva-note", text: t("view.stopped") });
 			}
 			// How it went: the wait for the first words, the speed, the size of the prompt.
 			const summary = tp.summary(Date.now());
 			const stats = summaryText(summary);
 			// Not announced: a screen reader has just been given the reply itself.
-			if (stats) this.messagesEl.createDiv({ cls: "lva-stats", text: stats, attr: { "aria-live": "off" } });
+			if (stats && !left) this.messagesEl.createDiv({ cls: "lva-stats", text: stats, attr: { "aria-live": "off" } });
 			// Numbers only in the log, never what was asked or answered.
 			log.info(`Turn ${lease.stopped ? "stopped" : failed ? "failed" : "finished"}: ${calls} tool calls, ${summary.steps} model calls${stats ? `, ${stats}` : ` in ${formatDuration(summary.totalMs)}`}`);
 			if (!lease.stopped) this.notifyIfAway(summary.totalMs, failed);
@@ -1625,6 +1705,7 @@ export class AgentView extends ItemView {
 			const notes = replies.length > 0 ? this.turnNotes(this.conversation.messages, this.conversation.messages.length - 1) : [];
 			this.flushAsides();
 			this.saveChat();
+			this.offerEdit();
 			// Once, when every reply of the turn is drawn: not while it streams.
 			if (replies.length > 0) void Promise.all(replies.map((r) => r.drawn())).then((bubbles) => this.playableTimestamps(bubbles, notes));
 			void this.plugin.checkPlacementOnce();
@@ -1761,9 +1842,78 @@ export class AgentView extends ItemView {
 		this.scrollToBottom();
 	}
 
+	/** Draws what the user wrote. The question before it is no longer the last, so it can no longer be edited. */
+	private userBubble(text: string): HTMLElement {
+		this.endEdit();
+		this.messagesEl.querySelector(".lva-edit")?.remove();
+		const el = this.messagesEl.createDiv({ cls: "lva-msg lva-user" });
+		el.createDiv({ cls: "lva-bubble", text });
+		return el;
+	}
+
+	/** The last question on screen, when it is also the one of the conversation that can be edited. */
+	private editable(): { message: ChatMessage; el: HTMLElement } | null {
+		const message = this.conversation.messages[lastQuestion(this.conversation.messages)];
+		const drawn = this.messagesEl.querySelectorAll<HTMLElement>(".lva-user");
+		const el = drawn[drawn.length - 1];
+		return message && el && el.querySelector(".lva-bubble")?.textContent?.trim() === questionText(message) ? { message, el } : null;
+	}
+
+	/** Puts the pencil under the last question, once its turn is over. */
+	private offerEdit(): void {
+		const last = this.editable();
+		if (!last || last.el.querySelector(".lva-edit")) return;
+		const btn = last.el.createEl("button", { cls: "clickable-icon lva-icon-btn lva-edit", attr: { "aria-label": t("view.edit") } });
+		setIcon(btn, "pencil");
+		btn.addEventListener("click", () => this.beginEdit());
+	}
+
+	/** The last question goes into the message box. Nothing of the chat changes before it is sent again. */
+	private beginEdit(): void {
+		if (this.editing || this.running || this.gardening || this.quizBusy || this.quiz) return;
+		const last = this.editable();
+		if (!last) return;
+		this.editing = { message: last.message, draft: this.inputEl.value };
+		this.inputEl.value = questionText(last.message);
+		const messages = this.conversation.messages;
+		const made = changesSince(messages, messages.indexOf(last.message)).filter((id) => {
+			const change = this.plugin.undo.byId(id);
+			return change !== undefined && !change.undone && change.chat === this.conversation.id;
+		}).length;
+		this.editText.setText(made > 0 ? `${t("view.edit.on")} ${t(made === 1 ? "view.edit.change" : "view.edit.changes", { n: made })}` : t("view.edit.on"));
+		this.editBar.show();
+		this.autoGrow();
+		this.inputEl.focus();
+	}
+
+	/** Ends the editing; returns what was being typed before it, or null when nothing was being edited. */
+	private endEdit(): string | null {
+		if (!this.editing) return null;
+		const { draft } = this.editing;
+		this.editing = null;
+		this.editBar.hide();
+		return draft;
+	}
+
+	private cancelEdit(): void {
+		const draft = this.endEdit();
+		if (draft === null) return;
+		this.inputEl.value = draft;
+		this.autoGrow();
+	}
+
+	/** Takes the last question and all that followed it out of the chat, to be asked in its new form. */
+	private takeBack(message: ChatMessage): void {
+		const last = this.editable();
+		if (last?.message !== message) return;
+		this.conversation.messages.splice(this.conversation.messages.indexOf(message));
+		while (last.el.nextSibling) last.el.nextSibling.remove();
+		last.el.remove();
+	}
+
 	private addUser(text: string): void {
 		this.messagesEl.querySelector(".lva-welcome")?.remove();
-		this.messagesEl.createDiv({ cls: "lva-msg lva-user" }).createDiv({ cls: "lva-bubble", text });
+		this.userBubble(text);
 		this.scrollToBottom(true);
 	}
 
@@ -1993,6 +2143,11 @@ export class AgentView extends ItemView {
 	}
 
 	/** Puts `text` at the cursor (over the selection) of the note the user was last in; the chat has the focus when this is clicked. */
+	/** An answer as a new note, with the question it answers. */
+	saveAnswer(question: string, answer: string): Promise<void> {
+		return this.plugin.saveAnswer(question, answer, this.chatId, this.conversation.messages.length);
+	}
+
 	insertAtCursor(text: string): void {
 		const view = this.plugin.activeEditorView();
 		if (!view) {
@@ -2146,7 +2301,7 @@ class TurnRenderer {
 			// The whole reply, rendered once more as one text; what is on screen and already matches stays (and keeps a selection).
 			const text = this.content;
 			await this.enqueue(() => this.stream.finish(text));
-			addAnswerActions(this.view, this.root, this.content);
+			addAnswerActions(this.view, this.root, this.content, this.view.questionOf(message));
 			if (message.quick) addLookFurther(this.view, this.root, this.view.questionOf(message));
 			// innerText, not textContent: one block per line, as it is read on screen.
 			this.view.announce(this.contentEl.innerText);
@@ -2207,9 +2362,9 @@ class TurnRenderer {
 	}
 }
 
-/** The user's question that the message at `at` answers. */
+/** The user's question that the message at `at` answers, without the notes and pictures attached to it. */
 function askedBefore(messages: ChatMessage[], at: number): string {
-	for (let i = at - 1; i >= 0; i--) if (messages[i].role === "user" && !messages[i].nudge && !messages[i].aside) return messages[i].content;
+	for (let i = at - 1; i >= 0; i--) if (messages[i].role === "user" && !messages[i].nudge && !messages[i].aside) return ownWords(messages[i].content).trim();
 	return "";
 }
 
@@ -2227,7 +2382,7 @@ function addLookFurther(view: AgentView, root: HTMLElement, question: string): v
 }
 
 /** Copy and "Insert at cursor" under an answer. */
-function addAnswerActions(view: AgentView, root: HTMLElement, content: string): void {
+function addAnswerActions(view: AgentView, root: HTMLElement, content: string, question: string): void {
 	const actions = root.createDiv({ cls: "lva-actions" });
 	const copy = actions.createEl("button", { cls: "clickable-icon lva-icon-btn", attr: { "aria-label": t("view.copy") } });
 	setIcon(copy, "copy");
@@ -2238,6 +2393,13 @@ function addAnswerActions(view: AgentView, root: HTMLElement, content: string): 
 	const insert = actions.createEl("button", { cls: "clickable-icon lva-icon-btn", attr: { "aria-label": t("view.insert") } });
 	setIcon(insert, "file-input");
 	insert.addEventListener("click", () => view.insertAtCursor(content));
+	const save = actions.createEl("button", { cls: "clickable-icon lva-icon-btn", attr: { "aria-label": t("view.saveNote") } });
+	setIcon(save, "file-plus");
+	save.addEventListener("click", () => {
+		// One dialog at a time: a double click must not ask twice.
+		save.disabled = true;
+		void view.saveAnswer(question, content).finally(() => (save.disabled = false));
+	});
 }
 
 /**

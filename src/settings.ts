@@ -4,6 +4,7 @@ import { allChecksOn, normalizeChecks, type GardenChecks } from "./garden-checks
 import type { JobId } from "./scheduler";
 import type { Provider } from "./openai";
 import type { OutlineSize } from "./outline";
+import { DEFAULT_PAST_CHATS, normalizePastChats } from "./past-chats";
 import { normalizeReadSpeed, type ReadSpeed } from "./quick";
 import { DEFAULT_PASSAGES, normalizeOutlineSize, normalizePassages, normalizeSlowChanges, normalizeSpeedTest, type SlowChange, type SpeedTest } from "./slow-machine";
 
@@ -89,6 +90,8 @@ export interface LocalVaultAgentSettings {
 	speedTest: SpeedTest | null;
 	/** Answer a question from the passages found alone where the model needs long to read (see quick.ts). */
 	quickAnswers: boolean;
+	/** How many chats left with "New chat" are kept (0: none); see past-chats.ts. */
+	pastChats: number;
 	/** How fast the chat model reads, learned from its replies; null before the first. */
 	readSpeed: ReadSpeed | null;
 }
@@ -161,6 +164,7 @@ export const DEFAULT_SETTINGS: LocalVaultAgentSettings = {
 	slowMachine: [],
 	speedTest: null,
 	quickAnswers: true,
+	pastChats: DEFAULT_PAST_CHATS,
 	readSpeed: null,
 };
 
@@ -192,6 +196,7 @@ export function migrateSettings(data: Partial<LocalVaultAgentSettings> | null): 
 	settings.slowMachine = normalizeSlowChanges(saved.slowMachine);
 	settings.speedTest = normalizeSpeedTest(saved.speedTest);
 	settings.readSpeed = normalizeReadSpeed(saved.readSpeed);
+	settings.pastChats = normalizePastChats(saved.pastChats);
 	// Saved settings from before the setup checklist existed: an install already in use, which
 	// must not get the first-run checklist on upgrade. A new install has no saved data yet.
 	if (data && saved.setupShown === undefined) settings.setupShown = true;
