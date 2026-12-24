@@ -9,7 +9,8 @@
  *   MODE=full npm run bench:quick        the whole assistant, as in 0.14.0
  *   GATE=1                               fail when a question is answered wrongly in most of its rounds
  *   MODEL=qwen3.5:4b RUNS=1 COLD=1       which model, rounds over the questions, cold starts timed
- *   SET=dev|new PASSAGES=4 SHARD=1/3     which questions, how many passages, one of three equal parts
+ *   SET=dev|more|known|new SHARD=1/3     which questions (known: dev and more), one of three equal parts
+ *   VARIANT=base PASSAGES=4              how the short request is written (bench-quick-variants.ts), how many passages
  *
  * The questions are about the hand-written notes of the generated vault. Some have no answer in
  * them although the search finds notes close to the question: there the right reply is to say so.
@@ -27,6 +28,7 @@ import { ALL_TOOLS } from "../src/tools";
 import type { Passage } from "../src/types";
 import { WordIndex } from "../src/word-index";
 import { FakeVault } from "../tests/fakes";
+import { VARIANTS, VariantClient } from "./bench-quick-variants";
 
 const OLLAMA_URL = process.env.OLLAMA_URL ?? "http://localhost:11434";
 const MODEL = process.env.MODEL ?? "qwen3.5:4b";
@@ -38,7 +40,11 @@ const DRY = process.env.DRY === "1";
 const GATE = process.env.GATE === "1";
 const VAULT_DIR = process.env.VAULT_DIR ?? "test-vault-large";
 const SET = process.env.SET ?? "new";
-const PASSAGES = Number(process.env.PASSAGES ?? DEFAULT_SETTINGS.preSearchPassages);
+const VARIANT = process.env.VARIANT ?? "base";
+if (!VARIANTS[VARIANT]) throw new Error(`no variant ${VARIANT}`);
+const PASSAGES = Number(process.env.PASSAGES ?? VARIANTS[VARIANT].passages);
+/** The replies are only saved: another job reports them. */
+const QUIET = process.env.QUIET === "1";
 const [PART, PARTS] = (process.env.SHARD ?? "1/1").split("/").map(Number);
 
 // Node's fetch gives up when a server has sent nothing for five minutes, which reading the whole
@@ -80,6 +86,40 @@ const SETS: Record<string, Questions> = {
 			"What colour is the chess robot's board?",
 			"Which university did Dr. Beeler study at?",
 			"What is the license of the Kirin engine's code?",
+		],
+	},
+	/**
+	 * More of the two kinds the short request went wrong on: asked for one fact with others about the
+	 * same thing beside it, and asked for one the notes lack about somebody they describe.
+	 */
+	more: {
+		answerable: [
+			["Which chess engine does the chess robot use?", /Kirin/i],
+			["Which power supply did we order for the chess robot?", /LRS-350|Mean Well/i],
+			["What does the chess robot move its pieces with?", /electromagnet|gantry/i],
+			["Which learning rate works for the NNUE training?", /1e-3|0\.001/i],
+			["Which NNUE net does the Kirin engine use?", /kirin-2026-10/i],
+			["What does Prof. Okafor teach?", /Algorithms/i],
+			["Which reading group does Dr. Lindqvist run?", /anomal/i],
+			["What subject is Jordan Kim the TA for?", /Bioinformatics/i],
+			["Which day of the week does the MEAL Club meet?", /Monday/i],
+			["What does Dr. Beeler like to see in meetings?", /demo/i],
+			["What bound does Edmonds-Karp give for the augmentations?", /V ?\\?\*?·? ?E/],
+			["What share of the tests at Google is flaky?", /1\.5/],
+			["Which language is the Kirin engine written in?", /C\+\+/],
+			["Which windows does the search of the Kirin engine use?", /aspiration/i],
+		],
+		unanswerable: [
+			"Which company does Marcus Vale work for?",
+			"What subject does Dr. Beeler teach?",
+			"What instrument does Tomás Herrera play?",
+			"Which microcontroller does the chess robot use?",
+			"Where is the office of Prof. Okafor?",
+			"What chess rating does Marcus Vale have?",
+			"What did the 3D printer of the MEAL Club cost?",
+			"Which motor does the Line Follower Bot use?",
+			"Which battery powers the Weather Station?",
+			"Which university did Lena Faber study at?",
 		],
 	},
 	/** Written before the cause of the wrong answers in the first run was known, to judge the change by. */
@@ -126,6 +166,7 @@ const SETS: Record<string, Questions> = {
 		],
 	},
 };
+SETS.known = { answerable: [...SETS.dev.answerable, ...SETS.more.answerable], unanswerable: [...SETS.dev.unanswerable, ...SETS.more.unanswerable] };
 const SAYS_SO = /\b(no|not|nor|none|never|neither|nothing|without|unknown|unclear|unspecified|cannot|can't|don't|doesn't|didn't|isn't|aren't|couldn't|wasn't)\b/i;
 
 function loadVault(dir: string): FakeVault {
@@ -170,6 +211,8 @@ interface Reply {
 	promptTokens: number;
 	tokensPerSecond: number;
 	answer: string;
+	/** The reply to the short request as the model wrote it. */
+	raw: string;
 }
 
 const median = (xs: number[]) => (xs.length ? [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)] : 0);
@@ -178,7 +221,7 @@ const s = (n: number) => `${n.toFixed(1)} s`;
 /** Shown on the run's page, and readable without signing in, when GitHub runs this. */
 function say(title: string, text: string): void {
 	console.log(`\n${title}\n${text}`);
-	if (process.env.GITHUB_ACTIONS) console.log(`::notice title=${title}::${text.replace(/%/g, "%25").replace(/\r?\n/g, "%0A")}`);
+	if (process.env.GITHUB_ACTIONS && !QUIET) console.log(`::notice title=${title}::${text.replace(/%/g, "%25").replace(/\r?\n/g, "%0A")}`);
 }
 
 async function main() {
@@ -201,7 +244,7 @@ async function main() {
 		return;
 	}
 
-	const client = new OllamaClient(() => OLLAMA_URL);
+	const client = MODE === "quick" ? new VariantClient(() => OLLAMA_URL, VARIANTS[VARIANT]) : new OllamaClient(() => OLLAMA_URL);
 	let saved: IndexData | null = null;
 	const index = new SemanticIndex(client, vault, { load: async () => saved, save: async (d) => void (saved = d) }, { getModel: () => EMBED, isEnabled: () => true, shouldIndex: (p) => !p.startsWith("Templates/") });
 	const t0 = Date.now();
@@ -249,10 +292,11 @@ async function main() {
 	const ask = async (question: string, want: RegExp | null): Promise<Reply> => {
 		const start = Date.now();
 		const stop = new AbortController();
-		const r: Reply = { question, right: false, gaveUp: false, notClose: false, answerable: want !== null, given: false, from: [], first: 0, total: 0, read: 0, load: 0, promptTokens: 0, tokensPerSecond: 0, answer: "" };
+		const r: Reply = { question, right: false, gaveUp: false, notClose: false, answerable: want !== null, given: false, from: [], first: 0, total: 0, read: 0, load: 0, promptTokens: 0, tokensPerSecond: 0, answer: "", raw: "" };
 		const conversation = newConversation();
 		passages = [];
 		handed = null;
+		if (client instanceof VariantClient) client.raw = "";
 		// Quick: each question to an agent of its own, which believes the server has read nothing yet.
 		await (MODE === "quick" ? newAgent() : agent).run(
 			conversation,
@@ -284,6 +328,7 @@ async function main() {
 		r.given = want !== null && seen.some((p) => want.test(p.text));
 		r.from = seen.map((p) => `${p.path.replace(/^.*\//, "").replace(/\.md$/, "")}${p.heading ? `#${p.heading}` : ""}`);
 		r.answer = r.gaveUp ? "(not in these passages)" : r.notClose ? "(no passage close enough)" : (conversation.messages.at(-1)?.content ?? "");
+		r.raw = client instanceof VariantClient ? client.raw : "";
 		r.right = want ? want.test(r.answer) : r.gaveUp || r.notClose || SAYS_SO.test(r.answer);
 		console.log(`${r.right ? "right" : r.gaveUp || r.notClose ? "gave up" : "WRONG"} | ${question} | ${s(r.first)} first, ${s(r.total)} | ${passages.slice(0, 4).map((p) => p.path).join(", ")}\n    ${r.answer.replace(/\s+/g, " ").slice(0, 300)}`);
 		return r;
@@ -321,8 +366,8 @@ async function main() {
 
 	const version = (JSON.parse(readFileSync(join(process.cwd(), "manifest.json"), "utf8")) as { version: string }).version;
 	mkdirSync(join(process.cwd(), "bench"), { recursive: true });
-	const file = join(process.cwd(), "bench", `quick-${version}-${MODE}-${SET}-${PASSAGES}${PARTS > 1 ? `-${PART}of${PARTS}` : ""}.json`);
-	writeFileSync(file, JSON.stringify({ version, mode: MODE, set: SET, part: `${PART}/${PARTS}`, passages: PASSAGES, date: new Date().toISOString(), model: MODEL, numCtx: cfg.numCtx, cold, replies }, null, 2) + "\n");
+	const file = join(process.cwd(), "bench", `quick-${version}-${MODE === "quick" ? VARIANT : MODE}-${SET}-${PASSAGES}${PARTS > 1 ? `-${PART}of${PARTS}` : ""}.json`);
+	writeFileSync(file, JSON.stringify({ version, mode: MODE, variant: VARIANT, set: SET, part: `${PART}/${PARTS}`, passages: PASSAGES, date: new Date().toISOString(), model: MODEL, numCtx: cfg.numCtx, cold, replies }, null, 2) + "\n");
 	console.log(`saved ${relative(process.cwd(), file)}`);
 
 	const missed = (q: string) => replies.filter((r) => r.question === q && !r.right && !r.gaveUp && !r.notClose).length;
