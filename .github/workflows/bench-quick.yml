@@ -37,9 +37,18 @@ jobs:
         run: curl -fsSL https://ollama.com/install.sh | sh
       - name: Get the models
         run: |
-          for i in $(seq 30); do curl -sf http://localhost:11434/api/version && break; sleep 1; done
-          ollama pull "$MODEL"
-          ollama pull nomic-embed-text
+          up() { for i in $(seq "$1"); do curl -sf http://localhost:11434/api/version && return 0; sleep 1; done; return 1; }
+          # The installer starts it as a service, which now and then does not come up.
+          if ! up 20; then
+            echo "::warning::Ollama was not running after its installation; starting it here. $(systemctl is-active ollama 2>&1 | head -1)"
+            sudo systemctl stop ollama || true
+            nohup ollama serve > ollama.log 2>&1 &
+            up 60 || { echo "::error::Ollama does not start: $(tail -3 ollama.log | tr '\n' ' ' | cut -c1-400)"; exit 1; }
+          fi
+          for m in "$MODEL" nomic-embed-text; do
+            for try in 1 2 3; do ollama pull "$m" > pull.log 2>&1 && continue 2; sleep 10; done
+            echo "::error::Could not get $m: $(tail -c 300 pull.log | tr '\r\n' '  ')"; exit 1
+          done
       - name: Measure
         env:
           MODE: ${{ matrix.mode }}
