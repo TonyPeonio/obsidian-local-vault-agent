@@ -1,8 +1,12 @@
 name: Quick answers without a graphics card
 
-# scripts/bench-quick.ts on a machine that has none: how long the first word takes and how good the
+# scripts/bench-quick.ts on machines that have none: how long the first word takes and how good the
 # answers are, for the short request of a quick answer and for the whole assistant. The numbers are
 # on the run's page. By hand, or by pushing a branch named bench/…; it never blocks a release.
+#
+# First the questions whose answers the short request was written with, three rounds. Only when none
+# of them goes wrong in most rounds, the others, which nothing was tuned on. These machines differ in
+# speed by a factor of two, so both ways are measured on the same one, with the same questions.
 
 on:
   push:
@@ -12,54 +16,67 @@ on:
 permissions:
   contents: read
 
+env:
+  MODEL: qwen3.5:4b
+
 jobs:
-  bench:
+  known:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        # Two numbers of passages, on the questions of the first run: were the missed answers in what the model was given?
-        include:
-          - { mode: quick, set: dev, passages: 4, shard: 1/1, cold: 1 }
-          - { mode: quick, set: dev, passages: 8, shard: 1/1, cold: 1 }
-    env:
-      MODEL: qwen3.5:4b
+        shard: [1/2, 2/2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/models
+        with:
+          model: ${{ env.MODEL }}
+      - name: Measure
+        env: { MODE: quick, SET: dev, SHARD: "${{ matrix.shard }}", RUNS: "3", COLD: "1", GATE: "1" }
+        run: npm run bench:quick
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: known-${{ strategy.job-index }}
+          path: bench/quick-*.json
+
+  unseen:
+    needs: known
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/6, 2/6, 3/6, 4/6, 5/6, 6/6]
+    env: { SET: new, SHARD: "${{ matrix.shard }}", RUNS: "2", COLD: "1" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/models
+        with:
+          model: ${{ env.MODEL }}
+      - name: Quick answers
+        env: { MODE: quick }
+        run: npm run bench:quick
+      - name: The whole assistant
+        env: { MODE: full }
+        run: npm run bench:quick
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: unseen-${{ strategy.job-index }}
+          path: bench/quick-*.json
+
+  verdict:
+    needs: unseen
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-          cache: npm
-      - run: npm ci
-      - run: node scripts/make-vault.mjs
-      - name: Install Ollama
-        run: curl -fsSL https://ollama.com/install.sh | sh
-      - name: Get the models
-        run: |
-          up() { for i in $(seq "$1"); do curl -sf http://localhost:11434/api/version && return 0; sleep 1; done; return 1; }
-          # The installer starts it as a service, which now and then does not come up.
-          if ! up 20; then
-            echo "::warning::Ollama was not running after its installation; starting it here. $(systemctl is-active ollama 2>&1 | head -1)"
-            sudo systemctl stop ollama || true
-            nohup ollama serve > ollama.log 2>&1 &
-            up 60 || { echo "::error::Ollama does not start: $(tail -3 ollama.log | tr '\n' ' ' | cut -c1-400)"; exit 1; }
-          fi
-          for m in "$MODEL" nomic-embed-text; do
-            for try in 1 2 3; do ollama pull "$m" > pull.log 2>&1 && continue 2; sleep 10; done
-            echo "::error::Could not get $m: $(tail -c 300 pull.log | tr '\r\n' '  ')"; exit 1
-          done
-      - name: Measure
-        env:
-          MODE: ${{ matrix.mode }}
-          SET: ${{ matrix.set }}
-          PASSAGES: ${{ matrix.passages }}
-          SHARD: ${{ matrix.shard }}
-          RUNS: "1"
-          COLD: ${{ matrix.cold }}
-        run: npm run bench:quick
-      - uses: actions/upload-artifact@v4
-        if: always()
+      - uses: actions/download-artifact@v4
         with:
-          name: bench-quick-${{ strategy.job-index }}
-          path: bench/quick-*.json
+          pattern: unseen-*
+          path: results
+      - run: node scripts/bench-quick-verdict.mjs results

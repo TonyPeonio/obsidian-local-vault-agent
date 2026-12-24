@@ -1286,6 +1286,8 @@ export class Agent {
 			let held: string | null = short ? "" : null;
 			const step = new AbortController();
 			const stop = () => step.abort();
+			// Stopped by one of the callbacks just above: a signal that has gone off already calls nobody.
+			if (signal?.aborted) return;
 			signal?.addEventListener("abort", stop);
 			try {
 				response = await client.chat({

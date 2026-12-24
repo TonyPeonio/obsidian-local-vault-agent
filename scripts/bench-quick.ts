@@ -7,6 +7,7 @@
  *   DRY=1 npm run bench:quick            no model: does the search find each answer?
  *   MODE=quick npm run bench:quick       the short request (a question it gives up on ends there)
  *   MODE=full npm run bench:quick        the whole assistant, as in 0.14.0
+ *   GATE=1                               fail when a question is answered wrongly in most of its rounds
  *   MODEL=qwen3.5:4b RUNS=1 COLD=1       which model, rounds over the questions, cold starts timed
  *   SET=dev|new PASSAGES=4 SHARD=1/3     which questions, how many passages, one of three equal parts
  *
@@ -34,6 +35,7 @@ const MODE = process.env.MODE === "full" ? "full" : "quick";
 const RUNS = Number(process.env.RUNS ?? 1);
 const COLD = Number(process.env.COLD ?? 1);
 const DRY = process.env.DRY === "1";
+const GATE = process.env.GATE === "1";
 const VAULT_DIR = process.env.VAULT_DIR ?? "test-vault-large";
 const SET = process.env.SET ?? "new";
 const PASSAGES = Number(process.env.PASSAGES ?? DEFAULT_SETTINGS.preSearchPassages);
@@ -290,7 +292,8 @@ async function main() {
 	const cold: Reply[] = [];
 	for (let i = 0; i < COLD; i++) {
 		await unload();
-		cold.push(await ask(...ANSWERABLE[i % ANSWERABLE.length]));
+		// The last one: the first of the round after it must not find its own request still in memory.
+		cold.push(await ask(...ANSWERABLE[ANSWERABLE.length - 1 - (i % ANSWERABLE.length)]));
 	}
 	const replies: Reply[] = [];
 	for (let run = 0; run < RUNS; run++) {
@@ -321,6 +324,10 @@ async function main() {
 	const file = join(process.cwd(), "bench", `quick-${version}-${MODE}-${SET}-${PASSAGES}${PARTS > 1 ? `-${PART}of${PARTS}` : ""}.json`);
 	writeFileSync(file, JSON.stringify({ version, mode: MODE, set: SET, part: `${PART}/${PARTS}`, passages: PASSAGES, date: new Date().toISOString(), model: MODEL, numCtx: cfg.numCtx, cold, replies }, null, 2) + "\n");
 	console.log(`saved ${relative(process.cwd(), file)}`);
+
+	const missed = (q: string) => replies.filter((r) => r.question === q && !r.right && !r.gaveUp && !r.notClose).length;
+	const often = [...ANSWERABLE.map(([q]) => q), ...UNANSWERABLE].filter((q) => missed(q) * 2 > RUNS);
+	if (GATE && often.length > 0) throw new Error(`answered wrongly in most rounds: ${often.join(" ")}`);
 }
 
 main().catch((err) => {

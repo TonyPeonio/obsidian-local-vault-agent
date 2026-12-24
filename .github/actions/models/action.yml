@@ -1,0 +1,37 @@
+name: Ollama and the models
+description: The project's packages, the generated vault, Ollama, and the models the measurements use.
+
+inputs:
+  model:
+    description: The chat model.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: "24"
+        cache: npm
+    - shell: bash
+      run: npm ci && node scripts/make-vault.mjs
+    - name: Install Ollama
+      shell: bash
+      run: curl -fsSL https://ollama.com/install.sh | sh
+    - name: Get the models
+      shell: bash
+      env:
+        MODEL: ${{ inputs.model }}
+      run: |
+        up() { for i in $(seq "$1"); do curl -sf http://localhost:11434/api/version && return 0; sleep 1; done; return 1; }
+        # The installer starts it as a service, which now and then does not come up.
+        if ! up 20; then
+          echo "::warning::Ollama was not running after its installation; starting it here. $(systemctl is-active ollama 2>&1 | head -1)"
+          sudo systemctl stop ollama || true
+          nohup ollama serve > ollama.log 2>&1 &
+          up 60 || { echo "::error::Ollama does not start: $(tail -3 ollama.log | tr '\n' ' ' | cut -c1-400)"; exit 1; }
+        fi
+        for m in "$MODEL" nomic-embed-text; do
+          for try in 1 2 3; do ollama pull "$m" > pull.log 2>&1 && continue 2; sleep 10; done
+          echo "::error::Could not get $m: $(tail -c 300 pull.log | tr '\r\n' '  ')"; exit 1
+        done
