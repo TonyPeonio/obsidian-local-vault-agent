@@ -15,11 +15,14 @@ permissions:
 jobs:
   bench:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        mode: [quick, full]
+        # Two numbers of passages, on the questions of the first run: were the missed answers in what the model was given?
+        include:
+          - { mode: quick, set: dev, passages: 4, shard: 1/1, cold: 1 }
+          - { mode: quick, set: dev, passages: 8, shard: 1/1, cold: 1 }
     env:
       MODEL: qwen3.5:4b
     steps:
@@ -40,11 +43,14 @@ jobs:
       - name: Measure
         env:
           MODE: ${{ matrix.mode }}
+          SET: ${{ matrix.set }}
+          PASSAGES: ${{ matrix.passages }}
+          SHARD: ${{ matrix.shard }}
           RUNS: "1"
-          COLD: ${{ matrix.mode == 'quick' && '3' || '2' }}
+          COLD: ${{ matrix.cold }}
         run: npm run bench:quick
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: bench-quick-${{ matrix.mode }}
+          name: bench-quick-${{ strategy.job-index }}
           path: bench/quick-*.json

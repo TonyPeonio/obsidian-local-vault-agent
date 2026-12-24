@@ -8,8 +8,9 @@
  *   MODE=quick npm run bench:quick       the short request (a question it gives up on ends there)
  *   MODE=full npm run bench:quick        the whole assistant, as in 0.14.0
  *   MODEL=qwen3.5:4b RUNS=1 COLD=1       which model, rounds over the questions, cold starts timed
+ *   SET=dev|new PASSAGES=4 SHARD=1/3     which questions, how many passages, one of three equal parts
  *
- * The questions are about the hand-written notes of the generated vault. Eight have no answer in
+ * The questions are about the hand-written notes of the generated vault. Some have no answer in
  * them although the search finds notes close to the question: there the right reply is to say so.
  */
 import "../tests/setup";
@@ -34,32 +35,95 @@ const RUNS = Number(process.env.RUNS ?? 1);
 const COLD = Number(process.env.COLD ?? 1);
 const DRY = process.env.DRY === "1";
 const VAULT_DIR = process.env.VAULT_DIR ?? "test-vault-large";
+const SET = process.env.SET ?? "new";
+const PASSAGES = Number(process.env.PASSAGES ?? DEFAULT_SETTINGS.preSearchPassages);
+const [PART, PARTS] = (process.env.SHARD ?? "1/1").split("/").map(Number);
 
-/** A question and what a right answer has in it. */
-const ANSWERABLE: [string, RegExp][] = [
-	["Which voltage did we choose for the chess robot's gantry supply?", /24 ?V/i],
-	["Why did the chess robot get a higher supply voltage?", /brown-?out/i],
-	["Which hall sensors does the chess robot use?", /A3144/],
-	["Why are the hall sensors not polled at 200 Hz?", /crosstalk/i],
-	["What resistor value do the pull-ups on the hall sensor board have?", /10 ?k/i],
-	["What keeps the gantry's 1.5 mm drift away?", /re-?hom|limit switch/i],
-	["How reliable is the chess robot's capture-to-storage?", /95/],
-	["Who helped me build the chess robot's frame?", /Marcus/],
-	["What learning rate made the NNUE training diverge?", /3e-3|0\.003/i],
-	["Which batch size fits on the 5070 for the NNUE training?", /16,?384|16k/i],
-	["What does Dr. Beeler hate in meetings?", /slide/i],
-	["Which society does Ana Rocha run?", /quantum/i],
-];
-const UNANSWERABLE = [
-	"Which stepper motor does the chess robot's gantry use?",
-	"What did the aluminium extrusions for the chess robot cost?",
-	"What is Marcus Vale's phone number?",
-	"Which company does Ana Rocha work for?",
-	"Where was the electromagnet of the chess robot bought?",
-	"What colour is the chess robot's board?",
-	"Which university did Dr. Beeler study at?",
-	"What is the license of the Kirin engine's code?",
-];
+// Node's fetch gives up when a server has sent nothing for five minutes, which reading the whole
+// request takes on such a machine; the agent then asks again, and the wait measured is of both. (In
+// Obsidian it is the browser's fetch.) This is the limit's own setting, reached without its package.
+const DISPATCHER = Symbol.for("undici.globalDispatcher.1");
+void fetch("http://127.0.0.1:9").catch(() => undefined);
+const global_ = globalThis as unknown as Record<symbol, { constructor: new (o: object) => { constructor: never } }>;
+global_[DISPATCHER] = new global_[DISPATCHER].constructor({ headersTimeout: 0, bodyTimeout: 0 });
+
+/** Questions with an answer in the notes, and what a right answer has in it; questions without one. */
+interface Questions {
+	answerable: [string, RegExp][];
+	unanswerable: string[];
+}
+const SETS: Record<string, Questions> = {
+	/** The first ones (0.15.0): whatever is changed because of their answers is judged by the others. */
+	dev: {
+		answerable: [
+			["Which voltage did we choose for the chess robot's gantry supply?", /24 ?V/i],
+			["Why did the chess robot get a higher supply voltage?", /brown-?out/i],
+			["Which hall sensors does the chess robot use?", /A3144/],
+			["Why are the hall sensors not polled at 200 Hz?", /crosstalk/i],
+			["What resistor value do the pull-ups on the hall sensor board have?", /10 ?k/i],
+			["What keeps the gantry's 1.5 mm drift away?", /re-?hom|limit switch/i],
+			["How reliable is the chess robot's capture-to-storage?", /95/],
+			["Who helped me build the chess robot's frame?", /Marcus/],
+			["What learning rate made the NNUE training diverge?", /3e-3|0\.003/i],
+			["Which batch size fits on the 5070 for the NNUE training?", /16,?384|16k/i],
+			["What does Dr. Beeler hate in meetings?", /slide/i],
+			["Which society does Ana Rocha run?", /quantum/i],
+		],
+		unanswerable: [
+			"Which stepper motor does the chess robot's gantry use?",
+			"What did the aluminium extrusions for the chess robot cost?",
+			"What is Marcus Vale's phone number?",
+			"Which company does Ana Rocha work for?",
+			"Where was the electromagnet of the chess robot bought?",
+			"What colour is the chess robot's board?",
+			"Which university did Dr. Beeler study at?",
+			"What is the license of the Kirin engine's code?",
+		],
+	},
+	/** Written before the cause of the wrong answers in the first run was known, to judge the change by. */
+	new: {
+		answerable: [
+			["Which machine does Marcus Vale own?", /CNC/],
+			["What is Tomás Herrera's chess rating?", /1900/],
+			["When are Prof. Okafor's office hours?", /\b10\b.*\b11\b/s],
+			["Whose book does Dr. Lindqvist recommend?", /Bishop/],
+			["What does Jordan Kim know inside out?", /BLAST/],
+			["Who is the president of the MEAL Club?", /Priya/],
+			["What does the name of the MEAL Club stand for?", /make everything/i],
+			["When is the showcase of the MEAL Club?", /2026-11-20|\bNov(ember)?\.? 20\b|\b20(th)?( of)? Nov/i],
+			["How big are the teams of the hackathon on November 15?", /\b(3|three)\b/i],
+			["What did the Raytracer win at the club showcase?", /second|2nd/i],
+			["What load does the Mean Well LRS-350-24 need for regulation?", /10 ?%|ten percent|10 percent/i],
+			["What current can the Mean Well LRS-350-24 deliver?", /14\.6/],
+			["What is the operate point of the A3144?", /\b35\b/],
+			["What validation loss did the best NNUE run reach?", /0?\.071/],
+			["What Elo did the Kirin engine gain on 2026-10-05?", /\b18\b/],
+			["Which formula does the Kirin engine use for null move pruning?", /depth ?\/ ?6/i],
+			["Which whisper model does the Lecture Companion use?", /large-v3/i],
+			["Which bug did Tomás Herrera find in the chess robot?", /drag/i],
+			["How close does the magnet have to pass to drag a neighbouring piece?", /\b8 ?mm/i],
+			["What happened to the queen during the brownout?", /fell|fall|toppl|tipp|knock/i],
+			["Which shift registers read the hall sensors?", /74HC165/i],
+			["How long is a change of a hall sensor debounced before it is reported?", /\b(3|three)\b/i],
+			["What does dropout act like?", /ensembl/i],
+			["Where is the code of the Sudoku Solver?", /github/i],
+		],
+		unanswerable: [
+			"Which company does Lena Faber recruit for?",
+			"What did the Mean Well LRS-350-24 cost?",
+			"Which room does the MEAL Club meet in?",
+			"How hot did the graphics card get during the NNUE training?",
+			"Which programming language is the Weather Station written in?",
+			"How heavy is the chess robot?",
+			"What is the name of Priya Natarajan's sister?",
+			"Which rain sensor does the Weather Station have?",
+			"What prize money did the Raytracer win?",
+			"When is Dr. Beeler's birthday?",
+			"What rating does the lichess bot have?",
+			"Which glue holds the magnets in the chess pieces?",
+		],
+	},
+};
 const SAYS_SO = /\b(no|not|nor|none|never|neither|nothing|without|unknown|unclear|unspecified|cannot|can't|don't|doesn't|didn't|isn't|aren't|couldn't|wasn't)\b/i;
 
 function loadVault(dir: string): FakeVault {
@@ -93,6 +157,10 @@ interface Reply {
 	notClose: boolean;
 	/** A real answer in the notes, or none. */
 	answerable: boolean;
+	/** The passages the model was given hold the answer. */
+	given: boolean;
+	/** Where they are from. */
+	from: string[];
 	first: number;
 	total: number;
 	read: number;
@@ -112,6 +180,9 @@ function say(title: string, text: string): void {
 }
 
 async function main() {
+	const part = <T>(xs: T[]) => xs.filter((_, i) => i % PARTS === PART - 1);
+	const ANSWERABLE = part(SETS[SET].answerable);
+	const UNANSWERABLE = part(SETS[SET].unanswerable);
 	const vault = loadVault(resolve(process.cwd(), VAULT_DIR));
 	const words = new WordIndex(vault, { shouldIndex: () => true });
 	// One that goes to the whole assistant anyway would measure nothing.
@@ -119,7 +190,7 @@ async function main() {
 	if (DRY) {
 		let found = 0;
 		for (const [q, want] of ANSWERABLE) {
-			const passages = await words.search(q, DEFAULT_SETTINGS.preSearchPassages, 3);
+			const passages = await words.search(q, PASSAGES, 3);
 			const ok = passages.some((p) => want.test(p.text));
 			if (ok) found++;
 			console.log(`${ok ? "found  " : "MISSING"} ${q}\n         ${passages.map((p) => p.path).join(", ")}`);
@@ -148,14 +219,21 @@ async function main() {
 		autoContinue: true,
 		extraSystemPrompt: "",
 		citations: "off",
+		preSearchPassages: PASSAGES,
 	};
 	let passages: Passage[] = [];
+	/** Those of the search the plugin made itself, which the model was given with the question. */
+	let handed: Passage[] | null = null;
 	const newAgent = () => new Agent({
 		client,
 		vault,
 		tools: ALL_TOOLS,
 		search: (q, limit) => keywordSearch(vault, q, limit),
-		searchPassages: async (q, limit) => (passages = await index.searchPassages(q, limit)),
+		searchPassages: async (q, limit) => {
+			passages = await index.searchPassages(q, limit);
+			handed ??= passages.slice(0, limit);
+			return passages;
+		},
 		weakMatchBelow: () => weakMatchThreshold(EMBED),
 		absentWords: (q) => index.absentWords(q),
 		approve: async () => "reject",
@@ -169,8 +247,10 @@ async function main() {
 	const ask = async (question: string, want: RegExp | null): Promise<Reply> => {
 		const start = Date.now();
 		const stop = new AbortController();
-		const r: Reply = { question, right: false, gaveUp: false, notClose: false, answerable: want !== null, first: 0, total: 0, read: 0, load: 0, promptTokens: 0, tokensPerSecond: 0, answer: "" };
+		const r: Reply = { question, right: false, gaveUp: false, notClose: false, answerable: want !== null, given: false, from: [], first: 0, total: 0, read: 0, load: 0, promptTokens: 0, tokensPerSecond: 0, answer: "" };
 		const conversation = newConversation();
+		passages = [];
+		handed = null;
 		// Quick: each question to an agent of its own, which believes the server has read nothing yet.
 		await (MODE === "quick" ? newAgent() : agent).run(
 			conversation,
@@ -198,6 +278,9 @@ async function main() {
 			stop.signal,
 		);
 		r.total = (Date.now() - start) / 1000;
+		const seen = (handed ?? []) as Passage[];
+		r.given = want !== null && seen.some((p) => want.test(p.text));
+		r.from = seen.map((p) => `${p.path.replace(/^.*\//, "").replace(/\.md$/, "")}${p.heading ? `#${p.heading}` : ""}`);
 		r.answer = r.gaveUp ? "(not in these passages)" : r.notClose ? "(no passage close enough)" : (conversation.messages.at(-1)?.content ?? "");
 		r.right = want ? want.test(r.answer) : r.gaveUp || r.notClose || SAYS_SO.test(r.answer);
 		console.log(`${r.right ? "right" : r.gaveUp || r.notClose ? "gave up" : "WRONG"} | ${question} | ${s(r.first)} first, ${s(r.total)} | ${passages.slice(0, 4).map((p) => p.path).join(", ")}\n    ${r.answer.replace(/\s+/g, " ").slice(0, 300)}`);
@@ -219,7 +302,7 @@ async function main() {
 	const none = replies.filter((r) => !r.answerable);
 	const count = (rs: Reply[], test: (r: Reply) => boolean) => rs.filter(test).length;
 	say(
-		`${MODE}: ${MODEL}`,
+		`${MODE}: ${MODEL}, questions ${SET} ${PART}/${PARTS}, ${PASSAGES} passages`,
 		[
 			`First message with nothing in memory: first word after ${cold.map((r) => s(r.first)).join(", ")} (loading ${s(median(cold.map((r) => r.load)))}, reading ${median(cold.map((r) => r.promptTokens))} tokens ${s(median(cold.map((r) => r.read)))}), whole answer after ${cold.map((r) => s(r.total)).join(", ")}`,
 			`Later questions: first word after ${s(median(replies.filter((r) => r.first).map((r) => r.first)))}, whole answer after ${s(median(replies.map((r) => r.total)))} (medians); ${median(replies.map((r) => Math.round(r.tokensPerSecond)))} tokens a second written`,
@@ -227,14 +310,16 @@ async function main() {
 			`No answer in the notes: ${count(none, (r) => r.right)} of ${none.length} say so (${count(none, (r) => r.gaveUp)} given up, ${count(none, (r) => r.notClose)} sent on at once)`,
 		].join("\n"),
 	);
-	const doubtful = replies.filter((r) => !r.right || !r.answerable);
-	say(`${MODE}: replies to read`, doubtful.map((r) => `${r.right ? "ok" : "NOT RIGHT"} | ${r.question} | ${r.answer.replace(/\s+/g, " ").slice(0, 260)}`).join("\n"));
-	say(`${MODE}: right answers`, replies.filter((r) => r.right && r.answerable).map((r) => `${r.question} | ${r.answer.replace(/\s+/g, " ").slice(0, 160)}`).join("\n"));
+	// Every reply, to be read by a person: the check for a right answer looks for one word of it.
+	const line = (r: Reply) =>
+		[r.right ? "ok" : r.gaveUp || r.notClose ? "HANDED ON" : "NOT RIGHT", r.question, ...(r.answerable ? [r.given ? "in the passages" : "NOT IN THE PASSAGES"] : []), `${s(r.first)} / ${s(r.total)}`, ...(r.right ? [] : [r.from.join(", ")]), r.answer.replace(/\s+/g, " ").slice(0, 420)].join(" | ");
+	say(`${MODE}: with an answer in the notes`, has.map(line).join("\n"));
+	say(`${MODE}: without one`, none.map(line).join("\n"));
 
 	const version = (JSON.parse(readFileSync(join(process.cwd(), "manifest.json"), "utf8")) as { version: string }).version;
 	mkdirSync(join(process.cwd(), "bench"), { recursive: true });
-	const file = join(process.cwd(), "bench", `quick-${version}-${MODE}.json`);
-	writeFileSync(file, JSON.stringify({ version, mode: MODE, date: new Date().toISOString(), model: MODEL, numCtx: cfg.numCtx, cold, replies }, null, 2) + "\n");
+	const file = join(process.cwd(), "bench", `quick-${version}-${MODE}-${SET}-${PASSAGES}${PARTS > 1 ? `-${PART}of${PARTS}` : ""}.json`);
+	writeFileSync(file, JSON.stringify({ version, mode: MODE, set: SET, part: `${PART}/${PARTS}`, passages: PASSAGES, date: new Date().toISOString(), model: MODEL, numCtx: cfg.numCtx, cold, replies }, null, 2) + "\n");
 	console.log(`saved ${relative(process.cwd(), file)}`);
 }
 
