@@ -85,10 +85,50 @@ The timing was taken minutes after the closing runs, three of which ran short of
 memory was not recorded during it.
 
 **Quick answers (0.15.0).** `npm run bench:quick` compares the short request of a quick answer with
-the whole assistant: the wait for the first word, 12 questions whose answer is in the notes, and 8
-whose answer is not although the search finds notes close to them. The workflow *Quick answers without
-a graphics card* runs it on a machine of GitHub's, which has none. It has not been run yet, so there
-are no numbers here.
+the whole assistant: the wait for the first word, questions whose answer is in the notes, and
+questions whose answer is not although the search finds notes close to them. The workflow *Quick
+answers without a graphics card* runs it on machines of GitHub's, which have none, with qwen3.5:4b.
+
+The last test used 36 questions that nothing had been tuned on (24 with an answer in the notes, 12
+without), each asked twice, on six machines, both ways on the same machine because these differ in
+speed by a factor of two ([run](https://github.com/TonyPeonio/obsidian-local-vault-agent/actions/runs/51668526933), 2026-12-24):
+
+| | Quick answers | Whole assistant |
+|---|---:|---:|
+| First word, median of 72, the assistant's instructions in memory | 34.2 s | 44.9 s |
+| The same, the 42 that quick answers did not pass on | 19.9 s | 41.3 s |
+| First word of a first question, nothing in memory, median of five machines | 24.1 s | 298.1 s |
+| The same, range | 21.0–33.9 s | 226.7–441.1 s |
+| Right, of 48 with an answer in the notes | 48 | 48 |
+| Say so, of 24 without one | 24 | 24 |
+
+A question that the passages did not answer went on to the whole assistant, and is counted with both
+waits and that answer: 11 of the 48 and 19 of the 24. On the sixth machine the first question went on
+at once, without a quick answer, so there is no pair of waits for it. The automatic check counted 47
+of the 48; the 48th answer is right too, and was counted by hand (a formula written as
+`R = 2 + \text{depth}/6`, which the check did not recognise).
+
+Three rules were written down before the test: the first word in half the time or less, at least as
+many right, no more made up. **The first was missed** (34.2 s is not half of 44.9 s), the other two
+were met. It was released all the same, for the first question: with the instructions in memory the
+plugin asks the whole assistant anyway unless a quick answer saves ten seconds, so the first row is
+mostly a case that does not come up. That follows from the code; whole conversations were not timed.
+
+The wording of the short request was chosen before, among six, on 44 other questions (26 with an
+answer in the notes, 18 without), each asked twice, by a rule also written beforehand
+([run](https://github.com/TonyPeonio/obsidian-local-vault-agent/actions/runs/51661669806)). The whole assistant was asked once:
+
+| Short request | Right of 52 | Wrong | Passed on | Say so, of 36 | Tokens read |
+|---|---:|---:|---:|---:|---:|
+| **Four passages, the best one last** (chosen) | 49 | 1 | 2 | 36 | 1,066 |
+| Eight passages | 49 | 0 | 3 | 35 | 1,305 |
+| The question before and after the passages | 48 | 1 | 3 | 36 | 1,070 |
+| Four passages, the best one first (the first version) | 47 | 3 | 2 | 36 | 1,066 |
+| First quote the passage, then answer | 46 | 2 | 4 | 36 | 1,108 |
+| The same with eight passages | 39 | 3 | 10 | 33 | 1,354 |
+| The whole assistant | 26 of 26 | 0 | – | 17 of 18 | 11,266 |
+
+The first three are too close to tell apart with so few questions.
 
 **What this benchmark is.** The vault is written by a script (`scripts/make-vault.mjs`), not
 taken from anyone's notes, and the facts the checks look for are planted in it. Every run is

@@ -296,6 +296,11 @@ something always go to the whole assistant. With a server that sends no figures 
 llama.cpp), only a computer known to have no graphics card gets quick answers. Turn them off under
 *Settings → Quick answers on a slow computer*.
 
+On GitHub's machines without a graphics card, with qwen3.5:4b, the first word of a first question
+took 21 to 34 seconds instead of 227 to 441, and as many answers were right. A question that the
+passages did not answer took about half a minute longer than without quick answers. The numbers and
+their limits are in the [benchmarks](benchmarks.md).
+
 **Set up for a slow machine.** When that test measures a slow machine (the model writes fewer
 than 20 tokens a second, the test's own line between "slow" and "fast enough"), the result has one
 more button, *Set up for a slow machine*, and so has the setup checklist from then on. It gives
