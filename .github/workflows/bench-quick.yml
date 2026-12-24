@@ -1,11 +1,13 @@
 name: Quick answers without a graphics card
 
-# scripts/bench-quick.ts on machines that have none. By hand, or by pushing a branch named bench/…;
-# it never blocks a release.
+# scripts/bench-quick.ts on machines that have none: how long the first word takes and how good the
+# answers are, for the short request of a quick answer and for the whole assistant. The numbers are
+# on the run's page. By hand, or by pushing a branch named bench/…; it never blocks a release.
 #
-# At this commit: several ways to write the short request (scripts/bench-quick-variants.ts) and the
-# whole assistant, on the known questions, to choose one. How the chosen one compares with the whole
-# assistant is then measured on the unseen questions, both on the same machine, as in c67416d.
+# At this commit: the short request as the plugin sends it against the whole assistant, on questions
+# nothing was tuned on. These machines differ in speed by a factor of two, so both ways are measured
+# on the same one, with the same questions. How the request came to be written as it is was measured
+# on other questions before: the variants of commit 1f21658.
 
 on:
   push:
@@ -19,44 +21,33 @@ env:
   MODEL: qwen3.5:4b
 
 jobs:
-  variants:
+  unseen:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 170
     strategy:
       fail-fast: false
       matrix:
-        variant: [base, eight, last, twice, quote, quote8]
-        shard: [1/2, 2/2]
-        mode: [quick]
-        rounds: ["2"]
-        include:
-          - { mode: full, variant: base, shard: 1/3, rounds: "1" }
-          - { mode: full, variant: base, shard: 2/3, rounds: "1" }
-          - { mode: full, variant: base, shard: 3/3, rounds: "1" }
+        shard: [1/6, 2/6, 3/6, 4/6, 5/6, 6/6]
+    env: { SET: new, SHARD: "${{ matrix.shard }}", RUNS: "2", COLD: "1" }
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/models
         with:
           model: ${{ env.MODEL }}
-      - name: Measure
-        env:
-          MODE: ${{ matrix.mode }}
-          VARIANT: ${{ matrix.variant }}
-          SHARD: ${{ matrix.shard }}
-          RUNS: ${{ matrix.rounds }}
-          SET: known
-          COLD: "0"
-          QUIET: "1"
+      - name: Quick answers
+        env: { MODE: quick }
+        run: npm run bench:quick
+      - name: The whole assistant
+        env: { MODE: full }
         run: npm run bench:quick
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: variants-${{ strategy.job-index }}
+          name: unseen-${{ strategy.job-index }}
           path: bench/quick-*.json
 
-  compare:
-    needs: variants
-    if: ${{ !cancelled() }}
+  verdict:
+    needs: unseen
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -65,6 +56,6 @@ jobs:
           node-version: "24"
       - uses: actions/download-artifact@v4
         with:
-          pattern: variants-*
+          pattern: unseen-*
           path: results
-      - run: node scripts/bench-quick-compare.mjs results
+      - run: node scripts/bench-quick-verdict.mjs results

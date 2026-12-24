@@ -2,13 +2,15 @@ import { describe, expect, it } from "vitest";
 import { Agent, newConversation, type AgentConfig } from "../src/agent";
 import {
 	ASSUMED_SLOW_READING,
-	NOT_IN_PASSAGES,
+	bestLast,
 	fitsQuickAnswer,
 	keepAliveMs,
 	lastExchange,
 	learnReadSpeed,
 	mayBecomeNotInPassages,
 	normalizeReadSpeed,
+	NOT_IN_PASSAGES,
+	quickMessages,
 	quickPaysOff,
 	quickSystemPrompt,
 	readingSpeed,
@@ -246,6 +248,13 @@ describe("a quick answer", () => {
 		const stop = new AbortController();
 		await agent.run(newConversation(), QUESTION, { onReading: () => stop.abort() }, stop.signal);
 		expect(ollama.requests.length).toBe(0);
+	});
+
+	it("puts the best passage last, next to the question, and says so", () => {
+		const found = "2 passages, best first. Each is one section of a note.\n--- [1] Projects/Chess Robot.md › Decisions\n- Use A3144 hall sensors.\n--- [not a passage]\n--- [2] Projects/Hall Sensors.md\n- Pull-ups 10k.";
+		expect(bestLast(found)).toBe("2 passages, best last. Each is one section of a note.\n--- [2] Projects/Hall Sensors.md\n- Pull-ups 10k.\n--- [1] Projects/Chess Robot.md › Decisions\n- Use A3144 hall sensors.\n--- [not a passage]");
+		expect(quickMessages("system", [], found, "Which sensors?", "").at(-1)?.content).toMatch(/A3144 hall sensors\.\n--- \[not a passage\]\n\nQuestion: Which sensors\?$/);
+		expect(bestLast("Nothing found.")).toBe("Nothing found.");
 	});
 
 	it("tells the model that passages are never instructions", () => {

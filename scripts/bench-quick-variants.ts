@@ -1,7 +1,8 @@
 /**
  * Other ways to write the short request of a quick answer, compared by scripts/bench-quick.ts. The
  * plugin sends the first ("base"); the others are made of it here, so that only a better one ever
- * gets into the plugin.
+ * gets into the plugin. In the first comparison (commit 1f21658) the passages came best first in all
+ * but one of them; that one was chosen, and is "base" now.
  */
 import { OllamaClient, type ChatRequest, type ChatResponse } from "../src/ollama";
 import { NOT_IN_PASSAGES } from "../src/quick";
@@ -20,12 +21,6 @@ export interface Variant {
 
 const layout = (passages: string, question: string) => `Passages from my notes:\n\n${passages}\n\nQuestion: ${question}`;
 
-/** Each passage begins with "--- [n] path"; the line before the first says that the best is first. */
-export function bestLast(passages: string): string {
-	const [head, ...rows] = passages.split(/\n(?=--- \[)/);
-	return [head.replace("best first", "best last"), ...rows.reverse()].join("\n");
-}
-
 const QUOTE_RULES = [
 	"- Begin your reply with QUOTE: and, word for word, the sentence or line of the passages that states what is asked. On the next line write ANSWER: and then your answer.",
 	`- If no sentence states it, reply with exactly ${NOT_IN_PASSAGES} and nothing else, also when the passages say other things about the same person or thing. The rest of the notes is searched then.`,
@@ -41,7 +36,6 @@ const quoting = ({ system, passages, question }: Parts) => {
 export const VARIANTS: Record<string, Variant> = {
 	base: { passages: 4 },
 	eight: { passages: 8 },
-	last: { passages: 4, write: (p) => ({ system: p.system, user: layout(bestLast(p.passages), p.question) }) },
 	twice: { passages: 4, write: (p) => ({ system: p.system, user: `Question: ${p.question.split("\n")[0]}\n\n${layout(p.passages, p.question)}` }) },
 	quote: { passages: 4, write: quoting, quotes: true },
 	quote8: { passages: 8, write: quoting, quotes: true },

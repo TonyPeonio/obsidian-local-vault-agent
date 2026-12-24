@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { VARIANTS, answerOf, bestLast, isQuoted } from "../scripts/bench-quick-variants";
+import { VARIANTS, answerOf, isQuoted } from "../scripts/bench-quick-variants";
 import { NOT_IN_PASSAGES, quickMessages, quickSystemPrompt } from "../src/quick";
 // @ts-expect-error A plain script, without types.
 import * as script from "../scripts/bench-quick-compare.mjs";
@@ -9,11 +9,6 @@ const messages = quickMessages(quickSystemPrompt({ language: "", extra: "", conv
 const parts = { system: messages[0].content, passages: PASSAGES, question: "Which sensors?\n\n[State]" };
 
 describe("the variants of the short request", () => {
-	it("put the best passage last, and say so", () => {
-		expect(bestLast(PASSAGES).split("\n").filter((l) => /^(\d|---)/.test(l))).toEqual(["2 passages, best last. Each is one section of a note.", "--- [2] Projects/Hall Sensors.md", "--- [1] Projects/Chess Robot.md › Decisions"]);
-		expect(VARIANTS.last.write!(parts).user).toMatch(/A3144[^\n]*\n\nQuestion: Which sensors\?/);
-	});
-
 	it("ask twice, or for the sentence first, and leave the other rules as they are", () => {
 		expect(VARIANTS.twice.write!(parts).user.match(/Question: Which sensors\?/g)).toHaveLength(2);
 		const { system } = VARIANTS.quote.write!(parts);
