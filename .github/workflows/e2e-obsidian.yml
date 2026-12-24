@@ -3,6 +3,8 @@ name: E2E in Obsidian
 # Drives the built plugin inside a real Obsidian (wdio-obsidian-service) under a virtual display.
 # Separate from CI and Release on purpose: it downloads Obsidian and opens a window, so a hiccup
 # here must never block a release. Run on pushes that touch the plugin, and on demand.
+# Push a new e2e/ branch on its own: pushed together with another new branch at the same commit, the
+# commit seems to count as known already, no path matches, and nothing runs (seen with 0.15.0).
 
 on:
   push:
