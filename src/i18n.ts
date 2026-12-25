@@ -94,7 +94,7 @@ const en = {
 	"set.preSearch.name": "Search before the first reply",
 	"set.preSearch.desc": "For a question, the plugin searches your notes itself and gives the model the passages with your message, so it answers in one step and never from memory. Requests to change notes, questions about the vault's structure and messages with a [[note]] attached are left to the model as before. The passages are shown in the chat as soon as they are found. Without the embedding index, or while it is still being built, the search goes by the words of your question alone.",
 	"set.quick.name": "Quick answers on a slow computer",
-	"set.quick.desc": "Where the model needs long to read, a question is answered from the passages of that search alone, about a seventh of the reading. When they do not hold the answer, the model is asked again with everything, and \"Look further\" under the answer does the same. Decided by the speed measured on this computer; on a fast one nothing changes. Needs the search before the first reply.",
+	"set.quick.desc": "Where the model needs long to read, a question is answered from the passages of that search alone, about a tenth of the reading. When they do not hold the answer, the model is asked again with everything, and \"Look further\" under the answer does the same. Decided by the speed measured on this computer; on a fast one nothing changes. Needs the search before the first reply.",
 	"set.passages.name": "Passages from that search",
 	"set.passages.desc": "How many passages the search before the first reply gives the model. 4 is the default; the set-up for a slow machine makes it 3. Fewer is less for the model to read, and less for it to answer from.",
 	"set.outline.name": "Vault outline",

@@ -46,8 +46,6 @@ export function quickSystemPrompt(o: { language: string; extra: string; conventi
 		"You answer a question about the user's own notes in Obsidian, from passages of those notes that a search has already found. You run fully on the user's computer.",
 		"",
 		"- Use only what the passages say. Never add facts, names, dates or notes that are not in them, and never guess.",
-		// "Which hall sensors does it use?" was answered with how many there are, twice, with the type in the first passage.
-		"- Give exactly what is asked for. Asked which, what or who, give the name, type or value the passages state; how many there are, or another fact about the same thing, is not the answer.",
 		"- Answer in a few sentences or a short list, in markdown. No introduction, no closing question.",
 		"- Name the note a fact comes from as a wikilink: its path as given, without .md, e.g. [[Projects/Chess Robot]].",
 		`- If the passages do not answer the question, reply with exactly ${NOT_IN_PASSAGES} and nothing else. The rest of the notes is searched then.`,
@@ -73,10 +71,21 @@ export function lastExchange(messages: ChatMessage[]): ChatMessage[] {
 	return answer ? [{ role: "user", content: clip(said[at].content) }, { role: "assistant", content: clip(answer.content) }] : [];
 }
 
+/**
+ * The passages the other way round, so that the best one stands next to the question. A small model
+ * overlooked it at the far end: of six ways to write this request, compared with qwen3.5:4b on 44
+ * questions asked twice, none had fewer wrong answers and none was shorter (commit 1f21658).
+ */
+export function bestLast(passages: string): string {
+	// Each begins with "--- [n] path"; the line before the first says that the best is first.
+	const [head, ...rows] = passages.split(/\n(?=--- \[\d+\] )/);
+	return [head.replace("best first", "best last"), ...rows.reverse()].join("\n");
+}
+
 /** The whole short request. `context` is the line with today's date and the open note. */
 export function quickMessages(system: string, earlier: ChatMessage[], passages: string, question: string, context: string): ChatMessage[] {
 	const state = context ? `\n\n[State when this message was sent — ${context}]` : "";
-	return [{ role: "system", content: system }, ...earlier, { role: "user", content: `Passages from my notes:\n\n${passages}\n\nQuestion: ${question.trim()}${state}` }];
+	return [{ role: "system", content: system }, ...earlier, { role: "user", content: `Passages from my notes:\n\n${bestLast(passages)}\n\nQuestion: ${question.trim()}${state}` }];
 }
 
 const bare = (text: string) => text.replace(/[\s*`"'_[\]().:-]/g, "").toUpperCase();

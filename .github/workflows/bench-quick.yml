@@ -4,9 +4,10 @@ name: Quick answers without a graphics card
 # answers are, for the short request of a quick answer and for the whole assistant. The numbers are
 # on the run's page. By hand, or by pushing a branch named bench/…; it never blocks a release.
 #
-# First the questions whose answers the short request was written with, three rounds. Only when none
-# of them goes wrong in most rounds, the others, which nothing was tuned on. These machines differ in
-# speed by a factor of two, so both ways are measured on the same one, with the same questions.
+# At this commit: the short request as the plugin sends it against the whole assistant, on questions
+# nothing was tuned on. These machines differ in speed by a factor of two, so both ways are measured
+# on the same one, with the same questions. How the request came to be written as it is was measured
+# on other questions before: the variants of commit 1f21658.
 
 on:
   push:
@@ -20,29 +21,7 @@ env:
   MODEL: qwen3.5:4b
 
 jobs:
-  known:
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1/2, 2/2]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/models
-        with:
-          model: ${{ env.MODEL }}
-      - name: Measure
-        env: { MODE: quick, SET: dev, SHARD: "${{ matrix.shard }}", RUNS: "3", COLD: "1", GATE: "1" }
-        run: npm run bench:quick
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: known-${{ strategy.job-index }}
-          path: bench/quick-*.json
-
   unseen:
-    needs: known
     runs-on: ubuntu-latest
     timeout-minutes: 170
     strategy:
