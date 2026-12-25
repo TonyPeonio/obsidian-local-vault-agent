@@ -60,6 +60,7 @@ message that fails because there is no server or no model leads to the setup che
 | *(chat only)* `/said` and the words to look for | Shows where they were said in your recorded lectures (Lecture Companion 0.8.0 or later): course, date, time and the paragraph, as cards that open the lecture note; the time plays the recording from there. No model is asked |
 | Suggest concept links for this note | Concept notes the open note mentions or is close to, linked in one diff, optionally as `parent`/`child` properties (`/concepts`) |
 | Related notes for this note | Up to five notes close to the open one, each with its reason, in the chat; a button adds them under the note's `## Related` as one diff. No model is used (`/related`) |
+| Show related notes beside the open note | A panel in the right sidebar with the ten notes closest to whichever note is open, each with the passage that is close, and a button that links it. No model is asked |
 | Review changes from scheduled jobs | Walks the changes the nightly and weekly jobs queued, as diffs (`/review`) |
 | Draft the conventions note from this vault | Writes what can be counted in the vault (folders, naming, sections, properties, tags) into the conventions note, between its own markers, as a diff you approve; no model is used |
 | Setup checklist | Live status of server, models and index, with one button that sets up everything missing and one for each step |
@@ -436,6 +437,29 @@ like the other fixes of `/garden`: those notes are not listed for that note agai
 says how many it left out, and `/garden-restore` (or `/garden-forget`) brings them back. Closing
 the dialog teaches nothing, and with *Learn from how I handle vault suggestions* off nothing is
 remembered or applied.
+
+**Related notes beside the note.** *Show related notes beside the open note* puts a panel into the
+right sidebar and leaves you where you are writing. It lists the ten notes closest to the open one
+and follows you from note to note; after an edit it looks again when you pause. A click opens a
+note at the passage that is close, with Ctrl or Cmd in a new tab, and with Ctrl or Cmd held over a
+card Obsidian shows its preview. The button on a card puts a link to it at your cursor, over the
+words you selected if there are any; you can also drag the card into the text. A note that is linked
+already, in either direction, says *linked*.
+
+It needs no chat model, and no model at all to begin with:
+
+- **By meaning**, with semantic search on and your vault indexed: the percentage is how alike the
+  two notes' stored vectors are, the same number `/related` uses.
+- **By shared words** otherwise: the notes that have the most telling words in common with this one.
+  A word tells more the rarer it is in your vault, headings are left out, and words that always
+  stand in the same notes (the fields of a template, the two parts of a name) count about once. Each
+  card names the words both have. The first list reads every note once: about four seconds for
+  10,000 short notes on the desktop it was tried on, and a tenth of a second for each list after it.
+
+Unlike `/related`, which proposes links and names a note only when it stands out, this is a list to
+look through: the closest are always shown, in order, also when none is very close. Excluded
+folders, daily notes, the conventions note and your prompts are left out. While the panel is behind
+another tab or its sidebar is folded, it does nothing.
 
 **Scheduled jobs.** In settings, a nightly *Process my daily notes* and a weekly digest note
 (the notes you created or changed that week, summarised by theme with links, plus the full list).

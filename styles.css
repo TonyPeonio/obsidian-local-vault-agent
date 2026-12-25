@@ -1053,3 +1053,64 @@ button.lva-said-play:hover {
 	max-width: none;
 	justify-content: flex-start;
 }
+
+/* Related notes beside the open one: the cards of "Found in your notes", each with a button that links it */
+.lva-near {
+	display: flex;
+	flex-direction: column;
+	gap: var(--size-4-2);
+	font-size: var(--font-ui-smaller);
+}
+.lva-near-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 6px;
+	font-weight: var(--font-semibold);
+}
+.lva-near-head .lva-found-kind {
+	font-weight: var(--font-normal);
+}
+.lva-near-line,
+.lva-near-hint {
+	margin: 0;
+	color: var(--text-muted);
+}
+.lva-near-hint {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 6px;
+}
+.lva-near-row {
+	position: relative;
+}
+.lva-near-percent {
+	margin-left: auto;
+	color: var(--text-faint);
+	font-variant-numeric: tabular-nums;
+}
+.lva-near-linked {
+	padding: 0 6px;
+	border-radius: 999px;
+	background: var(--background-modifier-hover);
+	color: var(--text-muted);
+}
+.lva-near-shared {
+	margin-top: 2px;
+	color: var(--text-faint);
+}
+/* In the card's corner, there for the mouse, the keyboard and a finger alike */
+.lva-near-insert {
+	position: absolute;
+	right: 4px;
+	bottom: 4px;
+	padding: 4px;
+	background: var(--background-primary);
+	opacity: 0;
+}
+.lva-near-row:hover .lva-near-insert,
+.lva-near-insert:focus-visible,
+.is-mobile .lva-near-insert {
+	opacity: 1;
+}

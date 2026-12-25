@@ -136,7 +136,8 @@ async function runPart(browser, page, part, firstPort) {
 	const lines = [];
 	const print = (line) => lines.push(line);
 	const profile = join(out, `profile-${part}`);
-	rmSync(profile, { recursive: true, force: true });
+	// Windows may hold the folder for a moment after the browser of the run before has ended.
+	rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
 	const port = firstPort + Math.floor(Math.random() * 500);
 	// --disable-gpu: frames are drawn in software, so they keep coming when the graphics card is busy
 	// (running a model, say); with the GPU compositor the page then gets no animation frames at all,

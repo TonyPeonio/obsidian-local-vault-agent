@@ -125,6 +125,10 @@ jobs:
         if: always()
         working-directory: e2e-obsidian
         run: grep -F "✓ a slow computer gets a quick answer, and Look further asks the whole assistant" wdio.log
+      - name: "Spec: related notes beside the note"
+        if: always()
+        working-directory: e2e-obsidian
+        run: grep -F "✓ the related notes stand beside the open note, follow it, and one click links them, without the model" wdio.log
       - name: "Spec: your own prompts"
         if: always()
         working-directory: e2e-obsidian

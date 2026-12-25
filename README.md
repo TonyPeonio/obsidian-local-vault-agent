@@ -43,6 +43,8 @@ about a second for the ones after it, and wrote 6.5 tokens (some five words) a s
   one go.
 - **Tidy.** Broken links, unlinked mentions, duplicates, orphans and full inboxes, with buttons that
   fix them.
+- **See what is related while you write.** A panel in the sidebar lists the notes closest to the one
+  you have open, by meaning or by the words they share, and links one with a click.
 - **Study.** *"Quiz me on CSCI 470 since October 1."* Each answer is graded against the paragraph it
   came from.
 - **Keep what is good.** One button saves an answer as a note of its own, with its links, and past
@@ -67,6 +69,7 @@ These work as soon as the plugin is on, because no AI is involved:
 | `/check` | The same for the note you have open |
 | `/find gantry supply` | The passages of your notes that match, as cards that open the note at the heading |
 | `/related` | Up to five notes close to the open one, each with the reason, and a button that links them |
+| *Show related notes beside the open note* (a command) | The same idea as a panel in the sidebar that follows you from note to note |
 
 <img src="https://raw.githubusercontent.com/TonyPeonio/obsidian-local-vault-agent/main/docs/images/garden.png" width="420" alt="The end of a vault report, with buttons that process the inboxes, link six mentions and suggest links for orphans">
 
@@ -99,9 +102,10 @@ As fairly as I can put it (November 2026; these plugins move fast, so check thei
 | Community | One author, a small user base | Large, with far more integrations | Large | Mature template ecosystem |
 
 If you want the strongest models and do not mind your notes going to a cloud service, Copilot with a
-frontier model will answer harder questions than a 9B model on your graphics card. If you want
-related notes beside you while you write, that is Smart Connections. This one is for people who want
-an assistant that *works on* the vault without anything leaving the machine.
+frontier model will answer harder questions than a 9B model on your graphics card. Related notes
+beside you while you write are what Smart Connections is made for, down to single paragraphs; here
+they are one panel among other things. This one is for people who want an assistant that *works on*
+the vault without anything leaving the machine.
 
 ## Documentation
 

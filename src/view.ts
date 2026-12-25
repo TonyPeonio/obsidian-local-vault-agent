@@ -1356,10 +1356,17 @@ export class AgentView extends ItemView {
 			return false;
 		}
 		const root = await this.appendExchange("/related", markdown);
+		const fixes = root.createDiv({ cls: "lva-fixes" });
+		const keep = () => fixes.createEl("button", { cls: "lva-chip", text: t("related.keep") }).addEventListener("click", () => void this.plugin.openNear());
 		const label = addRelatedLabel(proposal);
-		if (!label) return true;
+		if (!label) {
+			keep();
+			this.scrollToBottom();
+			return true;
+		}
 		const others = addableRelated(proposal);
-		const btn = root.createDiv({ cls: "lva-fixes" }).createEl("button", { cls: "lva-chip", text: label });
+		const btn = fixes.createEl("button", { cls: "lva-chip", text: label });
+		keep();
 		btn.setAttribute("aria-label", "Adds links to the notes listed above under the note's Related section. The change is shown as a diff first; /undo-all takes it back.");
 		btn.addEventListener("click", () => {
 			if (this.running || this.gardening) return;

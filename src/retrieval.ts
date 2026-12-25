@@ -106,6 +106,45 @@ const HEADING_WEIGHT = 3;
 /** A term's count within one chunk is stored up to this (BM25 is flat long before it). */
 const TF_BASE = 32;
 
+/** How many of a note's words its closest notes are looked for by: the ones that say most about it. */
+const NEAR_TERMS = 30;
+/** Two notes are close by words from this many telling words both have: one is a coincidence. */
+const NEAR_SHARED = 2;
+/** How many of the words both have are given as the reason. */
+const NEAR_REASONS = 4;
+/** A note's advantage for having many sections, any of which may have a word, taken back in part. */
+const NEAR_LENGTH = 0.2;
+/**
+ * Words that stand in the same notes say one thing between them, however many they are: "next step",
+ * "related project" and "author" of notes made from one template, or the two words of a name. From
+ * this overlap of their notes on, each after the first counts for only this share of its weight.
+ */
+const NEAR_SAME_NOTES = 0.7;
+const NEAR_REPEATED = 0.2;
+/** Never more words than this are looked up, whatever they turn out to be worth. */
+const NEAR_LOOKUPS = 100;
+
+export interface NearHit {
+	path: string;
+	/** The chunk that has the most of the shared words. */
+	idx: number;
+	score: number;
+	/** The words both have, the weightiest first. */
+	shared: string[];
+}
+
+/** The words that say nothing about a subject, in the form the index has them ("does" is "doe" there). */
+const TELLS_NOTHING = new Set([...STOP, ...FILLER].map(stem));
+
+/** The share of the notes in either that are in both. */
+function overlap(a: Map<string, number>, b: Map<string, number>): number {
+	const [few, many] = a.size < b.size ? [a, b] : [b, a];
+	if (few.size < many.size * NEAR_SAME_NOTES) return 0;
+	let both = 0;
+	for (const k of few.keys()) if (many.has(k)) both++;
+	return both / (few.size + many.size - both);
+}
+
 export class LexicalIndex {
 	/** term → one number per chunk that has it: `docId * TF_BASE + tf` (tf capped), half the memory of a pair. */
 	private postings = new Map<string, number[]>();
@@ -275,6 +314,74 @@ export class LexicalIndex {
 			}
 		}
 		return words.filter((w) => !(absenceKeys(w) ?? []).some((k) => found.has(k)));
+	}
+
+	/**
+	 * The notes that have the most telling words in common with a note, best first. `words` are the
+	 * note's own (`lexTokens`), each with how often it is used. A word tells more the rarer it is in
+	 * the vault, so the words every note has count for nothing in any language, not only in the one
+	 * whose stop words are known. The weights and the two limits are reasoned, not measured.
+	 */
+	near(path: string, words: Map<string, number>, limit: number, skip?: (path: string) => boolean): NearHit[] {
+		if (this.live === 0) return [];
+		const own = new Set(this.byPath.get(path) ?? []);
+		const telling: { term: string; weight: number; list: number[] }[] = [];
+		for (const [term, n] of words) {
+			if (TELLS_NOTHING.has(term) || /^\d{1,3}$/.test(term)) continue;
+			const list = this.postings.get(term);
+			// The count includes chunks that were removed and not yet dropped: an estimate, at the price of a look-up.
+			if (!list || list.length > this.live) continue;
+			const weight = (1 + Math.log(n)) * Math.log(1 + (this.live - list.length + 0.5) / (list.length + 0.5));
+			telling.push({ term, weight, list });
+		}
+		telling.sort((x, y) => y.weight - x.weight || (x.term < y.term ? -1 : 1));
+		const avgLen = this.totalLen / this.live;
+		const notes = new Map<string, { terms: { term: string; score: number }[]; chunks: Map<number, number> }>();
+		/** The notes each word so far stands in, one entry for words that stand in the same ones. */
+		const seen: Map<string, number>[] = [];
+		for (const { term, weight, list } of telling.slice(0, NEAR_LOOKUPS)) {
+			if (seen.length >= NEAR_TERMS) break;
+			/** The best use of the word in each note: a note does not come closer by repeating it in every section. */
+			const best = new Map<string, number>();
+			for (const packed of list) {
+				const id = Math.floor(packed / TF_BASE);
+				const doc = this.docs[id];
+				if (!doc || own.has(id)) continue;
+				const tf = packed % TF_BASE;
+				const s = (weight * tf * (K1 + 1)) / (tf + K1 * (1 - B + (B * doc.len) / avgLen));
+				let note = notes.get(doc.path);
+				if (!note) notes.set(doc.path, (note = { terms: [], chunks: new Map() }));
+				note.chunks.set(id, (note.chunks.get(id) ?? 0) + s);
+				if (s > (best.get(doc.path) ?? 0)) best.set(doc.path, s);
+			}
+			// A word no other note has is no way to another note, and does not use up one of the places.
+			if (best.size === 0) continue;
+			const repeated = seen.some((other) => overlap(best, other) >= NEAR_SAME_NOTES);
+			if (!repeated) seen.push(best);
+			for (const [other, score] of best) notes.get(other)?.terms.push({ term, score: repeated ? score * NEAR_REPEATED : score });
+		}
+		const hits: NearHit[] = [];
+		for (const [other, note] of notes) {
+			if (note.terms.length < NEAR_SHARED) continue;
+			const sections = this.byPath.get(other)?.length ?? 1;
+			let id = -1;
+			let most = 0;
+			for (const [chunk, score] of note.chunks) if (score > most) [id, most] = [chunk, score];
+			note.terms.sort((x, y) => y.score - x.score);
+			hits.push({
+				path: other,
+				idx: this.docs[id]?.idx ?? 0,
+				score: note.terms.reduce((sum, w) => sum + w.score, 0) / (1 + NEAR_LENGTH * Math.log(sections)),
+				shared: note.terms.slice(0, NEAR_REASONS).map((w) => w.term),
+			});
+		}
+		hits.sort((x, y) => y.score - x.score || x.path.localeCompare(y.path));
+		const out: NearHit[] = [];
+		for (const h of hits) {
+			if (out.length >= limit) break;
+			if (!skip?.(h.path)) out.push(h);
+		}
+		return out;
 	}
 
 	/**

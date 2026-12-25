@@ -192,6 +192,23 @@ interface MemFile {
 	chunks: MemChunk[];
 	/** See `StoredFile.rest`. */
 	rest: string;
+	/** Length of the sum of the chunk vectors, worked out when it is first needed (`nearNotes`). */
+	sumLength?: number;
+}
+
+/** Notes compared between two pauses that let the window breathe (`nearNotes`). */
+const NEAR_SLICE = 2000;
+
+/** A note close to another one, with the passage of it that is closest. */
+export interface NearNote {
+	path: string;
+	/** By meaning: the cosine of the two notes' mean vectors. By words: no scale, only an order. */
+	score: number;
+	heading: string;
+	crumb: string;
+	text: string;
+	/** By words: the telling words both have, the weightiest first. */
+	shared?: string[];
 }
 
 export function cosine(a: Float32Array, b: Float32Array): number {
@@ -832,11 +849,47 @@ export class SemanticIndex {
 		const out = new Map<string, Float32Array>();
 		for (const [path, file] of this.files) {
 			if (file.chunks.length === 0 || !this.opts.shouldIndex(path)) continue;
-			const sum = new Float32Array(file.chunks[0].vec.length);
-			for (const c of file.chunks) for (let i = 0; i < sum.length; i++) sum[i] += c.vec[i];
-			out.set(path, normalize(sum));
+			out.set(path, meanVector(file.chunks));
 		}
 		return out;
+	}
+
+	/**
+	 * The notes closest in meaning to this one, closest first, each with its closest passage; null
+	 * when the index has no text of the note. The score is the cosine of `noteVectors`' two vectors,
+	 * worked out from the chunk vectors as they are, so nothing is allocated per note, and in slices:
+	 * this runs each time another note is opened, and must not hold up the window in a large vault.
+	 * A note for which `skip` says true takes no place.
+	 */
+	async nearNotes(path: string, limit: number, skip?: (path: string) => boolean): Promise<NearNote[] | null> {
+		const own = this.files.get(path);
+		if (!own || own.chunks.length === 0 || !this.opts.shouldIndex(path)) return null;
+		const mean = meanVector(own.chunks);
+		const ranked: { path: string; score: number; chunk: MemChunk }[] = [];
+		let compared = 0;
+		for (const [other, file] of Array.from(this.files)) {
+			if (other === path || file.chunks.length === 0) continue;
+			if (++compared % NEAR_SLICE === 0) await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+			// Emptied or read by another model meanwhile: vectors of another kind say nothing about this note.
+			if (file.chunks[0].vec.length !== mean.length) continue;
+			let sum = 0;
+			let most = -Infinity;
+			let closest = file.chunks[0];
+			for (const c of file.chunks) {
+				let dot = 0;
+				for (let i = 0; i < mean.length; i++) dot += mean[i] * c.vec[i];
+				sum += dot;
+				if (dot > most) {
+					most = dot;
+					closest = c;
+				}
+			}
+			const length = (file.sumLength ??= sumLength(file.chunks));
+			if (length > 0) ranked.push({ path: other, score: sum / length, chunk: closest });
+		}
+		ranked.sort((x, y) => y.score - x.score || x.path.localeCompare(y.path));
+		const inView = this.inView();
+		return this.firstInView(ranked, limit, (p) => inView(p) && !skip?.(p)).map((r) => ({ path: r.path, score: r.score, heading: r.chunk.heading, crumb: r.chunk.crumb, text: r.chunk.text }));
 	}
 
 	/** Resolves when no note is being indexed. For scripts and tests (the benchmark waits for a planted note as a user's next question waits out the pause); the plugin never waits for the index. */
@@ -1004,6 +1057,23 @@ export class SemanticIndex {
 	private emit(): void {
 		this.opts.onStatus?.(this.status());
 	}
+}
+
+function vectorSum(chunks: MemChunk[]): Float32Array {
+	const sum = new Float32Array(chunks[0].vec.length);
+	for (const c of chunks) for (let i = 0; i < sum.length; i++) sum[i] += c.vec[i];
+	return sum;
+}
+
+/** The normalised mean of a note's chunk vectors. */
+function meanVector(chunks: MemChunk[]): Float32Array {
+	return normalize(vectorSum(chunks));
+}
+
+function sumLength(chunks: MemChunk[]): number {
+	let square = 0;
+	for (const x of vectorSum(chunks)) square += x * x;
+	return Math.sqrt(square);
 }
 
 /** Whether an index entry was read from the note as the vault lists it now: the same modification time and, when the entry has one, the same size. */

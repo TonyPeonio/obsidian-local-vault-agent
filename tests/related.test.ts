@@ -799,7 +799,8 @@ describe("in the chat", () => {
 		expect(await c.v.showRelated(renderRelated(p), p)).toBe(true);
 		expect(c.exchanges).toEqual([["/related", renderRelated(p)]]);
 		const [btn, ...rest] = buttons(c.roots[0]!);
-		expect(rest).toEqual([]);
+		// The other one opens the panel that keeps such a list beside the note.
+		expect(rest.map((b) => b.text)).toEqual(["Keep a list like this beside my notes"]);
 		expect(btn!.text).toBe("Add these 2 to Related");
 		expect(btn!.attrs["aria-label"]).toContain("shown as a diff first");
 
@@ -812,11 +813,11 @@ describe("in the chat", () => {
 		expect(c.state.gardening).toBe(false);
 	});
 
-	it("there is no button when there is nothing to add, and nothing is shown while the chat is busy", async () => {
+	it("there is no button that adds when there is nothing to add, and nothing is shown while the chat is busy", async () => {
 		const c = chat();
 		const none = await proposeRelated(new FakeVault({ [NOTE]: body }), NOTE);
 		await c.v.showRelated(renderRelated(none), none);
-		expect(buttons(c.roots[0]!)).toEqual([]);
+		expect(buttons(c.roots[0]!).map((b) => b.text)).toEqual(["Keep a list like this beside my notes"]);
 
 		const busy = chat();
 		busy.state.running = true;

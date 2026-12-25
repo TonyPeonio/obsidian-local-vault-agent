@@ -704,6 +704,43 @@ describe("Local Vault Agent in Obsidian", function () {
 		});
 	});
 
+	it("the related notes stand beside the open note, follow it, and one click links them, without the model", async function () {
+		const chats = mock.chats.length;
+		await browser.executeObsidian(async ({ app }) => {
+			if (!app.vault.getAbstractFileByPath("Near")) await app.vault.createFolder("Near");
+			await app.vault.create("Near/Sailing.md", "# Sailing\n\nThe halyard jammed in the masthead sheave again.\n");
+			await app.vault.create("Near/Rigging.md", "# Rigging\n\n## Repairs\n\nA worn sheave at the masthead chafes the halyard.\n");
+			await app.vault.create("Near/Baking.md", "# Baking\n\nRye and caraway, a long proof.\n");
+			await app.workspace.getLeaf(false).openFile(app.vault.getFileByPath("Near/Sailing.md")!);
+		});
+		await browser.executeObsidianCommand("local-vault-agent:related-notes-panel");
+		const panel = browser.$(".lva-near");
+		await panel.waitForExist({ timeout: 20000 });
+		await browser.waitUntil(async () => (await panel.getText()).includes("Closest to Sailing") && (await panel.$$(".lva-near-row")).length > 0, { timeout: 20000, timeoutMsg: "no list for the open note" });
+		const first = panel.$(".lva-near-row");
+		expect(await first.getText()).toContain("Rigging");
+		expect(await panel.getText()).not.toContain("Baking");
+		// The panel took the sidebar, not the cursor: the note is still the one that is open.
+		await browser.executeObsidian(({ app, obsidian }) => {
+			const view = app.workspace.getLeavesOfType("markdown").map((l) => l.view).find((v) => v instanceof obsidian.MarkdownView && v.file?.path === "Near/Sailing.md") as InstanceType<typeof obsidian.MarkdownView>;
+			view.editor.setCursor(view.editor.lastLine(), view.editor.getLine(view.editor.lastLine()).length);
+		});
+		await first.$(".lva-near-insert").moveTo();
+		await first.$(".lva-near-insert").click();
+		await browser.waitUntil(async () => (await browser.executeObsidian(({ app }) => app.vault.read(app.vault.getFileByPath("Near/Sailing.md")!))).includes("[[Rigging]]"), { timeout: 20000, timeoutMsg: "the link was not put into the note" });
+		await browser.waitUntil(async () => panel.$(".lva-near-linked").isExisting(), { timeout: 20000, timeoutMsg: "the list does not know the new link" });
+		// Another note, another list; the click opens the note at its passage.
+		await panel.$(".lva-near-row .lva-found-card").click();
+		await browser.waitUntil(async () => (await browser.executeObsidian(({ app }) => app.workspace.getActiveFile()?.path)) === "Near/Rigging.md", { timeout: 20000, timeoutMsg: "the click did not open the note" });
+		await browser.waitUntil(async () => (await panel.getText()).includes("Closest to Rigging"), { timeout: 20000, timeoutMsg: "the list did not follow the open note" });
+		expect(mock.chats.length).toBe(chats);
+		await browser.executeObsidian(async ({ app }) => {
+			app.workspace.detachLeavesOfType("local-vault-agent-related");
+			const folder = app.vault.getFolderByPath("Near");
+			if (folder) await app.vault.delete(folder, true);
+		});
+	});
+
 	it("a note in the prompts folder is a command of the chat and of the palette, and goes with its note", async function () {
 		const path = "Prompts/Say it back.md";
 		await browser.executeObsidian(async ({ app }, p) => {

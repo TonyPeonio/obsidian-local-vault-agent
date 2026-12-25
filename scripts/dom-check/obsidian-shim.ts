@@ -71,6 +71,9 @@ H.hide = function () {
 H.show = function () {
 	this.style.display = "";
 };
+H.isShown = function () {
+	return this.offsetParent !== null;
+};
 H.toggle = function (show: boolean) {
 	if (show) this.show();
 	else this.hide();
@@ -96,7 +99,13 @@ export class ItemView {
 		this.containerEl = leaf.containerEl;
 		this.contentEl = (this.containerEl as any).createDiv({ cls: "view-content" });
 	}
+	registerEvent(): void {}
+	register(): void {}
 }
+
+export const Keymap = {
+	isModEvent: (e: MouseEvent | null) => !!e && (e.ctrlKey || e.metaKey),
+};
 
 export class Notice {
 	static shown: Notice[] = [];

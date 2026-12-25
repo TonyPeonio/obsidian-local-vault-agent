@@ -5,6 +5,8 @@ import { BusyGate } from "./busy";
 import { ActivityReporter, LectureCompanionHold, waitForLectureCompanion } from "./shared-gate";
 import { CHAT_CAP, GARDEN_SECTIONS, LEGACY_SUGGESTIONS_NOTE, capReport, gardenFixes, gardenVault, planGardenAction, renderGardenChat, renderPlanResult, type GardenAction, type GardenPlan, type GardenReport, type GardenSection, type PlannedChange } from "./gardener";
 import { orphanModelPrompt, planOrphanLinks, proposeOrphanHomes, renderOrphanProposal, type OrphanHome, type OrphanProposal } from "./orphan-homes";
+import { NEAR_ROWS, linkAlias, linkedWith, nearList, nearSkip, type NearList } from "./near";
+import { NEAR_VIEW_TYPE, NearView } from "./near-view";
 import { planRelatedLinks, proposeRelated, renderRelated, type RelatedProposal } from "./related";
 import {
 	cloneMemory,
@@ -301,6 +303,8 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		});
 
 		this.registerView(VIEW_TYPE, (leaf) => new AgentView(leaf, this));
+		this.registerView(NEAR_VIEW_TYPE, (leaf) => new NearView(leaf, this));
+		this.registerHoverLinkSource(NEAR_VIEW_TYPE, { display: `Local Vault Agent: ${t("near.title")}`, defaultMod: true });
 		this.addRibbonIcon("bot", t("ribbon.open"), () => void this.activateView());
 		this.addSettingTab(new LocalVaultAgentSettingTab(this.app, this));
 
@@ -435,6 +439,11 @@ export default class LocalVaultAgentPlugin extends Plugin {
 				if (!checking) void this.relatedNotes();
 				return true;
 			},
+		});
+		this.addCommand({
+			id: "related-notes-panel",
+			name: t("cmd.near"),
+			callback: () => void this.openNear(),
 		});
 		this.addCommand({
 			id: "review-scheduled-changes",
@@ -1288,6 +1297,74 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		if (!target) return;
 		const out = await this.proposeRelatedNotes(file.path);
 		await target.showRelated(out.markdown, out.proposal);
+	}
+
+	/** The panel with the notes closest to the open one, in the right sidebar. */
+	async openNear(): Promise<void> {
+		const { workspace } = this.app;
+		let leaf: WorkspaceLeaf | null = workspace.getLeavesOfType(NEAR_VIEW_TYPE)[0] ?? null;
+		if (!leaf) {
+			leaf = workspace.getRightLeaf(false);
+			// Not made active: the user goes on writing in the note.
+			await leaf?.setViewState({ type: NEAR_VIEW_TYPE, active: false });
+		}
+		if (leaf) await workspace.revealLeaf(leaf);
+	}
+
+	/**
+	 * The notes closest to a note, for that panel; null for a note in an excluded folder. By meaning
+	 * once the index holds the vault and this note, until then by the words the notes share. No
+	 * model is asked: the vectors are the ones the index has.
+	 */
+	async nearNotes(path: string): Promise<NearList | null> {
+		if (isExcluded(path, this.settings.excludedFolders)) return null;
+		const skip = nearSkip({
+			dailyFolder: this.dailyFolder,
+			conventions: this.settings.conventionsNote.trim() ? this.vault.resolve(this.settings.conventionsNote) : null,
+			promptsFolder: this.settings.promptsFolder,
+		});
+		const linked = linkedWith(this.vault, path);
+		const byMeaning = this.settings.semanticSearch && this.index.whole ? await this.index.nearNotes(path, NEAR_ROWS, skip) : null;
+		if (byMeaning) return nearList(path, "meaning", byMeaning, linked);
+		return nearList(path, "words", (await this.words.near(path, NEAR_ROWS, skip)) ?? [], linked);
+	}
+
+	/** Whether notes can be compared by meaning: yes, not set up, or how far the first reading is. */
+	meaningSearch(): "on" | "off" | { done: number; total: number } {
+		const s = this.index.status();
+		if (!this.settings.semanticSearch || (s.indexedFiles === 0 && !s.building)) return "off";
+		return this.index.whole ? "on" : { done: s.indexedFiles, total: s.indexedFiles + s.pending };
+	}
+
+	/** A link to a note as the user's settings write one (wikilink or markdown, short or full path); "" when the note is gone. */
+	linkTo(path: string, source: string, alias?: string): string {
+		const file = this.app.vault.getFileByPath(path);
+		return file ? this.app.fileManager.generateMarkdownLink(file, source, "", alias) : "";
+	}
+
+	/** Puts a link to a note at the cursor of the note the user was last in. Selected words become the link's text, or stay with the link after them. */
+	insertLinkTo(path: string): void {
+		const view = this.activeEditorView();
+		if (!view?.file) {
+			new Notice(t("notice.insert.noNote"));
+			return;
+		}
+		// Nothing shows where the cursor is there.
+		if (view.getMode() === "preview") {
+			new Notice(t("notice.near.reading"));
+			return;
+		}
+		const name = path.replace(/^.*\//, "").replace(/\.md$/i, "");
+		const { editor } = view;
+		const over = linkAlias(editor.getSelection(), name);
+		const link = this.linkTo(path, view.file.path, over?.alias);
+		if (!link) {
+			new Notice(t("found.gone"));
+			return;
+		}
+		if (over) editor.replaceSelection(link);
+		else editor.replaceRange(` ${link}`, editor.getCursor("to"));
+		new Notice(t("notice.insert.done", { note: view.file.basename }));
 	}
 
 	/** The list for one note and how the chat shows it. Reads the vault and what was turned down; writes nothing. */

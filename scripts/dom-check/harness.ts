@@ -17,8 +17,11 @@ import type { ChatRequest, ChatResponse, ModelInfo } from "../../src/ollama";
 import { evaluateSetup, type SetupInput } from "../../src/setup";
 import type { Starter } from "../../src/starters";
 import { examplePrompts, fillPrompt } from "../../src/own-prompts";
+import { linkedWith, nearList, nearSkip } from "../../src/near";
+import { NearView } from "../../src/near-view";
 import { PastChats } from "../../src/past-chats";
 import { PastChatsModal } from "../../src/past-chats-modal";
+import { WordIndex } from "../../src/word-index";
 import { Modal, Notice, renderLog } from "./obsidian-shim";
 
 /* eslint-disable */
@@ -714,6 +717,130 @@ async function editQuestion(): Promise<void> {
 }
 
 /** Past chats: New chat keeps the one on screen, the list opens it again, and deleting asks first. */
+/** The panel of related notes, on a vault of its own and the real word search. */
+async function relatedNotes(): Promise<void> {
+	scenario = "related notes";
+	const cell = (document.getElementById("gallery") as any).createDiv({ cls: "cell" });
+	cell.createDiv({ cls: "cell-title", text: "Related notes beside the open note" });
+	const box: HTMLElement = cell.createDiv({ cls: "panel" });
+	const filler = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`Other/Note ${i}.md`, `# Note ${i}\n\nThe gantry in passing, item${i} and thing${i}, brownouts of supply ${i}.`]));
+	const vault = new FakeVault({
+		"Projects/Chess Robot.md": "# Chess Robot\n\nThe gantry moves the pieces. See [[Hall Sensors]].\n\n## Decisions\n\nThe gantry supply is 24V after the brownouts.",
+		"Projects/Hall Sensors.md": "# Hall Sensors\n\nThey see the pieces under the gantry.",
+		"Projects/Power.md": "# Power\n\n## Supply\n\nWhy the brownouts happened: **the gantry** motors on one supply.",
+		"Recipes/Soup.md": "# Soup\n\nLentils, onions and cumin.",
+		...filler,
+	});
+	const words = new WordIndex(vault, { shouldIndex: () => true });
+	const on = new Map<string, ((x?: any) => void)[]>();
+	const bus = { on: (name: string, fn: (x?: any) => void) => (on.set(name, [...(on.get(name) ?? []), fn]), {}) };
+	const fire = (name: string, x?: unknown) => { for (const fn of on.get(name) ?? []) fn(x); };
+	const opened: unknown[][] = [];
+	const inserted: string[] = [];
+	let active: string | null = null;
+	let lists = 0;
+	let state: unknown = "off";
+	let hold = 0;
+	let setups = 0;
+	const plugin: any = {
+		vault,
+		activeNote: () => (active ? { path: active } : null),
+		onIndexStatus: (fn: (s: unknown) => void) => (on.set("index", [fn]), () => undefined),
+		meaningSearch: () => state,
+		openSetup: () => void setups++,
+		linkTo: (p: string) => `[[${p.replace(/^.*\/|\.md$/g, "")}]]`,
+		insertLinkTo: (p: string) => void inserted.push(p),
+		async nearNotes(p: string) {
+			lists++;
+			const delay = hold;
+			await sleep(delay);
+			if (p.startsWith("Private/")) return null;
+			return nearList(p, state === "on" ? "meaning" : "words", ((await words.near(p, 10, nearSkip({}))) ?? []).map((n) => (state === "on" ? { ...n, score: 0.734, shared: undefined } : n)), linkedWith(vault, p));
+		},
+	};
+	const app: any = { workspace: { ...bus, trigger: (...a: unknown[]) => void opened.push(["preview", (a[1] as any).linktext]), openLinkText: (...a: unknown[]) => void opened.push(a) }, metadataCache: bus, vault: bus };
+	const view = new NearView({ app, containerEl: box } as any, plugin);
+	await view.onOpen();
+	const text = () => box.textContent ?? "";
+	const rows = () => Array.from(box.querySelectorAll(".lva-near-row")) as HTMLElement[];
+	const names = () => rows().map((r) => r.querySelector(".lva-found-note")!.textContent);
+	const row = (name: string) => rows().find((r) => r.querySelector(".lva-found-note")!.textContent === name)!;
+	const open = (p: string | null) => { active = p; fire("file-open"); };
+
+	await until("the empty panel", () => /Open a note/.test(text()));
+	open("Projects/Chess Robot.md");
+	await until("the list", () => rows().length > 0);
+	check("the two closest notes come first, with the words both have", names().slice(0, 2).sort().join() === "Hall Sensors,Power" && /Both have: .*gantry/.test(row("Power").textContent ?? ""), rows().slice(0, 2).map((r) => r.textContent));
+	check("ten at most, and nothing unrelated", rows().length === 10 && !names().includes("Soup"), names());
+	const linked = row("Hall Sensors");
+	check("a note that is linked already says so and offers no second link", !!linked.querySelector(".lva-near-linked") && !linked.querySelector(".lva-near-insert") && !row("Power").querySelector(".lva-near-linked"), linked.textContent);
+	check("without search by meaning it says what that would add", !!button(box, "Set it up"));
+	button(box, "Set it up")!.click();
+	check("and the button opens the checklist", setups === 1);
+	const card = row("Power").querySelector(".lva-found-card") as HTMLButtonElement;
+	card.click();
+	card.dispatchEvent(new MouseEvent("click", { ctrlKey: true, bubbles: true }));
+	card.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+	check("a click opens the note at the passage, with Ctrl in a new tab, and the mouse over it can preview", JSON.stringify(opened) === JSON.stringify([["Projects/Power#Supply", "Projects/Chess Robot.md", false], ["Projects/Power#Supply", "Projects/Chess Robot.md", true], ["preview", "Projects/Power#Supply"]]), opened);
+	const data = new DataTransfer();
+	card.dispatchEvent(new DragEvent("dragstart", { dataTransfer: data, bubbles: true }));
+	check("dragged into a note it is a link", card.draggable && data.getData("text/plain") === "[[Power]]", data.getData("text/plain"));
+	(row("Power").querySelector(".lva-near-insert") as HTMLButtonElement).click();
+	check("the button puts the link at the cursor", inserted.join() === "Projects/Power.md");
+	const wide = rows().filter((r) => r.scrollWidth > r.clientWidth + 1);
+	check("no card is wider than the panel", wide.length === 0 && box.querySelector(".lva-near")!.scrollWidth <= box.clientWidth + 1);
+
+	const content = box.querySelector(".lva-near") as HTMLElement;
+	content.style.overflow = "auto";
+	content.scrollTop = 120;
+	const first = rows()[0];
+	const made = lists;
+	fire("changed", { path: "Recipes/Soup.md" });
+	fire("file-open");
+	await sleep(400);
+	check("another note's change and the same note again make no new list", lists === made);
+	fire("changed", { path: "Projects/Chess Robot.md" });
+	await until("the list after an edit", () => lists === made + 1, 4000);
+	await sleep(60);
+	check("an edit that changes nothing in the list leaves it alone", rows()[0] === first && content.scrollTop === 120);
+	await vault.modify("Projects/Chess Robot.md", "# Chess Robot\n\nThe gantry moves the pieces. See [[Hall Sensors]] and [[Power]].\n\n## Decisions\n\nThe gantry supply is 24V after the brownouts.");
+	fire("changed", { path: "Projects/Chess Robot.md" });
+	await until("the new link to show", () => !!row("Power").querySelector(".lva-near-linked"), 4000);
+	check("a link that was added shows, and the reader stays where they were", content.scrollTop === 120, content.scrollTop);
+
+	// The first list takes long, the second does not: the first must not come in over it.
+	hold = 700;
+	open("Projects/Hall Sensors.md");
+	await until("the slow list", () => /Reading your notes/.test(text()), 3000);
+	hold = 0;
+	open("Projects/Power.md");
+	await until("the second note's list", () => /Closest to Power/.test(text()));
+	await sleep(700);
+	check("a slow list says so, and does not replace a later one", /Closest to Power/.test(text()), text().slice(0, 60));
+
+	box.style.display = "none";
+	const hidden = lists;
+	open("Projects/Chess Robot.md");
+	await sleep(400);
+	check("hidden, the panel does nothing", lists === hidden);
+	box.style.display = "";
+	fire("layout-change");
+	await until("the list when it is seen again", () => /Closest to Chess Robot/.test(text()));
+
+	state = { done: 4, total: 16 };
+	fire("index", { building: false, pending: 0 });
+	await until("the progress", () => /4 of 16/.test(text()));
+	state = "on";
+	fire("index", { building: false, pending: 0 });
+	await until("the list by meaning", () => /by meaning/.test(text()) && /73%/.test(text()));
+	check("by meaning each has its percentage, and the hint is gone", rows().every((r) => /73%/.test(r.textContent ?? "") && !/Both have/.test(r.textContent ?? "")) && !button(box, "Set it up") && !/4 of 16/.test(text()));
+	open("Private/Diary.md");
+	await until("the excluded note", () => /excluded folder/.test(text()));
+	check("a note in an excluded folder is left alone", rows().length === 0);
+	open("Projects/Chess Robot.md");
+	await until("the list at the end", () => rows().length > 0);
+}
+
 async function pastChats(): Promise<void> {
 	scenario = "past chats";
 	const m = await mount("Past chats");
@@ -969,7 +1096,7 @@ async function run(): Promise<{ results: Result[]; numbers: Record<string, numbe
 	try {
 		// run.mjs opens one page per part, so that the two run side by side.
 		const only = new URLSearchParams(location.search).get("part");
-		if (only !== "setup") for (const s of [streaming, scrolling, progress, queueing, pictures, firstScreen, quickAnswers, pastChats, editQuestion, promptsOfOnesOwn]) await s();
+		if (only !== "setup") for (const s of [streaming, scrolling, progress, queueing, pictures, firstScreen, quickAnswers, relatedNotes, pastChats, editQuestion, promptsOfOnesOwn]) await s();
 		if (only !== "chat") await setup();
 	} catch (err) {
 		return { results, numbers, error: `${scenario}: ${(err as Error).stack ?? String(err)}` };

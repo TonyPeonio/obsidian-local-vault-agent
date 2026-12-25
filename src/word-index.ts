@@ -1,5 +1,6 @@
 import { chunkMarkdown, unchunkedText, type Chunk } from "./chunker";
-import { LexicalIndex, wordPassages } from "./retrieval";
+import type { NearNote } from "./index";
+import { LexicalIndex, lexTokens, wordPassages } from "./retrieval";
 import type { Passage, VaultAccess } from "./types";
 
 /**
@@ -105,6 +106,27 @@ export class WordIndex {
 			skip: (path) => !this.opts.shouldIndex(path) || (only !== undefined && !only(path)),
 			now: this.opts.now?.(),
 		});
+	}
+
+	/** The notes with the most telling words in common with this one, best first, each with the section that has most of them; null when the note is not to be read. */
+	async near(path: string, limit: number, skip?: (path: string) => boolean): Promise<NearNote[] | null> {
+		await this.sync();
+		const own = this.files.get(path);
+		if (!own || !this.opts.shouldIndex(path)) return null;
+		const words = new Map<string, number>();
+		const count = (text: string, times: number) => {
+			for (const w of lexTokens(text)) words.set(w, (words.get(w) ?? 0) + times);
+		};
+		// The name says what the note is about, more than any one line of it.
+		count(noteTitle(path), 3);
+		// Not its headings: notes made from one template have those in common, whatever they are about.
+		for (const c of own.chunks) count(c.text, 1);
+		const out: NearNote[] = [];
+		for (const h of this.lex.near(path, words, limit, (p) => !this.opts.shouldIndex(p) || (skip?.(p) ?? false))) {
+			const chunk = this.files.get(h.path)?.chunks[h.idx];
+			if (chunk) out.push({ path: h.path, score: h.score, heading: chunk.heading, crumb: chunk.crumb, text: chunk.text, shared: h.shared });
+		}
+		return out;
 	}
 }
 
