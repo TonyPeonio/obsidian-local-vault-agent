@@ -30,6 +30,8 @@ export type EditOutcome =
 	| { kind: "written" | "rejected" | "same" }
 	/** The note changed in the meantime: the new text is there to be put in by hand. */
 	| { kind: "moved"; text: string }
+	/** The file could not be read again, or not be written after the approval: held by a sync, or read-only. */
+	| { kind: "unwritten"; text: string; error: string }
 	/** The model gave no text, or not all of it. */
 	| { kind: "empty" | "cut" | "broken" }
 	/** The note cannot be edited any more. Or the request does not fit the model's window, and nothing was asked. */
@@ -68,6 +70,16 @@ export async function runEdit(deps: EditDeps, edit: SelectionEdit, signal: Abort
 	const text = newText(reply.content, edit, request.tag);
 	if (text === null) return { kind: "empty" };
 	if (text === edit.text) return { kind: "same" };
+	try {
+		return await putInto(deps, edit, text);
+	} catch (err) {
+		// The wait for it was long, and it is nowhere else.
+		return { kind: "unwritten", text, error: err instanceof Error ? err.message : String(err) };
+	}
+}
+
+/** Shows the note with the new text at its place, and writes it when that is approved. */
+async function putInto(deps: EditDeps, edit: SelectionEdit, text: string): Promise<EditOutcome> {
 	const before = await deps.readNote(edit.path);
 	const after = before === null ? null : withNewText(before, edit, text);
 	if (before === null || after === null) return { kind: "moved", text };

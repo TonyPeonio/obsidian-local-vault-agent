@@ -20,6 +20,8 @@ export interface QueuedMessage {
 	openNote?: string | null;
 	/** An edit of selected text, with its place in the note. `text` asks the whole assistant for the same, and is what goes back into the message box. */
 	edit?: SelectionEdit;
+	/** What of the text the user said themselves, when a prompt put text of a note into it (see `FilledPrompt`). */
+	typed?: string;
 }
 
 export class MessageQueue {
@@ -35,8 +37,8 @@ export class MessageQueue {
 		return this.items;
 	}
 
-	add(text: string, attach = true, images: string[] = [], thorough = false, more: Pick<QueuedMessage, "openNote" | "edit"> = {}): QueuedMessage {
-		const item: QueuedMessage = { id: this.nextId++, text, attach, images, ...(thorough ? { thorough } : {}), ...(more.openNote !== undefined ? { openNote: more.openNote } : {}), ...(more.edit ? { edit: more.edit } : {}) };
+	add(text: string, attach = true, images: string[] = [], thorough = false, more: Pick<QueuedMessage, "openNote" | "edit" | "typed"> = {}): QueuedMessage {
+		const item: QueuedMessage = { id: this.nextId++, text, attach, images, ...(thorough ? { thorough } : {}), ...(more.openNote !== undefined ? { openNote: more.openNote } : {}), ...(more.edit ? { edit: more.edit } : {}), ...(more.typed !== undefined ? { typed: more.typed } : {}) };
 		this.items.push(item);
 		return item;
 	}

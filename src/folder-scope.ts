@@ -6,7 +6,8 @@ import type { NoteInfo, VaultAccess } from "./types";
  * nowhere else. Pure: which folders there are, the vault says.
  */
 
-const LINK = "\\[\\[\\s*([^\\]|\\n]{0,500}/)\\s*(?:\\|[^\\]\\n]{0,500})?\\]\\]";
+// (Double brackets with a space behind them are a test of a shell, `[[ $dir != */ ]]`.)
+const LINK = "\\[\\[(?!\\s)([^\\]|\\n]{0,500}/)\\s*(?:\\|[^\\]\\n]{0,500})?\\]\\]";
 const tidy = (folder: string) => folder.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "").trim();
 
 export interface FolderMentions {
@@ -16,7 +17,15 @@ export interface FolderMentions {
 	missing: string[];
 }
 
-export function folderMentions(text: string, vault: Pick<VaultAccess, "folderAt">): FolderMentions {
+/** The words before a folder something is to go to: "Move the notes about Ana to", "Create a note in". It is not where to look. */
+const PUTS_INTO =
+	/\b(?:to|into|onto)\s+(?:(?:the|my|a|new)\s+){0,2}(?:folders?\s+)?$|\b(?:file|archive|put|place|cop(?:y|ies)|sav(?:e|es|ing)|store|creat(?:e|es|ing)|mak(?:e|es|ing)|writ(?:e|es|ing)|draft|start|add|generate|compile|collect|gather|export|new\s+notes?)\b.*\b(?:in|inside|under|within)\s+(?:(?:the|my|a|new)\s+){0,2}(?:folders?\s+)?$/is;
+/** "… the links in", "everything in": what is changed lies there already. */
+const LIES_IN = /\b(?:\w+s|everything|all|is|are)\s+(?:in|inside|under|within)\s+(?:(?:the|my)\s+){0,2}(?:folders?\s+)?$/i;
+const LINKS_BEFORE = new RegExp(`(?:${LINK}\\s*(?:,|and|or|&|/)*\\s*)+$`);
+
+/** `change`: the message asks for a change, so a folder can be where something is to go. That folder may be new, and nothing is looked for in it alone. */
+export function folderMentions(text: string, vault: Pick<VaultAccess, "folderAt">, change = false): FolderMentions {
 	const folders = new Set<string>();
 	const missing = new Set<string>();
 	for (const m of text.matchAll(new RegExp(LINK, "g"))) {
@@ -24,6 +33,8 @@ export function folderMentions(text: string, vault: Pick<VaultAccess, "folderAt"
 		// "[[/]]" is the whole vault, which is where every question looks.
 		if (!wanted) continue;
 		const folder = vault.folderAt(wanted);
+		const before = change ? text.slice(0, m.index).split(/[.?!;](?=\s)|\n/).pop()!.replace(LINKS_BEFORE, "") : "";
+		if (PUTS_INTO.test(before) && !(folder && LIES_IN.test(before))) continue;
 		if (folder) folders.add(folder);
 		else missing.add(wanted);
 	}

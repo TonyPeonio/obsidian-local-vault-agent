@@ -110,6 +110,69 @@ describe("text that was typed and not sent", () => {
 		expect([last.input.value, last.bubbles.at(-1)]).toEqual(["", "It is a letter."]);
 	});
 
+	it("a question that was stopped before it was read is in the box again, also when the panel was closed", async () => {
+		const p = await startPlugin({ notes, settings: { preSearch: false, warmUp: true } });
+		p.server.warming = new Promise(() => {});
+		await p.chat();
+		p.input.dispatchEvent(new Event("focus"));
+		await until("the model to be loaded", () => p.server.warmUps > 0);
+		for (const stop of [() => p.panel.querySelector<HTMLButtonElement>(".lva-send")!.click(), () => reopen(p)]) {
+			await p.ask("My long and careful question");
+			await until("the turn", () => p.running);
+			p.type("And");
+			await stop();
+			await until("the end of the turn", () => !p.running);
+			expect([p.input.value, p.bubbles]).toEqual(["My long and careful question\n\nAnd", []]);
+			await settle(20);
+			expect(p.stored("chat.json")?.messages ?? []).toEqual([]);
+			p.type("");
+		}
+	});
+
+	it("two panels: a turn that begins or ends in one leaves what is typed in the other", async () => {
+		const p = await asked();
+		const leaf = p.app.workspace.getRightLeaf();
+		await leaf.setViewState({ type: VIEW_TYPE });
+		const other: HTMLTextAreaElement = leaf.view.contentEl.querySelector(".lva-input");
+		other.value = "A long text I typed";
+		other.dispatchEvent(new Event("input", { bubbles: true }));
+		const lease = p.plugin.busy.acquire("job", "Digest")!;
+		lease.release();
+		expect((await restart(p)).input.value).toBe("A long text I typed");
+	});
+
+	it("a command that sends something while a question is being corrected leaves what was typed before", async () => {
+		const p = await asked();
+		p.type("Half a thought");
+		await p.click(t("view.edit"));
+		p.app.open(NOTE);
+		p.server.replies = [{ content: "It is short." }];
+		p.run("summarize-current-note");
+		await until("the answer", () => p.bubbles.at(-1) === "It is short.");
+		expect(p.input.value).toBe("Half a thought");
+	});
+
+	it("a suggestion of the empty chat goes before it", async () => {
+		const p = await startPlugin({ notes, files: { [FILE]: "my long unsent text" } });
+		await p.chat();
+		await until("the text", () => p.input.value !== "");
+		const [first] = Array.from(p.panel.querySelectorAll<HTMLButtonElement>(".lva-welcome .lva-chip")).filter((b) => /…/.test(b.textContent ?? ""));
+		first.click();
+		expect(p.input.value).toMatch(/^What .*my long unsent text$/);
+	});
+
+	it("what waits a moment before it is written is in the files when the plugin is switched off", async () => {
+		const p = await startPlugin({ notes, settings: { preSearch: false, autoApproveEdits: true } });
+		p.server.replies = [{ tool: "append_to_note", args: { path: NOTE, content: "beta" } }, { content: "Added." }];
+		await p.ask("Add beta to the plan");
+		await p.answered();
+		const { hidden } = p.app;
+		await stopPlugin();
+		await settle(20);
+		expect(JSON.parse(hidden.get(`${PLUGIN_DIR}/history.json`)!)).toHaveLength(1);
+		expect(JSON.parse(hidden.get(`${PLUGIN_DIR}/chat.json`)!).messages.at(-1).content).toBe("Added.");
+	});
+
 	it("a message that waited and was sent is not in the box again", async () => {
 		const p = await asked();
 		let go = () => {};

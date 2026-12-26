@@ -286,6 +286,8 @@ export interface ChangeRecord {
 	chat?: string;
 	/** When the change was undone (ms), if it was. */
 	undone?: number;
+	/** For what undoing left behind: the change it took back. */
+	undoes?: number;
 	/** One line for the history list, e.g. "Add 2 block ids for citations". */
 	summary?: string;
 	/**

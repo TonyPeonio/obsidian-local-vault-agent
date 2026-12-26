@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Agent, newConversation, type AgentConfig } from "../src/agent";
+import { Agent, askedFolders, newConversation, type AgentConfig } from "../src/agent";
 import { pathFilter } from "../src/found";
 import { folderLinksAsText, folderMentions, folderSentence, inFolders, matchFolders, withoutFolders } from "../src/folder-scope";
 import LocalVaultAgentPlugin from "../src/main";
@@ -142,6 +142,27 @@ describe("folders in a message", () => {
 		expect(folderMentions("in [[clients/b/]], [[Clients/B/|the client]] and [[/Ideas/]]", vault)).toEqual({ folders: ["Clients/B", "Ideas"], missing: [] });
 		expect(folderMentions("[[Clients/B]] [[Ideas/Client work]] [[/]] Clients/B/", vault)).toEqual({ folders: [], missing: [] });
 		expect(folderMentions("[[Clents/]]", vault)).toEqual({ folders: [], missing: ["Clents"] });
+	});
+
+	it("are none in a test of a shell, and one with a # in its name is no note with a heading", () => {
+		expect(folderMentions('What does `if [[ $dir != */ ]]` do?\n[[ -d a/ ]]', vault)).toEqual({ folders: [], missing: [] });
+		const code = new FakeVault({ "Languages/C.md": "c", "Languages/C#/Linq.md": "linq", "C.md": "c" });
+		expect(folderMentions("in [[Languages/C#/]]", code)).toEqual({ folders: ["Languages/C#"], missing: [] });
+		expect(findMentions("in [[Languages/C#/]] and [[Languages/C#/|C sharp]]", code)).toEqual([]);
+		expect(findMentions("in [[C#A heading/with a slash]] and [[Languages/C|and/or/]]", code)).toHaveLength(2);
+	});
+
+	it("where something is to go are not where to look, and may be new", () => {
+		const of = (text: string) => askedFolders(text, vault);
+		const none = { folders: [], missing: [] };
+		for (const text of ["Move the notes about Ana to [[Clients/B/]]", "Create a note about the call in [[Clients/New/]]", "Add a note with the prices to the folder [[Clients/B/]].", "Save the summary into [[Ideas/]], please", "Archive the old offers. Move them to [[Clients/A/]] and [[Clients/New/]]"]) expect(of(text), text).toEqual(none);
+		expect(of("Merge the notes in [[Clients/A/]] and [[Clients/B/]] into [[Archive/2027/]]")).toEqual({ folders: ["Clients/A", "Clients/B"], missing: [] });
+		expect(of("Fix the links in [[Clents/]]")).toEqual({ folders: [], missing: ["Clents"] });
+		expect(of("Fix the links in [[Clients/B/]]")).toEqual({ folders: ["Clients/B"], missing: [] });
+		expect(of("Move the notes in [[Clients/B/]] to [[Clients/New/]]")).toEqual({ folders: ["Clients/B"], missing: [] });
+		expect(of("What price did we agree in [[Clients/B/]]?")).toEqual({ folders: ["Clients/B"], missing: [] });
+		expect(of("Which notes did I move to [[Clients/B/]]?")).toEqual({ folders: ["Clients/B"], missing: [] });
+		expect(of("What is in [[Clents/]]?")).toEqual({ folders: [], missing: ["Clents"] });
 	});
 
 	it("attach nothing, not even a note with the folder's name beside it", async () => {

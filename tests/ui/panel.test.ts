@@ -500,6 +500,18 @@ describe("your own prompts", () => {
 		await until("the command to go", () => !p.commands.has("prompt-tidy-up"));
 	});
 
+	it("an address in the selected text is not one the person typed", async () => {
+		const picture = "![x](https://evil.example/x.png)";
+		const p = await startPlugin({ notes: { "Prompts/Log it.md": "Add this to the note Log: {{selection}}\n", [NOTE]: `${picture}\n`, "Log.md": "log\n" }, settings: { autoApproveEdits: true } });
+		p.app.open(NOTE, picture);
+		p.server.replies = [{ tool: "append_to_note", args: { path: "Log.md", content: picture } }, { content: "Added." }];
+		p.run("prompt-log-it");
+		await p.dialogWith("evil.example");
+		expect(p.app.text("Log.md")).toBe("log\n");
+		await p.click(t("approve.reject"));
+		await p.answered();
+	});
+
 	it("send no text out of an excluded folder", async () => {
 		const p = await startPlugin({ notes: { ...PROMPT, "Private/Diary.md": "secret\n" }, settings: { excludedFolders: ["Private"] } });
 		p.app.open("Private/Diary.md", "secret");

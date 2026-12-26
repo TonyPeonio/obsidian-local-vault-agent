@@ -92,7 +92,7 @@ empty everything under a heading), `replace_note`, `move_note` (links are update
 `list_lectures` and `lecture_transcript` when Lecture Companion is installed, `read_image` when a
 vision model is available. It calls
 them in a loop until the task is done, then reports. Every write opens an approval dialog with a
-line diff before touching the vault (Enter approves, unless there is a warning over the diff; Esc rejects; *Approve all in this chat* asks once more before it is granted, and the chat shows a bar with *Turn off* for as long as it is on).
+line diff before touching the vault (Enter approves, unless there is a warning over the diff or the dialog opened while you were typing; Esc rejects; *Approve all in this chat* asks once more before it is granted, and the chat shows a bar with *Turn off* for as long as it is on).
 When a change to a note has several parts, each has a box, and all of them are ticked: untick the
 one you do not want, and that place in the note stays as it is. The button then says how much is
 written (*Approve 6 of 7*). A part is a block of changed lines that stand together, so two changes
@@ -595,14 +595,15 @@ so.
 is needed). A short question about *this note*, *this page* or *the open note* ("What does this note
 say about the budget?") gets the note that is open attached in the same way, without the `@`: the
 line *Attached: …* under the question names it, and no other note is searched for the answer. When
-no note is open, or the open one is in an excluded folder, that line says so. A message that asks for
+no note is open, or the open one is in an excluded folder, a line under the first question of a chat says so. A message that asks for
 a change ("Fix the typos in this note"), has a link in it or came with a picture is sent as it is.
 `@` also offers the folders whose name matches what you type. One is put in as `[[Clients/B/]]`, with
 a slash at the end, and limits that one message to it: "What price did we agree in [[Clients/B/]]?" is
 searched for in the notes of that folder and the folders in it, and `search_passages`, `search_notes`
 and `grep_vault` look nowhere else until the answer is written. The line *Looking only in …* under the
 question says so, the next message is free again, and `/find price in [[Clients/B/]]` works the same
-way. Several folders may be named. The model can still open any note by its path. An excluded folder is
+way. Several folders may be named. A folder that something is to go to ("Move the notes about Ana to
+[[Clients/B/]]") limits nothing, and may be a new one. The model can still open any note by its path. An excluded folder is
 neither offered nor searched; when a folder you typed is not there, the chat says so and puts your
 question back into the message box.
 PDFs and text files (.txt, .csv, .json, .html and the like) are in that list as well once you type part

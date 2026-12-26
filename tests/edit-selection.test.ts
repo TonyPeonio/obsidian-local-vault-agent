@@ -268,6 +268,11 @@ describe("the edit", () => {
 		expect([...x.shown, ...gone.shown]).toEqual([]);
 	});
 
+	it("keeps the new text when the note cannot be written", async () => {
+		const x = around({ text: "BETA" }, { write: async () => Promise.reject(new Error("file is locked")) });
+		expect(await x.run()).toEqual({ kind: "unwritten", text: "BETA", error: "file is locked" });
+	});
+
 	it("tells a rejected diff from a note that changed under it", async () => {
 		const x = around({ text: "BETA" });
 		x.approve = false;

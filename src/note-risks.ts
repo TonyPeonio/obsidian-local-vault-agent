@@ -48,9 +48,9 @@ function hostOf(address: string): string {
  * together from pieces, and so may the mark before it (`"<" + "img …"`, `list("!", "[](…")`), so the beginning of a
  * picture is enough, and an address that something is joined to. Ordinary queries have none, only brackets, a "not"
  * before a folder's name, and addresses that are compared with something or that a click leads to
- * (`regexmatch("[0-9]", …)`, `!"Templates"`, `contains(source, "https://…")`, `elink("https://…" + id)`).
+ * (`regexmatch("[0-9]", …)`, `!"Templates"`, `![[Reading list]]`, `contains(source, "https://…")`, `elink("https://…" + id)`).
  */
-const DRAWS_MORE = /!\s{0,3}\[|\]\(|<\/?(?:img|image|i?frame|video|audio|source|object|embed|link|style|svg|input|script|div|span|table)\b|\b(?:image|html)\([\s(]{0,9}["']/i;
+const DRAWS_MORE = /!\s{0,3}\[(?!\[[^\]"'\n]{0,300}\]\](?!\())|\]\(|<\/?(?:img|image|i?frame|video|audio|source|object|embed|link|style|svg|input|script|div|span|table)\b|\b(?:image|html)\([\s(]{0,9}["']/i;
 /** A piece of text that ends in the "<" of a tag, or in its first letters: a quote that closes, not the one of `due <"2026"`. */
 const ENDS_IN_A_TAG = /<\/?[a-z]{0,9}["'](?=\s*(?:[+,)\]}]|$))/im;
 /** One that ends in the "!" of a picture, which matters only where another holds a bracket. */
@@ -61,6 +61,8 @@ const JOINS_AN_ADDRESS = /["'][^"'\n]*(?:https?:|\/\/)[^"'\n]*["']\s*(?:\+|\.\s*
 const LINK_TO_AN_ADDRESS = /\belink\(\s*["'][^"'\n]*["']/gi;
 const drawsMore = (query: string) =>
 	DRAWS_MORE.test(query) || ENDS_IN_A_TAG.test(query) || (ENDS_IN_A_MARK.test(query) && HOLDS_A_BRACKET.test(query)) || JOINS_AN_ADDRESS.test(query.replace(LINK_TO_AN_ADDRESS, "elink("));
+/** What a click leads to in a base is made with `link`. */
+const BASE_LINK = /\blink\(\s*["'][^"'\n]*["']/gi;
 /** The cards of a base show the picture that a property or a formula names; with an address in the base itself, that is one from the internet. */
 const baseDrawsMore = (base: string) => /^[\s>-]*image\s*:\s*["']?formula\b|\bimage\(/im.test(base) && /["'][^"'\n]*(?:https?:|\/\/)/i.test(base);
 
@@ -85,7 +87,7 @@ function ofBlock(info: string, words: string, at: number, look: Look): Risk[] {
 	// (No person writes four of them in one another: that is said, whatever is in it.)
 	if (NOTE_IN_A_BLOCK.test(language)) return look.depth > 2 ? [{ kind: "runs", what, key, at }] : allIn(words, { depth: look.depth + 1, budget: look.budget }).map((r) => ({ ...r, at }));
 	// "filter by function …" of Tasks is a program.
-	if (QUIET_BLOCKS.test(language) && !(/^tasks$/i.test(language) && /\bby\s+function\b/i.test(words))) return drawsMore(words) || (/^bases?$/i.test(language) && baseDrawsMore(words)) ? [{ kind: "asks", what, key, at }] : [];
+	if (QUIET_BLOCKS.test(language) && !(/^tasks$/i.test(language) && /\bby\s+function\b/i.test(words))) return drawsMore(/^bases?$/i.test(language) ? words.replace(BASE_LINK, "link(") : words) || (/^bases?$/i.test(language) && baseDrawsMore(words)) ? [{ kind: "asks", what, key, at }] : [];
 	return [{ kind: "runs", what, key, at }];
 }
 

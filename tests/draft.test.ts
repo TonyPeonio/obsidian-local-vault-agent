@@ -27,6 +27,41 @@ class Disk {
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
 
+describe("a file that is held when Obsidian starts", () => {
+	it("for a moment is read a moment later", async () => {
+		const disk = new Disk();
+		disk.files.set(PATH, "my long unsent text");
+		disk.broken = true;
+		const text = new Draft(disk, PATH).load();
+		await vi.advanceTimersByTimeAsync(300);
+		disk.broken = false;
+		await vi.advanceTimersByTimeAsync(300);
+		expect(await text).toBe("my long unsent text");
+	});
+
+	it("for long is neither deleted nor written over: what is typed now comes after it", async () => {
+		const disk = new Disk();
+		disk.files.set(PATH, "my long unsent text");
+		disk.broken = true;
+		const draft = new Draft(disk, PATH);
+		const text = draft.load();
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(await text).toBe("");
+		disk.broken = false;
+		const typed = async (words: string) => {
+			draft.typed(words);
+			const done = draft.flush();
+			await vi.advanceTimersByTimeAsync(200);
+			await done;
+			return disk.files.get(PATH);
+		};
+		expect(await typed("")).toBe("my long unsent text");
+		expect(await typed("and more")).toBe("my long unsent text\n\nand more");
+		expect(await typed("")).toBe("my long unsent text");
+		expect(await typed("other")).toBe("my long unsent text\n\nother");
+	});
+});
+
 describe("the text that was not sent yet", () => {
 	it("is written every few seconds while someone types, not at every key, and the last of it soon after", async () => {
 		const disk = new Disk();

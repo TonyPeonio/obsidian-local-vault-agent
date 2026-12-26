@@ -151,6 +151,25 @@ describe("'Undo every change from the agent's last message'", () => {
 		expect(lines(p)).toEqual([1, 2, 3, 4, 5].map((n) => `Line ${n}`));
 	});
 
+	it("does not put back what was already taken back from its card, and leaves alone what is excluded by now", async () => {
+		const p = await startPlugin({ notes: { [NOTE]: "alpha\n" }, settings: { ...settings, autoApproveEdits: true } });
+		p.server.replies = [add("Line 1"), add("Line 2"), { content: "Added." }];
+		await p.ask("Add line 1 and line 2");
+		await p.answered();
+		await p.plugin.undo.latest() && void p.plugin.revert(p.plugin.undo.latest()!);
+		await until("the diff", () => p.dialog);
+		await p.click(t("approve.approve"));
+		await until("the note", () => lines(p).length === 1);
+		expect(await undoAll(p)).toBe(1);
+		expect(lines(p)).toEqual([]);
+		// Asked for once more, all of it is there again.
+		expect(await undoAll(p)).toBe(2);
+		expect(lines(p)).toEqual(["Line 1", "Line 2"]);
+		p.plugin.settings.excludedFolders = [NOTE];
+		expect(await undoAll(p)).toBe(0);
+		expect(p.notices).toContain(t("notice.excludedNote"));
+	});
+
 	it("takes back both forms of a question that was corrected and asked again, as the line above the box says", async () => {
 		const p = await startPlugin({ notes: { [NOTE]: "alpha\n" }, settings: { ...settings, autoApproveEdits: true } });
 		p.server.replies = [add("Line 0"), { content: "Added." }];
@@ -161,8 +180,14 @@ describe("'Undo every change from the agent's last message'", () => {
 		await p.answered();
 		p.key("ArrowUp");
 		expect(p.panel.textContent).toContain(t("view.edit.change"));
+		// A `/find` that is answered while the corrected question waits for a job changes nothing about that.
+		const job = p.plugin.busy.acquire("job", "Digest")!;
 		p.server.replies = [add("Line 2"), { content: "Added." }];
 		await p.ask("Add line 2");
+		await p.ask("/find alpha");
+		await until("the passages", () => p.bubbles.includes("/find alpha"));
+		job.release();
+		await until("the answer", () => p.server.replies.length === 0);
 		await p.answered();
 		expect(lines(p)).toEqual(["Line 0", "Line 1", "Line 2"]);
 		expect(await undoAll(p)).toBe(2);

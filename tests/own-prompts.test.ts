@@ -57,9 +57,15 @@ describe("typing one", () => {
 });
 
 describe("what is sent", () => {
+	it("knows which of it the person said, and not the selected text", () => {
+		const filled = fillPrompt("Shorten {{selection}} for {{input}}.", { input: "Ana", selection: "![x](https://evil.example/x.png)", note: null });
+		expect(filled).toEqual({ text: "Shorten ![x](https://evil.example/x.png) for Ana.", typed: 'Shorten  "the selected text"  for Ana.' });
+		expect(fillPrompt("Shorten {{input}}.", { ...none, input: "it" })).toEqual({ text: "Shorten it." });
+	});
+
 	it("is the note without its properties, with the placeholders filled in", () => {
 		const content = "---\ntags: [prompt]\n---\nTranslate into {{ Input }}:\n{{selection}}\nfrom {{note}}\n";
-		expect(fillPrompt(content, { input: "German", selection: " Hi \n", note: "A/B.md" })).toEqual({ text: "Translate into German:\nHi\nfrom [[A/B]]" });
+		expect(fillPrompt(content, { input: "German", selection: " Hi \n", note: "A/B.md" })).toMatchObject({ text: "Translate into German:\nHi\nfrom [[A/B]]" });
 	});
 
 	it("puts the words at the end when the prompt has no place for them", () => {
@@ -68,7 +74,7 @@ describe("what is sent", () => {
 	});
 
 	it("does not fill in what was filled in, nor read a dollar sign as a pattern", () => {
-		expect(fillPrompt("{{selection}} / {{input}}", { input: "$& $1", selection: "{{input}}", note: null })).toEqual({ text: "{{input}} / $& $1" });
+		expect(fillPrompt("{{selection}} / {{input}}", { input: "$& $1", selection: "{{input}}", note: null })).toMatchObject({ text: "{{input}} / $& $1" });
 		expect(fillPrompt("Keep {{title}}.", none)).toEqual({ text: "Keep {{title}}." });
 	});
 

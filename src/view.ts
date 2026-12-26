@@ -2,7 +2,7 @@ import { chatModelOptions } from "./model-picker";
 import { sameModel } from "./ollama";
 import { ItemView, MarkdownRenderer, Notice, WorkspaceLeaf, normalizePath, setIcon } from "obsidian";
 import type LocalVaultAgentPlugin from "./main";
-import { GROUNDING_PREFIX, QUESTION_CONTINUE_TEXT, QUESTION_FOLLOW_THROUGH_TEXT, asksAboutOpenFile, asksAboutOpenNote, isAgentLine, newConversation, ownWords, typedWords, type Conversation } from "./agent";
+import { GROUNDING_PREFIX, QUESTION_CONTINUE_TEXT, QUESTION_FOLLOW_THROUGH_TEXT, askedFolders, asksAboutOpenFile, asksAboutOpenNote, isAgentLine, newConversation, ownWords, type Conversation } from "./agent";
 import { unattendedWrites } from "./approval";
 import { recordOutcomes, restoredCards, type ToolOutcome } from "./chat-restore";
 import type { Lease } from "./busy";
@@ -11,7 +11,7 @@ import { ComposerSuggest } from "./composer-suggest";
 import { changesSince, lastQuestion, questionText } from "./edit-question";
 import type { EditOutcome, EditProgress } from "./edit-run";
 import type { SelectionEdit } from "./edit-selection";
-import { ownPrompts, parseOwnPrompt, promptsReply, slashItems, type OwnPrompt } from "./own-prompts";
+import { ownPrompts, parseOwnPrompt, promptsReply, slashItems, type FilledPrompt, type OwnPrompt } from "./own-prompts";
 import { checkLabel, parseCheckRequest, type GardenCheck } from "./garden-checks";
 import type { GardenFix, GardenReport } from "./gardener";
 import { addLinksLabel, type OrphanHome, type OrphanProposal } from "./orphan-homes";
@@ -88,7 +88,7 @@ export class AgentView extends ItemView {
 	/** The question being edited, and what stood in the message box before; null when none is. */
 	private editing: { message: ChatMessage; draft: string } | null = null;
 	/** The message the model is answering; null when it answers none. */
-	private asking: Asked | null = null;
+	private asking: { item: QueuedMessage; taken: () => boolean } | null = null;
 	/** The panel is gone: what still ends of its last turn no longer says what is typed in the message box. */
 	private closed = false;
 	private editBar!: HTMLElement;
@@ -263,7 +263,8 @@ export class AgentView extends ItemView {
 		this.queueEl.hide();
 		this.unsubscribeBusy = this.plugin.busy.onChange(() => {
 			this.syncJobBar();
-			this.renderQueue();
+			// (Drawn only: with two panels open, each would write its own box over the unsent text of the other.)
+			this.drawQueue();
 			this.scheduleDrain();
 		});
 		this.syncJobBar();
@@ -389,6 +390,8 @@ export class AgentView extends ItemView {
 
 	async onClose(): Promise<void> {
 		this.stop();
+		// Stopped before the agent took the question in, it is in no chat.
+		if (this.asking && !this.asking.taken()) this.backToBox([this.asking.item]);
 		this.closed = true;
 		void this.plugin.draft.flush();
 		// A model list still on its way must not fill a picker that is gone.
@@ -432,8 +435,8 @@ export class AgentView extends ItemView {
 	 * only list notes. What the user is typing in the message box is left alone. With `edit` the
 	 * message is an edit of selected text whose place is known (see `runEdit`).
 	 */
-	async send(text: string, attachMentioned = true, edit?: SelectionEdit): Promise<void> {
-		await this.accept(text.trim(), attachMentioned, [], false, edit);
+	async send(text: string, attachMentioned = true, more: Pick<Asked, "edit" | "typed"> = {}): Promise<void> {
+		await this.accept(text.trim(), attachMentioned, [], false, more);
 	}
 
 	/**
@@ -545,7 +548,7 @@ export class AgentView extends ItemView {
 		for (const key of starters.length > 0 ? SUGGESTIONS.slice(1, 2) : SUGGESTIONS) {
 			const s = t(key);
 			const chip = list.createEl("button", { cls: "lva-chip", text: s });
-			chip.addEventListener("click", () => this.prefill(s.endsWith("…?") || s.endsWith("…") ? s.replace(/…\??$/, "") : s));
+			chip.addEventListener("click", () => this.prefill(s.endsWith("…?") || s.endsWith("…") ? s.replace(/…\??$/, "") : s, true));
 		}
 		el.createDiv({ cls: "lva-welcome-group", text: t("view.welcome.noModel") });
 		const free = el.createDiv({ cls: "lva-suggestions" });
@@ -733,15 +736,18 @@ export class AgentView extends ItemView {
 	 */
 	private keepDraft(waiting: readonly Pick<QueuedMessage, "text">[] = this.queue.list): void {
 		if (this.closed) return;
+		this.plugin.draft.typed(restoredDraft(waiting, this.typedText()));
+	}
+
+	private typedText(): string {
 		const { editing } = this;
 		const box = this.inputEl.value;
-		const typed = editing ? restoredDraft([{ text: editing.draft }], box === questionText(editing.message) ? "" : box) : box;
-		this.plugin.draft.typed(restoredDraft(waiting, typed));
+		return editing ? restoredDraft([{ text: editing.draft }], box === questionText(editing.message) ? "" : box) : box;
 	}
 
 	/** Obsidian is about to quit: a question that is still being answered is in no file yet, and would be gone. It stands in the message box after the restart. */
 	keepAsked(): void {
-		if (this.asking) this.keepDraft([this.asking, ...this.queue.list]);
+		if (this.asking) this.keepDraft([this.asking.item, ...this.queue.list]);
 	}
 
 	private setSendState(running: boolean): void {
@@ -801,27 +807,32 @@ export class AgentView extends ItemView {
 	}
 
 	/** Takes a message: sends it now, or queues it (visibly) while the model is busy. */
-	private async accept(text: string, attach: boolean, images: string[] = [], thorough = false, edit?: SelectionEdit): Promise<void> {
+	private async accept(text: string, attach: boolean, images: string[] = [], thorough = false, { edit, typed }: Pick<Asked, "edit" | "typed"> = {}): Promise<void> {
 		if (!text) return;
 		// (With a picture, "this page" is what the picture shows.)
-		const openNote = attach && !edit && images.length === 0 ? this.openFor(text) : undefined;
+		const openNote = attach && !edit && images.length === 0 ? this.openFor(typed ?? text) : undefined;
 		// After the saved chat is in place: a message that overtook it lost that chat (see `whenRestored`).
 		if (this.restored) await this.restored;
-		// (A command and an answer to a quiz question are no question to the notes; `/find` says it itself.)
-		const noFolder = attach && !edit && this.quiz === null && !parseSlash(text) ? folderMentions(typedWords(text), this.plugin.vault).missing : [];
-		if (noFolder.length > 0) {
-			this.messagesEl.querySelector(".lva-welcome")?.remove();
-			this.messagesEl.createDiv({ cls: "lva-msg lva-note", text: t("view.folder.none", { folder: folderNames(noFolder) }) });
+		if (attach && !edit && this.noSuchFolder(typed ?? text)) {
 			this.backToBox([{ id: 0, text, attach, images }]);
-			this.scrollToBottom(true);
 			return;
 		}
 		if (this.mustWait(text, images.length, edit !== undefined)) {
-			this.queue.add(text, attach, images, thorough, { openNote, edit });
+			this.queue.add(text, attach, images, thorough, { openNote, edit, typed });
 			this.renderQueue();
 			return;
 		}
-		await this.deliver({ text, attach, images, thorough, openNote, edit });
+		await this.deliver({ text, attach, images, thorough, openNote, edit, typed });
+	}
+
+	/** Says that a folder named in a message is not there; the message is not sent then. (A command and an answer to a quiz question are no question to the notes; `/find` says it itself.) */
+	private noSuchFolder(text: string): boolean {
+		const missing = this.quiz === null && !parseSlash(text) ? askedFolders(text, this.plugin.vault).missing : [];
+		if (missing.length === 0) return false;
+		this.messagesEl.querySelector(".lva-welcome")?.remove();
+		this.messagesEl.createDiv({ cls: "lva-msg lva-note", text: t("view.folder.none", { folder: folderNames(missing) }) });
+		this.scrollToBottom(true);
+		return true;
 	}
 
 	/** The question a reply of this chat answers. */
@@ -889,8 +900,13 @@ export class AgentView extends ItemView {
 	}
 
 	/** Draws the waiting messages above the message box, each with a button that takes it back. */
+	/** Called whenever other messages wait than before. */
 	private renderQueue(): void {
 		this.keepDraft();
+		this.drawQueue();
+	}
+
+	private drawQueue(): void {
 		this.queueEl.empty();
 		this.queueEl.toggle(this.queue.size > 0);
 		if (this.queue.size === 0) return;
@@ -1054,10 +1070,10 @@ export class AgentView extends ItemView {
 		switch (id) {
 			case "find":
 				// Picked from the list: the words are still to come. Sent with words, it is `runFind`.
-				this.prefill("/find ");
+				this.prefill("/find ", true);
 				break;
 			case "said":
-				this.prefill("/said ");
+				this.prefill("/said ", true);
 				break;
 			case "reformat":
 				await this.plugin.reformatCurrentNote(this);
@@ -1578,7 +1594,7 @@ export class AgentView extends ItemView {
 	 * What is sent for one of the user's prompts: its text, filled in; null when it cannot be sent
 	 * yet, which a notice has said (the message box is left as it is).
 	 */
-	private async fillOwn(prompt: OwnPrompt, input: string): Promise<{ text: string; edit?: SelectionEdit } | null> {
+	private async fillOwn(prompt: OwnPrompt, input: string): Promise<FilledPrompt | null> {
 		if (this.filling) return null;
 		if (this.quiz) {
 			new Notice(t("prompt.quiz"));
@@ -1606,16 +1622,18 @@ export class AgentView extends ItemView {
 		// (No prompt has the name of a command of the plugin.)
 		const own = typed.startsWith("/") && !parseSlash(typed) ? parseOwnPrompt(typed, this.ownPrompts()) : null;
 		// Only a prompt has to be read first: every other message and command is sent in the same moment as ever.
-		const message: { text: string; edit?: SelectionEdit } | null = own ? await this.fillOwn(own.prompt, own.input) : { text: typed };
+		const message: FilledPrompt | null = own ? await this.fillOwn(own.prompt, own.input) : { text: typed };
 		if (!message) return;
 		const { text, edit } = message;
+		// Before anything is changed: the message stays in the box, and a question that is being edited stays in the chat.
+		if (!edit && this.noSuchFolder(message.typed ?? text)) return;
 		const editing = this.editing;
 		// What was being typed before the question was edited is there again.
 		this.inputEl.value = this.endEdit() ?? "";
 		this.autoGrow();
 		// A prompt that changes the selected text is no question, and pictures stay for the next one.
 		if (edit) {
-			await this.accept(text, true, [], false, edit);
+			await this.accept(text, true, [], false, { edit });
 			return;
 		}
 		// A command typed instead is a command: the question stays.
@@ -1624,7 +1642,7 @@ export class AgentView extends ItemView {
 			this.pendingImages = [];
 			this.renderPending();
 		}
-		await this.accept(text, true, images);
+		await this.accept(text, true, images, false, { typed: message.typed });
 	}
 
 	/** Sends one message now: a command, a quiz answer, a quiz request, or a turn of the agent. */
@@ -1775,9 +1793,10 @@ export class AgentView extends ItemView {
 		try {
 			this.messagesEl.querySelector(".lva-welcome")?.remove();
 			this.setSendState(true);
-			this.asking = item;
-			asked = this.conversation;
+			const chat = (asked = this.conversation);
 			before = new Set(asked.messages);
+			const taken = () => chat.messages.some((m) => m.role === "user" && !m.aside && !before.has(m));
+			this.asking = { item: { id: 0, ...item }, taken };
 			ticker = window.setInterval(progress, 1000);
 			const user = this.userBubble(text);
 			const noted = attach ? await attachMentions(text, this.plugin.vault, this.plugin.settings.maxToolResultChars * 2, item.openNote, { text: (path, enough) => this.plugin.readAttachmentText(path, enough), seesPages: this.plugin.visionAvailable }) : { message: text, attached: [], unread: [] };
@@ -1798,7 +1817,7 @@ export class AgentView extends ItemView {
 				user.createDiv({ cls: "lva-attached", text: t("view.openNote.none") });
 			}
 			if (noted.unread.length) user.createDiv({ cls: "lva-attached", text: t("view.attached.noText", { files: noted.unread.join(", ") }) });
-			const only = folderMentions(typedWords(text), this.plugin.vault).folders;
+			const only = askedFolders(item.typed ?? text, this.plugin.vault).folders;
 			if (only.length) user.createDiv({ cls: "lva-attached", text: t("view.folder.only", { folder: folderNames(only) }) });
 			// The reader's own message: always shown, wherever they had scrolled to.
 			this.scrollToBottom(true);
@@ -1908,8 +1927,13 @@ export class AgentView extends ItemView {
 					},
 				},
 				lease.signal,
-				{ thorough: item.thorough },
+				{ thorough: item.thorough, typed: item.typed },
 			);
+			if (lease.stopped && !taken()) {
+				user.remove();
+				this.backToBox([{ id: 0, text, attach, images }]);
+				return;
+			}
 			if (!lease.stopped && (await this.plugin.countAnswer())) this.showSurvey();
 		} catch (err) {
 			if (!lease.stopped) {
@@ -2067,6 +2091,7 @@ export class AgentView extends ItemView {
 		else if (outcome.kind === "gone") reply = t("edit.gone");
 		else if (outcome.kind === "tooLong") reply = t("edit.long.quiz");
 		else if (outcome.kind === "moved") reply = `${t("edit.moved", { note: name })}\n\n${outcome.text.trim()}`;
+		else if (outcome.kind === "unwritten") reply = `${t("edit.unwritten", { note: name, error: outcome.error })}\n\n${outcome.text.trim()}`;
 		else reply = t(`edit.${outcome.kind}`, { link });
 		const answer: ChatMessage = { role: "assistant", content: reply, aside: true };
 		const change = outcome.kind === "written" ? this.plugin.undo.latest() : undefined;
@@ -2080,7 +2105,7 @@ export class AgentView extends ItemView {
 			const root = this.messagesEl.createDiv({ cls: "lva-msg lva-assistant" });
 			await this.drawFind(root, reply, null);
 			this.offerUndo(root, change);
-			if (outcome.kind === "moved") addAnswerActions(this, root, outcome.text, "");
+			if (outcome.kind === "moved" || outcome.kind === "unwritten") addAnswerActions(this, root, outcome.text, "");
 		}
 		this.scrollToBottom();
 	}
@@ -2237,7 +2262,13 @@ export class AgentView extends ItemView {
 
 	/** Draws what the user wrote. The question before it is no longer the last, so it can no longer be edited. */
 	private userBubble(text: string): HTMLElement {
-		this.endEdit();
+		if (this.editing) {
+			// A command sent something meanwhile. Nothing that was typed is lost with the editing.
+			const typed = this.typedText();
+			this.endEdit();
+			this.inputEl.value = typed;
+			this.autoGrow();
+		}
 		this.messagesEl.querySelector(".lva-edit")?.remove();
 		const el = this.messagesEl.createDiv({ cls: "lva-msg lva-user" });
 		el.createDiv({ cls: "lva-bubble", text });
@@ -2307,7 +2338,7 @@ export class AgentView extends ItemView {
 		const at = this.conversation.messages.indexOf(message);
 		// What it changed stays, and /undo-all still takes it back, together with what the new form of it changes: the line above the box said so.
 		const made = this.changesOf(message)[0];
-		if (made) this.conversation.again = { at, turn: made.turn };
+		if (made) this.conversation.again = { at: this.conversation.messages.slice(0, at).filter((m) => !m.aside).length, turn: made.turn };
 		this.conversation.messages.splice(at);
 		while (last.el.nextSibling) last.el.nextSibling.remove();
 		last.el.remove();

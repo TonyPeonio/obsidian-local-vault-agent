@@ -5,6 +5,7 @@ import { PartChoice } from "./diff-parts";
 import { t } from "./i18n";
 import { newRisks, riskText, type Risk } from "./note-risks";
 import type { ApprovalDecision, ApprovalRequest } from "./types";
+import { stillTyping } from "./typing";
 
 /** More than these are only counted: the box must not push the diff out of sight. */
 const RISKS_SHOWN = 5;
@@ -56,6 +57,9 @@ export class ApprovalModal extends Modal {
 	private allRisks: { risk: Risk; line: number }[] = [];
 	private riskRows = new Map<number, HTMLElement>();
 	private tornEl!: HTMLElement;
+	/** It opened in the middle of a sentence: the next key is meant for that, not for a change nobody has read. */
+	private interrupts = false;
+	private openedAt = 0;
 
 	/**
 	 * @param all What "approve all" covers here: the rest of the chat ("chat"), the rest of a batch
@@ -72,6 +76,8 @@ export class ApprovalModal extends Modal {
 
 	onOpen(): void {
 		const { contentEl, titleEl, modalEl } = this;
+		this.interrupts = stillTyping();
+		this.openedAt = Date.now();
 		modalEl.addClass("lva-approval-modal");
 		titleEl.setText(this.req.summary);
 		// Why this dialog is here although nothing asked for a change (see UNASKED_WRITE_CAUTION).
@@ -131,7 +137,7 @@ export class ApprovalModal extends Modal {
 			if (focused && focused.instanceOf(HTMLButtonElement) && focused !== this.approveBtn) return true;
 			e.preventDefault();
 			// With a warning Enter alone is not enough: whoever approves goes to the button first.
-			if (this.risky && focused !== this.approveBtn) return false;
+			if (this.needsButton && focused !== this.approveBtn) return false;
 			const action = approvalKey(this.stage, { key: "Enter" }, this.all);
 			if (action) this.act(action);
 			return false;
@@ -145,8 +151,8 @@ export class ApprovalModal extends Modal {
 		});
 	}
 
-	private get risky(): boolean {
-		return this.risksShown !== "";
+	private get needsButton(): boolean {
+		return this.interrupts || this.risksShown !== "";
 	}
 
 	private risksOf(text: string): Risk[] {
@@ -246,7 +252,7 @@ export class ApprovalModal extends Modal {
 	}
 
 	private showHint(): void {
-		this.hintEl.setText(t(this.risky ? "approve.hint.risky" : this.all === "none" ? "approve.hint" : "approve.hint.all"));
+		this.hintEl.setText(t(this.needsButton ? "approve.hint.risky" : this.all === "none" ? "approve.hint" : "approve.hint.all"));
 	}
 
 	/**
@@ -298,8 +304,8 @@ export class ApprovalModal extends Modal {
 			approve.addEventListener("click", (e) => this.act("approve", e));
 			this.approveBtn = approve;
 			this.writingBtns.push(approve);
-			// With a warning over the diff the focus is on the diff: the first Enter must not be an answer to what was not read.
-			if (this.risky) this.diffEl.focus();
+			// With a warning over the diff the focus is on the diff: the first Enter or Space must not be an answer to what was not read.
+			if (this.needsButton) this.diffEl.focus();
 			else approve.focus();
 			this.showHint();
 			this.showTaken();
@@ -325,6 +331,8 @@ export class ApprovalModal extends Modal {
 
 	private act(action: ApprovalAction, click?: MouseEvent): void {
 		if (click && strayClick(click.detail, Date.now() - closedByClickAt)) return;
+		// Nor does the second click on what opened the dialog.
+		if (click && click.detail > 1 && writes(action) && strayClick(click.detail, Date.now() - this.openedAt)) return;
 		// With nothing ticked there is nothing to approve, and "all further changes" is not what an empty choice says.
 		if (this.nothing && action !== "reject" && action !== "back") return;
 		// The second click of a double-click, landing on a button that has only just appeared there, approves nothing.

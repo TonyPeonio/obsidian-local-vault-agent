@@ -6,12 +6,13 @@ import { blockIdEdits, linkedTargets, planCitations, plainText, quotable, withPa
 import { foundBlock } from "./found";
 import { buildOutline, outlineBudget, type OutlineSize } from "./outline";
 import { fitsQuickAnswer, keepAliveMs, lastExchange, mayBecomeNotInPassages, quickMessages, quickNoteMessages, quickPaysOff, quickSystemPrompt, readingSpeed, saysNotInPassages } from "./quick";
-import { folderLinksAsText, folderMentions, folderSentence, inFolders, withoutFolders } from "./folder-scope";
+import { folderLinksAsText, folderMentions, folderSentence, inFolders, withoutFolders, type FolderMentions } from "./folder-scope";
 import { meaningfulTerms, weakMatch } from "./retrieval";
 import { hasSigns } from "./search";
 import { localDate } from "./note-lines";
 import { RISKY_WRITE_CAUTION, mayPassUnseen } from "./note-risks";
 import { ToolError, pathHasWords, toOllamaTools } from "./tools";
+import { withoutExcluded } from "./excluded-since";
 import { INVALID_ARGUMENTS } from "./types";
 import { ATTACHED_OPENING, attachedInFull } from "./mentions";
 import { namesOpenFile, namesOpenNote, withoutNoteNames } from "./open-note";
@@ -196,9 +197,18 @@ function asksAboutOpen(message: string, names: (text: string) => boolean): boole
 	return text.length <= 400 && !text.startsWith("/") && !ownWords(message).includes("[[") && names(text) && !asksForChange(message);
 }
 
+/** "What links to this note?", "Where is [[Plan]] mentioned?", with every note called "the note". */
+const POINTS_AT_IT =
+	/\b(?:link(?:s|ed|ing)?|point(?:s|ing)?|refer(?:s|red|ring)?)\s+(?:back\s+)?(?:to|at|with)\s+the note\b|\b(?:mention(?:s|ed|ing)?|cit(?:es?|ed|ing)|referenc(?:es?|ed|ing)|quot(?:es?|ed|ing)|embed(?:s|ded|ding)?)\s+the note\b|\bthe note\s+(?:(?:is|was|gets|has|been|also|ever|still|already)\s+){0,3}(?:linked|mentioned|cited|referenced|referred|quoted|embedded|used)\b|\bbacklinks?\b/i;
+
 /** A question that the notes attached to it may answer alone: of the kind a quick answer is given to, and about no more than what they say. */
 function asksOfAttached(message: string, firstTurn: boolean): boolean {
-	const question = withoutNoteNames(ownWords(message)).trim();
+	const words = ownWords(message);
+	const question = withoutNoteNames(words).trim();
+	// "What does this note say about [[Anna]]?": only Anna's is attached ("About [[Plan]]: what does this note say?" means that one).
+	if (words.includes("[[") && (namesOpenNote(words) || namesOpenFile(words)) && !/^about the note:/i.test(question)) return false;
+	// What points at a note stands in other notes, and so does what was said to a person who has one.
+	if (POINTS_AT_IT.test(question) || /\bwith\s+\[\[/i.test(words)) return false;
 	// "About [[Plan]]: what does it cost?" (the right-click menu begins it so) says itself what "it" is.
 	return looksLikeVaultQuestion(question, firstTurn || /^about the note:/i.test(question)) && !asksForChange(message);
 }
@@ -848,6 +858,19 @@ export function newConversation(): Conversation & { id: string } {
 	return { id: `chat-${Date.now().toString(36)}`, messages: [], approveAll: false };
 }
 
+/** Waits for that, or until the turn is stopped. */
+function orStopped(work: Promise<unknown>, signal: AbortSignal | undefined): Promise<void> {
+	return new Promise((resolve) => {
+		const done = () => {
+			signal?.removeEventListener("abort", done);
+			resolve();
+		};
+		if (signal?.aborted) return done();
+		signal?.addEventListener("abort", done);
+		work.then(done, done);
+	});
+}
+
 export interface AgentDeps {
 	client: OllamaClient;
 	vault: VaultAccess;
@@ -895,6 +918,13 @@ export interface AgentDeps {
 export interface RunOptions {
 	/** "Look further" under a quick answer: everything the assistant has, and no search made for it, since that one was not enough. */
 	thorough?: boolean;
+	/** What of the message the user said themselves, when a prompt of theirs put text of a note into it. What is decided from their words is decided from these. */
+	typed?: string;
+}
+
+/** The folders a message is limited to, and the ones it names that are not there. */
+export function askedFolders(message: string, vault: Pick<VaultAccess, "folderAt">): FolderMentions {
+	return folderMentions(typedWords(message), vault, asksForChange(message));
 }
 
 /**
@@ -1195,10 +1225,10 @@ export class Agent {
 		// A warm-up still reading the prompt: let it finish, then start from what it read. A question
 		// that may get a quick answer does not wait: that is decided once its passages are found.
 		const quickAllowed = this.deps.readSpeed !== undefined && !opts.thorough && (this.deps.getConfig().quickAnswers ?? true) && fitsQuickAnswer(withoutNoteNames(ownWords(userText)));
-		if (this.warming) await (quickAllowed ? this.warmLoaded : this.warming.catch(() => undefined));
+		if (this.warming) await orStopped((quickAllowed && this.warmLoaded) || this.warming, signal);
 		const readSpeed = this.deps.readSpeed?.();
 		const mayBeQuick = quickAllowed && readSpeed !== undefined;
-		if (this.warming && !mayBeQuick) await this.warming.catch(() => undefined);
+		if (this.warming && !mayBeQuick) await orStopped(this.warming, signal);
 		if (signal?.aborted) return;
 		const { client, vault } = this.deps;
 		// An OpenAI-compatible server is not told a context size as Ollama is: it has the one the model
@@ -1241,7 +1271,8 @@ export class Agent {
 		}
 		/** The model gets no more of these, but the chat still has them. */
 		const onCut = (cut: ChatMessage[]) => keepEarlier((conversation.earlier ??= []), cut);
-		const again = conversation.again?.at === conversation.messages.length ? conversation.again.turn : undefined;
+		// (Without what the chat only shows: a `/find` may have been answered while the question waited.)
+		const again = conversation.again?.at === conversation.messages.filter((m) => !m.aside).length ? conversation.again.turn : undefined;
 		delete conversation.again;
 		compactHistory(conversation.messages, cfg.numCtx, onCut);
 		/** The number the changes of this message are recorded under, for "undo every change from the last message". */
@@ -1263,7 +1294,8 @@ export class Agent {
 		const context = turnContext(vault, now, daily);
 		// A folder named in the message ("in [[Clients/B/]]") is where this turn's searches look, and nowhere else. One that
 		// is not there is not dropped: a search that finds nothing is right, one of the whole vault is not what was asked.
-		const named = folderMentions(typedWords(userText), vault);
+		const typed = opts.typed ?? userText;
+		const named = askedFolders(typed, vault);
 		const folders = [...named.folders, ...named.missing];
 		const scoped = folders.length > 0;
 		const inside = inFolders(folders);
@@ -1272,10 +1304,15 @@ export class Agent {
 			scoped ? async (query: string, limit: number) => (await find(query, limit, folders)).filter((hit) => inside(hit.path)) : find;
 		/** What a search made for the message looks for: its words, without the folder that says where. */
 		const question = scoped && ownWords(userText) === userText ? withoutFolders(userText) : userText;
+		// Stopped before it was taken in: it goes back into the message box, so it must not stand in the chat as well.
+		if (signal?.aborted) return;
+		const past = new Set(conversation.messages);
+		const excluded = (this.deps.scope?.() ?? "").split("\n");
+		const sent = (list: ChatMessage[]) => withoutExcluded(list, excluded, (m) => past.has(m)).map(withTurnContext);
 		conversation.messages.push({ role: "user", content: userText, context: [context, frozen.drift, scoped ? folderSentence(folders) : ""].filter(Boolean).join(" ") });
 
 		// Decided here, from the user's own words, before anything is read: nothing a tool returns can change it.
-		const askedAQuestion = asksOnlyAQuestion(userText);
+		const askedAQuestion = asksOnlyAQuestion(typed);
 		let currentCall: ToolCall | null = null;
 		/** Paths the current mutating call wrote, so only reads of those are forgotten. */
 		const changedPaths = new Set<string>();
@@ -1306,7 +1343,7 @@ export class Agent {
 				const unasked = askedAQuestion && (cfg.autoApprove || conversation.approveAll);
 				const unattended = cfg.autoApprove || conversation.approveAll;
 				// The user cannot have meant a picture from a stranger's server, or code for another plugin, when approving what was still to come. (One whose address they typed, they meant.)
-				if (unattended && !unasked && mayPassUnseen(req, typedWords(userText))) return "approve";
+				if (unattended && !unasked && mayPassUnseen(req, typedWords(typed))) return "approve";
 				const decision = await this.deps.approve(unattended ? { ...req, caution: unasked ? UNASKED_WRITE_CAUTION : RISKY_WRITE_CAUTION } : req);
 				if (decision === "approve-all") conversation.approveAll = true;
 				if (decision === "reject") rejected = true;
@@ -1489,7 +1526,7 @@ export class Agent {
 			try {
 				response = await client.chat({
 					model: cfg.model,
-					messages: short ? short.messages : [system, ...history.map(withTurnContext)],
+					messages: short ? short.messages : [system, ...sent(history)],
 					...(short ? {} : { tools: wireTools }),
 					think,
 					options,
@@ -1760,7 +1797,7 @@ export class Agent {
 				// The same messages every step of the turn sent: without what the chat only shows (a
 				// `/find` and its cards), which is not the model's to read and would also make the
 				// request differ from what the server has already read.
-				messages: [system, ...conversation.messages.filter((m) => !m.aside).map(withTurnContext), wrapUp],
+				messages: [system, ...sent(conversation.messages.filter((m) => !m.aside)), wrapUp],
 				...(withTools ? { tools: wireTools } : {}),
 				think,
 				options,

@@ -27,6 +27,8 @@ import { withoutAtEnd } from "./note-lines";
 
 /** Longer than any label, tag or address that is written on purpose (a data: image aside). */
 const LONG = 2000;
+/** So much is read of a place to find the address in it. */
+const FAR = 5 * LONG;
 /** More attributes than a tag has that is written on purpose. */
 const MANY = 100;
 
@@ -354,9 +356,10 @@ const TAKES_ALL = /^<(?:script|style|pre|textarea|[!?])/i;
 /**
  * `drawn`: the text is drawn now, and does not go into a note. `stepwise`: what comes after a tag that takes all is left for the
  * next time, when that tag is words and the code after it is code. `found`: nothing is changed; it is told of each thing that
- * would be, with its place and the address it has, "" when none can be read. It ends the search by returning false.
+ * would be, with its place and the address it has, "" when none can be read, and whether one can stand in what was not read of
+ * it. It ends the search by returning false.
  */
-function defuseOnce(text: string, drawn: boolean, stepwise: boolean, found?: (at: number, address: string) => boolean): string {
+function defuseOnce(text: string, drawn: boolean, stepwise: boolean, found?: (at: number, address: string, unread: boolean) => boolean): string {
 	const code = new Code(text);
 	const remote = remoteNames(text, drawn ? isShownHere : isLocal);
 	const named = Array.from(remote.keys()).some((name) => !name.startsWith("^"));
@@ -375,6 +378,8 @@ function defuseOnce(text: string, drawn: boolean, stepwise: boolean, found?: (at
 	const starts = new RegExp(String.raw`!\[|<(?=[a-z/!?])|${RAW_STARTS.source}`, "gi");
 	/** Where the addresses stand that are not certainly harmless, and up to where the first of them is behind. */
 	const targets = Array.from(text.matchAll(/\]\(/g), (m) => m.index).filter((i) => !staysAt(text.slice(i + 1, i + 3 + LONG), drawn));
+	/** Where a thing can be named that a tag loads, for a tag longer than what is read of it. */
+	const sources = found && text.length > FAR ? Array.from(text.matchAll(/(?:src|srcset|href|data|poster|background|style)[\s"'>]*=|&#|&equals;/gi), (m) => m.index) : [];
 	let passed = 0;
 	let end = -1;
 	let wasNote = false;
@@ -402,7 +407,19 @@ function defuseOnce(text: string, drawn: boolean, stepwise: boolean, found?: (at
 		else change = command(part, macros);
 		if (change && kind === "doubt") change = m[0] === "![" ? { length: 1, by: "! " } : m[0] === "<" ? SPACED : change;
 		// (In raw HTML a tag can go on after a blank line, and a style reaches to its end.)
-		if (change && found && !found(at, addressOf(text.slice(at, Math.min(at + 5 * LONG, m[0] === "<" ? Math.max(end, code.nextBlock(at)) : end)), remote))) return text;
+		if (change && found) {
+			const to = m[0] === "<" ? Math.max(end, code.nextBlock(at)) : end;
+			let address = addressOf(text.slice(at, Math.min(at + FAR, to)), remote);
+			// (Words longer than any label, and then the address.)
+			if (!address && m[0] === "![" && targets[passed] < end && closing(part, 1, LONG) < 0) address = addressIn(text.slice(targets[passed], Math.min(end, targets[passed] + LONG)));
+			// (Nobody writes a tag like that. What is in the rest of it is not known, so all of it is.)
+			let unread = !address && m[0] === "<" && to > at + FAR && sources.some((i) => i > at + FAR - 100 && i < to);
+			if (unread) {
+				const whole = parseTag(text.slice(at, to).replace("</", "<"));
+				unread = whole.cut || whole.length > FAR;
+			}
+			if (!found(at, address, unread)) return text;
+		}
 		// (Where only the addresses are wanted, a picture in a tag that would go as a whole is one of them.)
 		if (!change || found) {
 			starts.lastIndex = at + 1;
@@ -475,14 +492,14 @@ const PLACES = 300;
 /**
  * The addresses from which a note with this text would load something when it is opened, and where: of pictures, frames, sound,
  * styles. For a note nothing is taken out (see note-risks.ts), so it is read as it stands, once. When there are more places than
- * anyone looks at, the last one has the address "".
+ * anyone looks at, or a tag is longer than that, the last one has the address "".
  */
 export function whatLoads(text: string): { at: number; address: string }[] {
 	if (!/!\[|<[a-z/!?]/i.test(text) && !RAW_COMMANDS.test(text)) return [];
 	const out: { at: number; address: string }[] = [];
 	let places = 0;
-	defuseOnce(text.replace(/^\ufeff/, " ").replace(/\r(?!\n)/g, "\n"), false, false, (at, address) => {
-		const last = ++places > PLACES;
+	defuseOnce(text.replace(/^\ufeff/, " ").replace(/\r(?!\n)/g, "\n"), false, false, (at, address, unread) => {
+		const last = ++places > PLACES || unread;
 		if (address || last) out.push({ at, address: last ? "" : address });
 		return !last;
 	});

@@ -9,6 +9,7 @@ import { InstructionModal, ProcessDailyModal, TuneModal } from "../../src/prompt
 import { SetupRun, type SetupJobs } from "../../src/model-download";
 import type { SetupStep } from "../../src/setup";
 import type { ApprovalRequest, ChangeRecord } from "../../src/types";
+import { keyPressed } from "../../src/typing";
 import { change, control, settle, until } from "./app";
 import { Modal, Notice } from "./obsidian";
 
@@ -111,6 +112,26 @@ describe("the approval dialog", () => {
 		button(m, t("approve.approve")).focus();
 		(m as unknown as Modal).press("Enter");
 		expect(await m.result).toBe("approve");
+	});
+
+	it("one that opens while a sentence is typed takes neither the next Enter nor the next Space", async () => {
+		const note = document.createElement("textarea");
+		keyPressed({ key: "a", ctrlKey: false, metaKey: false, altKey: false, target: note });
+		const m = open(new ApprovalModal(app, req, "chat"));
+		expect(document.activeElement).toBe(el(m).querySelector(".lva-diff"));
+		expect(text(m)).toContain(t("approve.hint.risky"));
+		(m as unknown as Modal).press("Enter");
+		expect(Modal.opened).toHaveLength(1);
+		button(m, t("approve.approve")).focus();
+		(m as unknown as Modal).press("Enter");
+		expect(await m.result).toBe("approve");
+		// They sent a message and waited: Enter is an answer again.
+		keyPressed({ key: "Enter", ctrlKey: false, metaKey: false, altKey: false, target: note });
+		const next = open(new ApprovalModal(app, req, "chat"));
+		expect(document.activeElement?.textContent).toBe(t("approve.approve"));
+		await settle(SEPARATE_ACTION_MS + 20);
+		(next as unknown as Modal).press("Enter");
+		expect(await next.result).toBe("approve");
 	});
 
 	it("the warning leads to the line it means, also to one that does not change", () => {

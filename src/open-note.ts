@@ -5,9 +5,11 @@
  */
 
 /** A noun after it makes "file" or "page" half of another word: "this file format", "this page number". */
-const NO_COMPOUND = "(?![-\\w])(?!\\s+(?:formats?|types?|systems?|names?|sizes?|numbers?|managers?|extensions?|taking)\\b)";
+const NO_COMPOUND =
+	"(?![-\\w])(?!\\s+(?:formats?|types?|systems?|names?|sizes?|numbers?|managers?|extensions?|taking|layouts?|speeds?|builders?|servers?|uploads?|downloads?|transfers?|sharing|breaks?|paths?|permissions?|explorers?)\\b)";
 const KIND = "(?:whole|entire|open|current|daily|weekly|meeting|lecture|project)";
-const OPEN_NOTE = `\\b(?:this\\s+(?:${KIND}\\s+){0,2}|the\\s+(?:open|current)\\s+|my\\s+(?:open|current)\\s+)(?:note|page|file)${NO_COMPOUND}|\\bthe\\s+(?:note|page|file)\\s+(?:that\\s+is\\s+|that's\\s+|which\\s+is\\s+|i\\s+have\\s+)open\\b`;
+/** ("The current file" is as often about a program: "Which vim command reloads the current file?") */
+const OPEN_NOTE = `\\b(?:this\\s+(?:${KIND}\\s+){0,2}(?:note|page|file)|(?:the|my)\\s+(?:open|current)\\s+note)${NO_COMPOUND}|\\bthe\\s+(?:note|page|file)\\s+(?:that\\s+is\\s+|that's\\s+|which\\s+is\\s+|i\\s+have\\s+)open\\b`;
 
 export function namesOpenNote(text: string): boolean {
 	return new RegExp(OPEN_NOTE, "i").test(text);

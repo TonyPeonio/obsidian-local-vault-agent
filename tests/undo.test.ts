@@ -36,6 +36,29 @@ describe("stillApplied", () => {
 		expect(stillApplied(made).map((c) => c.path)).toEqual(["Y.md", "X.md"]);
 	});
 
+	it("undoes the undos only when nothing else of the message is left", () => {
+		const stack = new UndoStack();
+		const base = { before: "1", after: "2", time: 1, turn: 4, chat: "c" };
+		const made = [stack.push({ ...base, tool: "create_note", path: "X.md" }), stack.push({ ...base, tool: "edit_note", path: "Y.md" })];
+		for (const [i, left] of [[0, ["Y.md"]], [1, ["Y.md", "X.md"]]] as const) {
+			stack.markUndone(made[i].id);
+			stack.push({ ...base, tool: i ? "undo" : "delete_file", path: made[i].path, undoes: made[i].id });
+			expect(stack.forTurn(4, "c").map((c) => c.path)).toEqual(left);
+		}
+	});
+
+	it("gives no number twice when the list before is lost: a button in an old chat finds nothing then", () => {
+		const change = { tool: "edit_note", path: "X.md", before: "1", after: "2", time: 1, turn: 1 };
+		for (const lost of [null, [], [{ no: "change" }]]) {
+			const stack = new UndoStack();
+			stack.load(lost);
+			expect(stack.push(change).id).toBeGreaterThan(1e12);
+		}
+		const stack = new UndoStack();
+		stack.load([{ ...change, id: 7 }]);
+		expect(stack.push(change).id).toBe(8);
+	});
+
 	it("skips a change undone from its card, and never includes the undo's own record", () => {
 		const stack = new UndoStack();
 		const made = [
@@ -45,7 +68,7 @@ describe("stillApplied", () => {
 		// What undoing X does: mark it undone and record the undo under the same turn and chat.
 		stack.markUndone(made[0].id);
 		stack.push({ tool: "undo", path: "X.md", before: "2", after: "1", time: 2, turn: 4, chat: "c" });
-		expect(stack.forTurn(4, "c").map((c) => c.tool)).toEqual(["undo", "edit_note"]);
+		expect(stack.forTurn(4, "c").map((c) => c.path)).toEqual(["Y.md"]);
 		expect(stillApplied(made).map((c) => c.path)).toEqual(["Y.md"]);
 	});
 });

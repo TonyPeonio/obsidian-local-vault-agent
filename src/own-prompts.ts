@@ -1,3 +1,4 @@
+import type { SelectionEdit } from "./edit-selection";
 import { propertiesLength } from "./note-lines";
 import { MODEL_SWITCHES, SLASH_COMMANDS, matchCommands } from "./mentions";
 import type { NoteInfo } from "./types";
@@ -136,14 +137,24 @@ export function promptPieces(content: string, given: Pick<PromptContext, "note" 
 	return pieces;
 }
 
+/** The message a prompt makes. */
+export interface FilledPrompt {
+	text: string;
+	/** The message without the selected text, which may be a page of somebody else's: what of it the user said themselves. */
+	typed?: string;
+	/** For a prompt whose answer takes the place of the selected text. */
+	edit?: SelectionEdit;
+}
+
 /** The message a prompt makes, or what it needs and does not have. */
-export function fillPrompt(content: string, given: PromptContext): { text: string } | { missing: Missing } {
+export function fillPrompt(content: string, given: PromptContext): FilledPrompt | { missing: Missing } {
 	if (!body(content)) return { missing: "empty" };
 	const uses = promptUses(content);
 	if ((uses.has("selection") || replacesSelection(content)) && !given.selection.trim()) return { missing: "selection" };
 	if (uses.has("note") && !given.note) return { missing: "note" };
 	if (uses.has("input") && !given.input) return { missing: "input" };
-	return { text: promptPieces(content, given).join(given.selection.trim()) };
+	const pieces = promptPieces(content, given);
+	return { text: pieces.join(given.selection.trim()), ...(pieces.length > 1 ? { typed: pieces.join(' "the selected text" ') } : {}) };
 }
 
 /** Four to begin with: one for each placeholder, and one whose answer goes into the note. */

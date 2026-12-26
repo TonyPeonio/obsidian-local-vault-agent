@@ -92,6 +92,20 @@ describe("the parts of a change", () => {
 		expect(choice.result()).toEqual({ text: choice.text(), count: on.length, leftOut: made.filter((p) => p.before !== p.after).filter((_, i) => !on[i]) });
 	}));
 
+	it("a line that moved and is left out at one end is told of, also a short one and one of another script", () => {
+		for (const line of ["- [ ] call Ana", "买牛奶", "Budget"]) {
+			const choice = choose(`${line}\n\none\ntwo\n`, `one\ntwo\n\n${line}\n`)!;
+			choice.take(0, false);
+			expect(choice.torn(), line).not.toBeNull();
+		}
+		// These say nothing about where a text went.
+		for (const line of ["---", "- [ ]", "- [x] ok", "```typescript", "* * *", "## Notes"]) {
+			const choice = choose(`${line}\n\none\ntwo\n`, `one\ntwo\n\n${line}\n`)!;
+			choice.take(0, false);
+			expect(choice.torn(), line).toBeNull();
+		}
+	});
+
 	it("one block of changed lines is no choice, nor are pieces that are not the two texts", () => {
 		expect(choose("a\nb\nc\n", "a\nB\nC\n")).toBeNull();
 		expect(choose("", "a\n\nb\n")).toBeNull();

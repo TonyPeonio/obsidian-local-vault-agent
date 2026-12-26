@@ -46,11 +46,12 @@ import { ConceptModal, HistoryModal, QuizModal } from "./feature-modals";
 import { runEdit, type EditOutcome, type EditProgress } from "./edit-run";
 import { findMentions } from "./mentions";
 import { selectedText, type SelectionEdit } from "./edit-selection";
-import { DEFAULT_PROMPTS_FOLDER, examplePrompts, fillPrompt, ownPrompts, promptPieces, promptUses, replacesSelection, unknownResult, type Missing, type OwnPrompt } from "./own-prompts";
+import { DEFAULT_PROMPTS_FOLDER, examplePrompts, fillPrompt, ownPrompts, promptPieces, promptUses, replacesSelection, unknownResult, type FilledPrompt, type Missing, type OwnPrompt } from "./own-prompts";
 import { queuePreview } from "./message-queue";
 import { PastChats, chatFile, savedChat, type SavedChat } from "./past-chats";
 import { PastChatsModal } from "./past-chats-modal";
 import { Draft } from "./draft";
+import { keyPressed, pointerPressed } from "./typing";
 import { KeptFile, copyAside } from "./kept-list";
 import { answerNoteName, answerNoteText, freePath } from "./answer-note";
 import { cosine } from "./index";
@@ -283,11 +284,15 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			historyTimer = null;
 			return historyFile.write(this.undo.toJSON());
 		};
+		/** What waits a moment before it is written, written now. */
+		const writeWaiting = () => Promise.all([this.draft.flush(), this.writeChatNow?.(), historyTimer === null ? null : saveHistory()]);
+		// Switched off, or replaced by a new version, which reads these files at once.
+		this.register(() => void writeWaiting());
 		// Quitting closes no panel, and what waits a moment before it is written would wait in vain.
 		this.registerEvent(
 			this.app.workspace.on("quit", (tasks) => {
 				for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) if (leaf.view instanceof AgentView) leaf.view.keepAsked();
-				tasks.addPromise(Promise.all([this.draft.flush(), this.writeChatNow?.(), historyTimer === null ? null : saveHistory()]));
+				tasks.addPromise(writeWaiting());
 			}),
 		);
 		this.register(
@@ -677,6 +682,13 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		};
 		this.registerDomEvent(activeDocument, "keydown", seen);
 		this.registerDomEvent(activeDocument, "pointerdown", seen);
+		// (Before the editor takes the key and lets nobody else see it.)
+		const watch = (doc: Document) => {
+			this.registerDomEvent(doc, "keydown", keyPressed, { capture: true });
+			this.registerDomEvent(doc, "pointerdown", pointerPressed, { capture: true });
+		};
+		watch(activeDocument);
+		this.registerEvent(this.app.workspace.on("window-open", (_, win) => watch(win.document)));
 		this.registerInterval(window.setInterval(() => void this.tick(), 60_000));
 	}
 
@@ -826,7 +838,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		if (!prompt) return;
 		// Before the panel takes the focus: which note was worked in is known now.
 		const filled = await this.fillOwnPrompt(prompt, "");
-		if ("text" in filled) await (await this.activateView())?.send(filled.text, true, filled.edit);
+		if ("text" in filled) await (await this.activateView())?.send(filled.text, true, filled);
 		else if (filled.missing === "input") (await this.activateView())?.prefill(`/${id} `, true);
 		else this.sayMissing(prompt, filled.missing);
 	}
@@ -835,7 +847,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	 * The message a prompt makes of the selection, the open note and the words after it; with `edit`
 	 * when its answer is to take the place of the selection. "told": a notice has said why there is none.
 	 */
-	async fillOwnPrompt(prompt: OwnPrompt, input: string): Promise<{ text: string; edit?: SelectionEdit } | { missing: Missing | "told" }> {
+	async fillOwnPrompt(prompt: OwnPrompt, input: string): Promise<FilledPrompt | { missing: Missing | "told" }> {
 		const content = await this.vault.read(prompt.path);
 		const editor = this.activeEditorView();
 		const note = this.activeNote()?.path ?? null;
@@ -1113,7 +1125,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		const instruction = await modal.result;
 		if (!instruction) return;
 		const target = view ?? (await this.activateView());
-		await target?.send(editSelectionPrompt(file.path, selection, instruction), true, place && !this.namesNote(instruction) ? { ...place, instruction } : undefined);
+		await target?.send(editSelectionPrompt(file.path, selection, instruction), true, place && !this.namesNote(instruction) ? { edit: { ...place, instruction } } : {});
 	}
 
 	/** Whether an instruction names a note that is there ("in the style of [[Style guide]]"). That note has to be read for it, which the short request of an edit does not do. */
@@ -1649,6 +1661,8 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	 * The undo is itself recorded, so it can be undone in turn.
 	 */
 	async revert(change: ChangeRecord): Promise<boolean> {
+		// Its folder may have been excluded since: what was in it is not shown then, and it would look like a note that is gone.
+		if ((change.tool === "move_note" ? [change.before, change.after] : [change.path]).some((path) => this.stopsOnExcluded(path))) return false;
 		let plan;
 		try {
 			plan = await planRevert(change, this.vault);
@@ -1682,7 +1696,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			for (const r of change.repoints) unlearned = unlearnRename(this.gardenMemory, r.from, r.to) || unlearned;
 			if (unlearned) await this.saveGardenMemory();
 		}
-		const base = { time: Date.now(), turn: change.turn, chat: change.chat, summary: plan.summary };
+		const base = { time: Date.now(), turn: change.turn, chat: change.chat, summary: plan.summary, undoes: change.id };
 		if (change.tool === "create_note") this.undo.push({ ...base, tool: "delete_file", path: change.path, before: plan.before, after: "" });
 		else if (change.tool === "delete_file") {
 			if (/\.md$/i.test(change.path)) this.undo.push({ ...base, tool: "create_note", path: change.path, before: "", after: change.before });
@@ -2114,6 +2128,11 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		const after = taken ? taken.text : req.after;
 		const summary = taken ? t("history.inPart", { summary: req.summary, taken: taken.count - taken.leftOut.length, count: taken.count }) : req.summary;
 		const existed = this.vault.exists(req.path);
+		// Deleted or moved while the diff was open: written now, it would be there a second time, or again.
+		if (!existed && req.tool !== "create_note") {
+			new Notice(t("notice.changedMeanwhile", { note: req.path }), 8000);
+			return false;
+		}
 		if (existed) {
 			if (!(await this.stillAsShown(req.path, req.before))) return false;
 			await this.vault.modify(req.path, after);

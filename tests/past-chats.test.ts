@@ -78,6 +78,12 @@ describe("what a past chat is called", () => {
 		expect(describeChat({ id: "chat-a", messages }, 1)).toMatchObject({ title: "Which motor?", asked: 2 });
 	});
 
+	it("is the first edit of selected text where nothing was asked: a new text that found no place is kept with it", () => {
+		const messages = [ask("/find gantry", { aside: true }), ask("Edit “pay” in Plan: in capitals", { aside: true }), { ...answer("PAY"), aside: true }];
+		expect(describeChat({ id: "chat-a", messages }, 1)).toMatchObject({ title: "Edit “pay” in Plan: in capitals", asked: 1 });
+		expect(describeChat({ id: "chat-a", messages: messages.slice(0, 1) }, 1)).toBeNull();
+	});
+
 	it("is cut when long; a chat with nothing of the user's in it has no line", () => {
 		expect(describeChat(chat("a", "word ".repeat(80)), 1)?.title).toMatch(/^word .{80,100}…$/);
 		expect(describeChat({ id: "chat-a", messages: [ask("/help", { about: true }), answer("…")] }, 1)).toBeNull();

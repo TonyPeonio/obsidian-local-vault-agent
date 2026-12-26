@@ -28,6 +28,18 @@ export async function copyAside(storage: Storage, path: string): Promise<{ copy:
 	}
 }
 
+/** The text of a file, null when there is none. One that a sync or a virus scanner holds is asked for again for a moment, before it throws. */
+export async function readPatiently(storage: Pick<Storage, "exists" | "read">, path: string): Promise<string | null> {
+	for (let i = 1; ; i++) {
+		try {
+			return (await storage.exists(path)) ? await storage.read(path) : null;
+		} catch (err) {
+			if (i === 5) throw err;
+		}
+		await new Promise((r) => window.setTimeout(r, 200));
+	}
+}
+
 export class KeptFile {
 	/** The file held something else, or could not be read at all: it is not written over before that is copied aside. */
 	private unread = false;
@@ -61,18 +73,13 @@ export class KeptFile {
 		return null;
 	}
 
-	/** The text of the file, null when there is none. One that a sync or a virus scanner holds is asked for again for a moment: it may well be a good one. */
 	private async text(): Promise<string | null> {
-		for (let i = 0; i < 5; i++) {
-			if (i > 0) await new Promise((r) => window.setTimeout(r, 200));
-			try {
-				return (await this.storage.exists(this.path)) ? await this.storage.read(this.path) : null;
-			} catch {
-				// Asked again.
-			}
+		try {
+			return await readPatiently(this.storage, this.path);
+		} catch {
+			this.unread = true;
+			return null;
 		}
-		this.unread = true;
-		return null;
 	}
 
 	private async setAside(): Promise<void> {

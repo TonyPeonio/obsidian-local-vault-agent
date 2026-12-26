@@ -368,6 +368,7 @@ const en = {
 	"edit.cut": "The new text was cut off before its end, so nothing was changed in {link}. Select less text at once.",
 	"edit.broken": "The server stopped in the middle of the new text, so nothing was changed in {link}.",
 	"edit.moved": "“{note}” was changed in the meantime, so nothing was written. This is the new text:",
+	"edit.unwritten": "“{note}” could not be written just now ({error}). This is the new text:",
 	"edit.gone": "That note is gone, or in an excluded folder now, so nothing was done.",
 	"edit.failed": "That did not work, so nothing was changed in {link}.",
 	"edit.long": "So much text does not fit into one short request. The whole assistant does it, which takes longer.",

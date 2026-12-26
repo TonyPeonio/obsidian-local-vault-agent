@@ -7,8 +7,13 @@ import type { TakenParts } from "./types";
  * is made of the pieces the dialog showed, letter for letter: no line is worked out anew.
  */
 
-/** A shorter line says nothing about where a text went ("---", "- [ ]"). */
-const TELLING_LINE = 12;
+/** Whether a line says where a text went: not "---", "- [ ]", "Done" or the mark of a block, which can stand in many places. A sign of Chinese or Japanese says as much as some letters. */
+function telling(line: string): boolean {
+	const words = line.slice(0, 200).replace(/^(?:[-*+]|\d+[.)])\s+(?:\[.\]\s+)?/, "");
+	if (/^(?:```|~~~)/.test(words)) return false;
+	const wide = words.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}]/gu)?.length ?? 0;
+	return (words.match(/[\p{L}\p{N}]/gu)?.length ?? 0) + 2 * wide >= 6;
+}
 
 /** Which parts of one change are taken; all of them at first. */
 export class PartChoice {
@@ -47,7 +52,7 @@ export class PartChoice {
 	 */
 	torn(): { from: number; to: number; lost: boolean } | null {
 		if (!this.moves) {
-			const lines = (text: string) => text.split("\n").map((l) => l.trim()).filter((l) => l.length >= TELLING_LINE);
+			const lines = (text: string) => text.split("\n").map((l) => l.trim()).filter(telling);
 			const comes = new Map<string, number>();
 			this.parts.forEach((p, i) => lines(p.after).forEach((l) => comes.has(l) || comes.set(l, i)));
 			const pairs = new Map<string, [number, number]>();

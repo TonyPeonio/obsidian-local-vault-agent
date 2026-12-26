@@ -73,7 +73,10 @@ function shorten(text: string, max: number): string {
 
 /** The line of the list for a chat; null when there is nothing of the user's in it, so nothing worth keeping. */
 export function describeChat(chat: SavedChat, time: number): PastChat | null {
-	const own = ownMessages(wholeChat(chat));
+	const whole = wholeChat(chat);
+	const said = ownMessages(whole);
+	// Edits of selected text alone: a new text that found no place in its note is nowhere else.
+	const own = said.length > 0 ? said : whole.filter((m) => m.role === "user" && m.aside && !m.content.startsWith("/")).map((m) => m.content);
 	if (own.length === 0) return null;
 	// A link shows as the name of its note.
 	const title = own[0].replace(/\[\[(?:[^\]|]{0,500}\|)?([^\]]{1,500})\]\]/g, "$1");

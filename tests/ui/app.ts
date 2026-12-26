@@ -390,6 +390,8 @@ export class FakeServer {
 	running: { name: string; size: number; size_vram: number; context_length?: number }[] = [];
 	/** Holds every download back at its half until the promise is settled. */
 	pulling: Promise<unknown> | null = null;
+	/** Holds the warm-up back until the promise is settled: the model is still being loaded. */
+	warming: Promise<unknown> | null = null;
 	/** The chat requests, as sent (warm-ups are counted apart). */
 	readonly chats: any[] = [];
 	warmUps = 0;
@@ -432,7 +434,7 @@ export class FakeServer {
 		}
 		if (sent.options?.num_predict === 1) {
 			this.warmUps++;
-			return stream([end]);
+			return stream([end], this.warming ?? undefined, init.signal);
 		}
 		const { reply } = this.next(sent);
 		if ("error" in reply) return { ok: false, status: reply.status ?? 500, headers: new Map(), text: async () => JSON.stringify({ error: reply.error }) };

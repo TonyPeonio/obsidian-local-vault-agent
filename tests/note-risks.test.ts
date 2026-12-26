@@ -147,6 +147,8 @@ describe("what would be run", () => {
 		`${F}dataview\nTABLE elink("https://www.imdb.com/title/" + imdb, "IMDb"), regexreplace(url, "https://", "")\n${F}`,
 		`${F}base\nfilters:\n  and:\n    - url.contains("https://")\nviews:\n  - type: cards\n    image: note.cover\n${F}`,
 		`${F}base\nviews:\n  - type: cards\n    image: note.cover\nformulas:\n  a: image(cover)\n${F}`,
+		`${F}base\nformulas:\n  page: 'link("https://a.example/" + id)'\n${F}`,
+		`${F}dataview\nLIST FROM #book AND ![[Reading list]]\n${F}`,
 		"<!-- to do: read https://a.example/page again -->",
 		`${F}base\nviews:\n  - type: table\n    filters: 'file.inFolder("A")'\n${F}`,
 		`${F}html\n<% if (user) { %><b><%= user.name %></b><% } %>\n${F}`,
@@ -198,6 +200,17 @@ describe("only what is new is named", () => {
 			expect(newRisks(before, `Films\n\n${before}`), `${n}`).toEqual([]);
 			for (const typed of ["", 'Add "this"', "Et alors ?"]) expect(mayPassUnseen({ tool: "append_to_note", before, after }, typed), `${n}`).toBe(false);
 		}
+	});
+
+	it("behind so much in the same tag that nobody reads it to the end", () => {
+		const long = (filler: string) => `<img ${filler} src="${U}">`;
+		for (const text of [long(`alt="${"a ".repeat(9000)}"`), long("a=b ".repeat(5000)), long(`title='${"x".repeat(200000)}'`)]) {
+			expect(seen(text)).toHaveLength(1);
+			expect(mayPassUnseen({ tool: "append_to_note", before: "a\n", after: `a\n${text}\n` })).toBe(false);
+		}
+		expect(seen(`![${"word ".repeat(500)}](${U})`)).toEqual(["loads evil.example"]);
+		// What only is long is no reason to be careful: a drawing, a picture that is in the note, a list.
+		for (const text of [`<svg><path d="${"M 1 2 ".repeat(4000)}"/></svg>`, `<img src="data:image/png;base64,${"iVBORw0K".repeat(3000)}">`, `- a List<String of words\n${"- another line of it\n".repeat(900)}`]) expect(seen(text)).toEqual([]);
 	});
 
 	it("at the end of a long program, and behind more blocks than anyone reads", () => {

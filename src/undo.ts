@@ -58,13 +58,16 @@ export class UndoStack {
 
 	/** Replaces the history with saved records (from `toJSON`). */
 	load(records: unknown): void {
-		if (!Array.isArray(records)) return;
+		if (!Array.isArray(records)) {
+			this.nextId = this.nextFree();
+			return;
+		}
 		this.changes = records.filter((r): r is ChangeRecord => {
 			const c = r as Partial<ChangeRecord> | null;
 			return !!c && typeof c.id === "number" && typeof c.path === "string" && typeof c.before === "string" && typeof c.after === "string";
 		});
 		this.dropOldest();
-		this.nextId = this.changes.reduce((m, c) => Math.max(m, c.id), 0) + 1;
+		this.nextId = this.nextFree();
 		this.emit();
 	}
 
@@ -99,9 +102,19 @@ export class UndoStack {
 		return undefined;
 	}
 
-	/** Changes made in one agent turn (of one chat, when given) and not undone, most recent first (the order to revert them in). */
+	/**
+	 * Changes made in one agent turn (of one chat, when given) and not undone, most recent first (the order to revert them in).
+	 * What was taken back from its card already is not among them: only when nothing else is left are the undos themselves.
+	 */
 	forTurn(turn: number, chat?: string): ChangeRecord[] {
-		return this.changes.filter((c) => c.turn === turn && !c.undone && (chat === undefined || c.chat === chat)).reverse();
+		const all = this.changes.filter((c) => c.turn === turn && !c.undone && (chat === undefined || c.chat === chat)).reverse();
+		const made = all.filter((c) => c.undoes === undefined && c.tool !== "undo");
+		return made.length > 0 ? made : all;
+	}
+
+	/** Nothing is known of earlier changes: the numbers go on above any that an old chat still names, or a button in it would take back a new change. */
+	private nextFree(): number {
+		return this.changes.length > 0 ? this.changes.reduce((m, c) => Math.max(m, c.id), 0) + 1 : Date.now();
 	}
 
 	remove(id: number): void {

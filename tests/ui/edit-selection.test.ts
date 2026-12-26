@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../src/i18n";
 import { change, control, settle, startPlugin, stopPlugin, until, type Reply, type StartOptions, type Started } from "./app";
 import { Menu } from "./obsidian";
@@ -110,6 +110,30 @@ describe("editing the selected text", () => {
 		expect(p.panel.querySelector(`button[aria-label="${t("view.copy")}"]`)).not.toBeNull();
 		expect(p.dialog).toBeNull();
 		expect(p.app.text(NOTE)).toBe("synced\n");
+	});
+
+	it("shows the new text when the note could not be written", async () => {
+		const p = await start([{ content: "PAY" }]);
+		await edit(p, "in capitals", "pay");
+		await p.dialogWith("+1 −1");
+		const broken = vi.spyOn(p.app.vault, "process").mockRejectedValue(new Error("file is locked"));
+		await p.click(t("approve.approve"));
+		await until("the new text", () => p.bubbles.some((b) => b.startsWith(t("edit.unwritten", { note: "Plan", error: "file is locked" })) && b.includes("PAY")));
+		broken.mockRestore();
+		expect(p.app.text(NOTE)).toBe(TEXT);
+		expect(p.panel.querySelector(`button[aria-label="${t("view.copy")}"]`)).not.toBeNull();
+		expect(p.running).toBe(false);
+	});
+
+	it("does not bring back a note that was deleted or moved under the open diff", async () => {
+		const p = await start([{ content: "PAY" }]);
+		await edit(p, "in capitals", "pay");
+		await p.dialogWith("+1 −1");
+		p.app.removeNote(NOTE);
+		await p.click(t("approve.approve"));
+		await until("the new text", () => p.bubbles.some((b) => b.includes("PAY")));
+		expect(p.app.paths()).not.toContain(NOTE);
+		expect(p.notices).toContain(t("notice.changedMeanwhile", { note: NOTE }));
 	});
 
 	it("offers nothing that was cut off at the length limit", async () => {

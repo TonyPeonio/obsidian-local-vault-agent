@@ -117,6 +117,31 @@ describe("a question limited to a folder", () => {
 		expect(p.running).toBe(false);
 	});
 
+	it("one that is not there leaves a question that is being corrected, and the chat, as they were", async () => {
+		const p = await startPlugin({ notes: CLIENTS });
+		p.server.replies = [{ content: "95 per hour." }];
+		await p.ask("What price did we agree?");
+		await p.answered();
+		await p.click(t("view.edit"));
+		p.type("What price did we agree in [[Clents/]]?");
+		p.key("Enter");
+		await until("the chat to say so", () => p.panel.textContent?.includes(t("view.folder.none", { folder: "Clents/" })));
+		expect(p.bubbles[0]).toBe("What price did we agree?");
+		expect(p.bubbles[1]).toMatch(/^95 per hour\./);
+		expect(p.panel.textContent).toContain(t("view.edit.on"));
+		expect(p.input.value).toBe("What price did we agree in [[Clents/]]?");
+		expect(p.server.chats).toHaveLength(1);
+	});
+
+	it("a new one where a note is to go is no reason to refuse", async () => {
+		const p = await startPlugin({ notes: CLIENTS });
+		p.server.replies = [{ content: "Which call?" }];
+		await p.ask("Create a note about the call in [[Clients/New/]]");
+		await p.answered();
+		expect(p.server.chats).toHaveLength(1);
+		expect(underQuestion(p)).toEqual([]);
+	});
+
 	it("/find looks in it too", async () => {
 		const p = await startPlugin({ notes: CLIENTS, settings: { excludedFolders: ["Private"] } });
 		await p.ask("/find price in [[Clients/B/]]");

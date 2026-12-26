@@ -1,3 +1,4 @@
+import { readPatiently } from "./kept-list";
 import { log } from "./log";
 import type { ChatStorage } from "./past-chats";
 
@@ -19,6 +20,9 @@ export class Draft {
 	private wasRead = false;
 	/** What the file holds; null when that is not known. */
 	private stored: string | null = null;
+	/** The file is there and could not be read: what it holds is not in the message box, so it stays in front of what is written now. */
+	private held = false;
+	private before = "";
 	private timer: number | null = null;
 	/** One write at a time, so that an older text never ends up over a newer one. */
 	private last: Promise<void> = Promise.resolve();
@@ -39,10 +43,11 @@ export class Draft {
 
 	private async read(): Promise<string> {
 		try {
-			const text = (await this.storage.exists(this.path)) ? await this.storage.read(this.path) : "";
+			const text = (await readPatiently(this.storage, this.path)) ?? "";
 			this.stored = text;
 			return text;
 		} catch (err) {
+			this.held = true;
 			log.warn(`The unsent text could not be read: ${err instanceof Error ? err.message : String(err)}`);
 			return "";
 		}
@@ -66,7 +71,13 @@ export class Draft {
 	private async write(): Promise<void> {
 		const text = this.text;
 		if (text === null || text === this.stored) return;
-		if (text) await this.storage.write(this.path, text);
+		if (this.held) {
+			if (!text) return;
+			if (await this.storage.exists(this.path)) this.before = await this.storage.read(this.path);
+			this.held = false;
+		}
+		const all = [this.before, text].filter((s) => s.trim()).join("\n\n");
+		if (all) await this.storage.write(this.path, all);
 		else if (await this.storage.exists(this.path)) await this.storage.remove(this.path);
 		this.stored = text;
 	}

@@ -43,8 +43,10 @@ export interface AttachmentReader {
 }
 
 /** What a link in a message leads to: a note, or a file with text in it. ("[[Clients/B/]]" is a folder, see folder-scope.ts, also where a note Clients/B.md stands beside it. A picture has no text to attach.) */
-function linkedText(link: string, vault: VaultAccess): string | null {
-	if (link.endsWith("/")) return null;
+function linkedText(found: RegExpMatchArray, vault: VaultAccess): string | null {
+	const link = found[1].trim();
+	// (Read to the end: the folder of "[[Languages/C#/]]" is not the note C with a heading.)
+	if (/^\[\[[^\]|\n]*\/\s*[|\]]/.test(found[0])) return null;
 	const file = hasReadableText(link) ? vault.resolveFile(link) : null;
 	const path = file && hasReadableText(file) ? file : vault.resolve(link);
 	return path && (isNote(path) || hasReadableText(path)) ? path : null;
@@ -55,7 +57,7 @@ export function findMentions(text: string, vault: VaultAccess): Mention[] {
 	const out: Mention[] = [];
 	const seen = new Set<string>();
 	for (const m of text.matchAll(LINK)) {
-		const path = linkedText(m[1].trim(), vault);
+		const path = linkedText(m, vault);
 		if (!path || seen.has(path)) continue;
 		seen.add(path);
 		out.push({ raw: m[0], path });
@@ -79,7 +81,7 @@ export function attachedInFull(message: string, vault: VaultAccess): string | nu
 	const end = message.indexOf(ATTACHED_OPENING);
 	const text = /\n\n(--- Attached (?:note|file): [\s\S]*)$/.exec(message.slice(end))?.[1];
 	if (!text || WAS_CUT.test(text) || text.includes(ATTACHED_OPENING) || text.includes(NOT_READ) || (text.includes("--- Attached file: ") && EMPTY_PAGE.test(text))) return null;
-	const links = Array.from(message.slice(0, end).matchAll(LINK), (m) => linkedText(m[1].trim(), vault));
+	const links = Array.from(message.slice(0, end).matchAll(LINK), (m) => linkedText(m, vault));
 	return links.every((path) => path !== null && text.includes(`--- Attached ${isNote(path) ? "note" : "file"}: ${path} ---\n`)) ? text : null;
 }
 

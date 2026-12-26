@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AUTO_CONTINUE_TEXT } from "../src/agent";
+import { AUTO_CONTINUE_TEXT, QUESTION_FOLLOW_THROUGH_TEXT } from "../src/agent";
 import { conversationToMarkdown } from "../src/transcript";
 import type { ChatMessage } from "../src/types";
 
@@ -20,6 +20,12 @@ describe("conversationToMarkdown", () => {
 		expect(md).toContain("**Agent:**\nIt is in [[Projects/Chess Robot]].");
 		expect(md).not.toContain("hidden");
 	});
+	it("does not say of a line the agent sent itself that the person wrote it", () => {
+		const md = conversationToMarkdown([{ role: "user", content: "Why?" }, { role: "user", content: QUESTION_FOLLOW_THROUGH_TEXT }, { role: "user", content: "Go on.", nudge: true }]);
+		expect(md.match(/\*\*You:\*\*/g)).toHaveLength(1);
+		expect(md).toContain("_(Go on.)_");
+	});
+
 	it("is empty for an empty conversation", () => {
 		expect(conversationToMarkdown([])).toBe("");
 	});
