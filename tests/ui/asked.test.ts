@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { t } from "../../src/i18n";
 import { startPlugin, stopPlugin, until, type Started } from "./app";
 
-/** What a question is about, in the chat: the note that is open. */
+/** What a question is about, in the chat: the note that is open, or a folder. */
 
 afterEach(stopPlugin);
 
@@ -73,5 +73,56 @@ describe("a question about the open note", () => {
 		await p.answered();
 		expect(p.server.chats[1].tools.length).toBeGreaterThan(10);
 		expect(p.bubbles.at(-2)).toBe(t("view.quick.furtherAsk", { question: QUESTION }));
+	});
+});
+
+describe("a question limited to a folder", () => {
+	const CLIENTS = { "Clients/A/Pricing.md": "The price we agreed is 80 per hour.\n", "Clients/B/Pricing.md": "The price we agreed is 95 per hour.\n", "Private/B/Pay.md": "The price is secret.\n" };
+	const row = (p: Started) => Array.from(p.panel.querySelectorAll(".lva-suggest-item"), (e) => e.textContent);
+
+	it("the folder is picked with @, only its notes are found, and the chat says where it looks", async () => {
+		const p = await startPlugin({ notes: CLIENTS });
+		await p.chat();
+		p.type("What price did we agree in @clients/b");
+		expect(row(p)[0]).toBe("B/Folder in Clients");
+		p.key("Enter");
+		expect(p.input.value).toBe("What price did we agree in [[Clients/B/]] ");
+		p.server.replies = [{ content: "95 per hour." }];
+		p.key("Enter");
+		await p.answered();
+		expect(underQuestion(p)).toEqual([t("view.folder.only", { folder: "Clients/B/" })]);
+		const sent = JSON.stringify(p.server.chats[0].messages.slice(1));
+		expect(sent).toContain("95 per hour");
+		expect(sent).not.toContain("80 per hour");
+		expect(p.panel.querySelectorAll(".lva-found-card")).toHaveLength(1);
+	});
+
+	it("an excluded folder is not offered and not searched, and one that is not there is said, with nothing sent", async () => {
+		const p = await startPlugin({ notes: CLIENTS, settings: { excludedFolders: ["Private"] } });
+		await p.chat();
+		p.type("@priv");
+		expect(row(p)).toEqual([]);
+		for (const folder of ["Private/B/", "Clents/"]) {
+			const question = `What price did we agree in [[${folder}]]?`;
+			await p.ask(question);
+			await until("the chat to say so", () => p.panel.textContent?.includes(t("view.folder.none", { folder })));
+			expect(p.input.value).toBe(question);
+			p.type("");
+		}
+		expect(p.server.chats).toEqual([]);
+		expect(p.running).toBe(false);
+	});
+
+	it("/find looks in it too", async () => {
+		const p = await startPlugin({ notes: CLIENTS, settings: { excludedFolders: ["Private"] } });
+		await p.ask("/find price in [[Clients/B/]]");
+		await until("the passages", () => p.panel.querySelector(".lva-found-card"));
+		expect(p.panel.querySelectorAll(".lva-found-card")).toHaveLength(1);
+		expect(p.panel.querySelector(".lva-found-card")?.textContent).toContain("95 per hour");
+		await p.ask("/find zeppelin in [[Clients/B/]]");
+		await until("the answer", () => p.bubbles.includes("Nothing in Clients/B/ matches “zeppelin”. Try other words, or fewer."));
+		await p.ask("/find price in [[Private/]]");
+		await until("the answer", () => p.bubbles.some((b) => b.startsWith("There is no folder Private/")));
+		expect(p.panel.querySelectorAll(".lva-found-card")).toHaveLength(1);
 	});
 });

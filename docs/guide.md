@@ -541,6 +541,14 @@ say about the budget?") gets the note that is open attached in the same way, wit
 line *Attached: …* under the question names it, and no other note is searched for the answer. When
 no note is open, or the open one is in an excluded folder, that line says so. A message that asks for
 a change ("Fix the typos in this note"), has a link in it or came with a picture is sent as it is.
+`@` also offers the folders whose name matches what you type. One is put in as `[[Clients/B/]]`, with
+a slash at the end, and limits that one message to it: "What price did we agree in [[Clients/B/]]?" is
+searched for in the notes of that folder and the folders in it, and `search_passages`, `search_notes`
+and `grep_vault` look nowhere else until the answer is written. The line *Looking only in …* under the
+question says so, the next message is free again, and `/find price in [[Clients/B/]]` works the same
+way. Several folders may be named. The model can still open any note by its path. An excluded folder is
+neither offered nor searched; when a folder you typed is not there, the chat says so and puts your
+question back into the message box.
 `/` lists the commands, those whose name begins with what you typed first, then those
 that only contain it. These work without the model, so there is no waiting for it: `/find` (and
 some words: shows the matching passages of your notes), `/said` (and some words: where they were

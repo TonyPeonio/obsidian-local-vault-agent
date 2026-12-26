@@ -68,6 +68,7 @@ import { frontmatterText, keywordSearch } from "./search";
 import { DEFAULT_SETTINGS, SAMPLING, commandAllowedOn, folderList, isExcluded, migrateSettings, type LocalVaultAgentSettings } from "./settings";
 import { appliedLines, applySlowBundle, putBackLines, putBackSlowBundle } from "./slow-machine";
 import { describeVault, refreshDescription } from "./describe-vault";
+import { folderLinksAsText, inFolders } from "./folder-scope";
 import { isReply, quietPage } from "./drawn-page";
 import { showsFile } from "./safe-markdown";
 import { LocalVaultAgentSettingTab } from "./settings-tab";
@@ -301,9 +302,9 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			client: this.client,
 			vault: this.vault,
 			tools: ALL_TOOLS,
-			search: (q, limit) => this.hybridSearch(q, limit),
+			search: (q, limit, folders) => this.hybridSearch(q, limit, folders),
 			// By meaning and words with the embedding index, by words alone without it (see `findPassages`).
-			searchPassages: async (q, limit) => (await this.findPassages(q, { limit })).passages,
+			searchPassages: async (q, limit, folders) => (await this.findPassages(q, { limit, paths: folders?.map((f) => `${f}/`) })).passages,
 			weakMatchBelow: () => weakMatchThreshold(this.settings.embeddingModel),
 			absentWords: (q) => this.index.absentWords(q),
 			approve: (req) => {
@@ -1974,7 +1975,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	/** Writes an answer of the chat into a new note, where Obsidian puts new notes, after its diff was approved; then opens it. */
 	async saveAnswer(question: string, answer: string, chat: string, turn: number): Promise<void> {
 		// "Look further in my notes: …" is the button's wording, not the question's.
-		const asked = question.replace(t("view.quick.furtherAsk", { question: "" }), "");
+		const asked = folderLinksAsText(question.replace(t("view.quick.furtherAsk", { question: "" }), ""));
 		const name = answerNoteName(asked, new Date().toLocaleDateString("sv"));
 		const folder = this.app.fileManager.getNewFileParent(this.app.workspace.getActiveFile()?.path ?? "", `${name}.md`).path;
 		const path = freePath(folder, name, (p) => this.vault.exists(p));
@@ -2590,7 +2591,9 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		return found.passages.map((p) => ({ path: p.path, heading: p.heading, text: p.text, score: p.score }));
 	}
 
-	async hybridSearch(query: string, limit: number): Promise<SearchHit[]> {
+	/** The notes that match a query best, in the whole vault or in these folders. */
+	async hybridSearch(query: string, limit: number, folders?: string[]): Promise<SearchHit[]> {
+		const only = folders ? inFolders(folders) : undefined;
 		// With an index: the notes whose best passage matches best, by meaning and by words together
 		// (on the retrieval benchmark the right note came first for 93% of questions; fusing the
 		// ranks of an embedding search and a keyword scan, as before 0.9.0, managed 58%).
@@ -2598,7 +2601,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		// of that part would be returned as if the rest had nothing (see `SemanticIndex.whole`).
 		if (this.index.whole) {
 			try {
-				const hits = await this.index.searchNotes(query, limit);
+				const hits = await this.index.searchNotes(query, limit, undefined, only ? { only } : {});
 				if (hits.length) return hits;
 			} catch {
 				// The embedding model is not answering: fall through to the keyword scan.
@@ -2606,7 +2609,8 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		}
 		// Bodies come from the index's memory when the note is indexed and unchanged: at tens of
 		// thousands of notes, reading every file from disk for each search is what made it slow.
-		const notes = this.vault.listNotes();
+		const all = this.vault.listNotes();
+		const notes = only ? all.filter((n) => only(n.path)) : all;
 		// (Below 2,000 notes the files are read as before, frontmatter included, which is what the accuracy benchmark measures.)
 		// The index holds no frontmatter, so above that the properties come from Obsidian's metadata cache (also in memory).
 		const textOf = (n: NoteInfo): string | undefined => {

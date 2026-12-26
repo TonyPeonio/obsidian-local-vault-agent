@@ -1,0 +1,212 @@
+import { describe, expect, it } from "vitest";
+import { Agent, newConversation, type AgentConfig } from "../src/agent";
+import { pathFilter } from "../src/found";
+import { folderLinksAsText, folderMentions, folderSentence, inFolders, matchFolders, withoutFolders } from "../src/folder-scope";
+import LocalVaultAgentPlugin from "../src/main";
+import { mentionItems } from "../src/mention-items";
+import { attachMentions, findMentions } from "../src/mentions";
+import { ALL_TOOLS, grepVault, searchNotes, searchPassages } from "../src/tools";
+import type { ToolContext } from "../src/types";
+import { WordIndex } from "../src/word-index";
+import { bare, FakeOllama, FakeVault, type Scripted } from "./fakes";
+
+/** "What price did we agree in [[Clients/B/]]?": the searches of that message look in that folder and nowhere else. */
+
+const NOTES = {
+	"Clients/A/Pricing.md": "# Pricing\n\nThe price we agree on is 80 per hour.\n\n- [ ] send the offer to A",
+	"Clients/B/Pricing.md": "# Pricing\n\nThe price agreed is 95 per hour.\n\n- [ ] send the offer to B",
+	"Clients/B/Calls/May.md": "They asked for a discount.",
+	"Clients/B.md": "Client B came to us in May, the price was open.",
+	"Clients/Bravo/Pricing.md": "The price we agree with Bravo is 70 per hour.",
+	"Ideas/Client work.md": "How to agree on a price.",
+};
+const QUESTION = "What price did we agree in [[Clients/B/]]?";
+
+const config: AgentConfig = { model: "fake", numCtx: 32768, temperature: 0, keepAlive: "30m", maxIterations: 6, maxToolResultChars: 6000, autoApprove: false, autoContinue: true, extraSystemPrompt: "", citations: "off" };
+
+function setup(turns: Scripted[], o: { speed?: number; provider?: "plugin" | "careless" } = {}) {
+	const vault = new FakeVault(NOTES);
+	const ollama = new FakeOllama(turns);
+	// The plugin's own searches, by words: no embedding index in this vault.
+	const plugin = bare(LocalVaultAgentPlugin, { vault, settings: { embeddingModel: "" }, index: { whole: false }, words: new WordIndex(vault, { shouldIndex: () => true }), app: { metadataCache: { getCache: () => null } } }) as unknown as LocalVaultAgentPlugin;
+	const asked: { query: string; folders?: string[] }[] = [];
+	const careless = o.provider === "careless";
+	const agent = new Agent({
+		client: ollama.asClient(),
+		vault,
+		tools: ALL_TOOLS,
+		search: (q, limit, folders) => plugin.hybridSearch(q, limit, careless ? undefined : folders),
+		searchPassages: async (q, limit, folders) => {
+			asked.push({ query: q, ...(folders ? { folders } : {}) });
+			return (await plugin.findPassages(q, { limit, paths: careless ? undefined : folders?.map((f) => `${f}/`) })).passages;
+		},
+		approve: async () => "approve",
+		getConfig: () => config,
+		readSpeed: () => o.speed ?? 4500,
+	});
+	return { agent, vault, ollama, asked };
+}
+const lastOf = (o: FakeOllama, n = o.requests.length - 1) => o.requests[n].messages.at(-1)!.content;
+const everything = (o: FakeOllama) => JSON.stringify(o.requests.map((r) => r.messages.filter((m) => m.role !== "system")));
+
+describe("a question limited to a folder", () => {
+	it("is searched there only, in the full request and in the quick one", async () => {
+		for (const [speed, tools] of [[4500, ALL_TOOLS.length], [100, undefined]] as const) {
+			const { agent, ollama, asked } = setup([{ content: "95 per hour, see [[Clients/B/Pricing]]." }], { speed });
+			await agent.run(newConversation(), QUESTION, {});
+			// The folder's own name would match every note in it, so it is no word of the search.
+			expect(asked).toEqual([{ query: "What price did we agree?", folders: ["Clients/B"] }]);
+			expect(ollama.requests).toHaveLength(1);
+			expect(ollama.requests[0].tools?.length).toBe(tools);
+			expect(everything(ollama)).toContain("95 per hour");
+			expect(everything(ollama)).not.toMatch(/80 per hour|70 per hour|came to us/);
+			expect(everything(ollama)).toContain(QUESTION);
+		}
+	});
+
+	it("tells the model so in one sentence next to the question, for that message only", async () => {
+		const { agent, ollama, asked } = setup([{ content: "95 per hour." }, { content: "In May." }]);
+		const conv = newConversation();
+		await agent.run(conv, QUESTION, {});
+		expect(ollama.requests[0].messages[1].content).toMatch(/\. This question is about the folder Clients\/B\/ only: for it, search_passages, search_notes and grep_vault look nowhere else\.\]$/);
+		await agent.run(conv, "When did the first client come to us?", {});
+		const next = ollama.requests[1].messages.filter((m) => m.role === "user")[1];
+		expect(next.content).toMatch(/^When did/);
+		expect(next.content).not.toContain("This question is about the folder");
+		expect(asked[1].folders).toBeUndefined();
+		const plain = setup([{ content: "80 per hour." }]);
+		await plain.agent.run(newConversation(), "What price did we agree?", {});
+		expect(everything(plain.ollama)).not.toContain("This question is about");
+	});
+
+	it("keeps the model's own searches of that turn in the folder, and says so where nothing is found", async () => {
+		const { agent, ollama } = setup([
+			{ tool: "search_passages", args: { query: "price per hour" } },
+			{ tool: "search_notes", args: { query: "price per hour" } },
+			{ tool: "grep_vault", args: { pattern: "per hour" } },
+			{ tool: "grep_vault", args: { pattern: "zeppelin" } },
+			{ tool: "grep_vault", args: { pattern: "per hour", folder: "Clients/A" } },
+			{ content: "95 per hour." },
+		]);
+		await agent.run(newConversation(), "Compare the prices in [[Clients/B/]]", {});
+		const results = ollama.requests.slice(1).map((_, i) => lastOf(ollama, i + 1));
+		for (const r of results.slice(0, 3)) {
+			expect(r).toContain("Clients/B/Pricing.md");
+			expect(r).not.toMatch(/Clients\/A|Bravo|Clients\/B\.md/);
+		}
+		expect(results[3]).toBe('No note contains "zeppelin" in Clients/B/.');
+		expect(results[4]).toContain("Nothing was searched: the user's question is about Clients/B/ only");
+	});
+
+	it("does not depend on a provider that heeds the folder", async () => {
+		const { agent, ollama } = setup([{ tool: "search_notes", args: { query: "price per hour", limit: 20 } }, { content: "95 per hour." }], { provider: "careless" });
+		await agent.run(newConversation(), QUESTION, {});
+		expect(everything(ollama)).toContain("95 per hour");
+		expect(everything(ollama)).not.toMatch(/80 per hour|70 per hour|came to us/);
+	});
+
+	it("asks for the open tasks of the folder", async () => {
+		const { agent, ollama } = setup([{ content: "One." }]);
+		const conv = newConversation();
+		await agent.run(conv, "Which tasks are still open in [[Clients/B/]]?", {});
+		expect(conv.messages[1].tool_calls?.[0].function.arguments).toMatchObject({ folder: "Clients/B", regex: true });
+		expect(lastOf(ollama)).toContain("send the offer to B");
+		expect(lastOf(ollama)).not.toContain("send the offer to A");
+	});
+
+	it("whose folder is gone finds nothing, rather than all", async () => {
+		const { agent, ollama } = setup([{ tool: "grep_vault", args: { pattern: "per hour" } }, { content: "Nothing there." }]);
+		await agent.run(newConversation(), "What price did we agree in [[Clients/Gone/]]?", {});
+		expect(everything(ollama)).not.toMatch(/\d\d per hour/);
+	});
+
+	it("with no words to search for goes to the model as it is", async () => {
+		const { agent, asked } = setup([{ content: "Pricing and calls." }]);
+		await agent.run(newConversation(), "What is in [[Clients/B/]]?", {});
+		expect(asked).toEqual([]);
+	});
+
+	it("the folder in an answer is no link, and no reason to send the answer back", async () => {
+		const { agent, ollama } = setup([{ content: "In [[Clients/B/]] it is 95 per hour, see [[Clients/B/Pricing]]." }]);
+		const conv = newConversation();
+		await agent.run(conv, QUESTION, {});
+		expect(ollama.requests).toHaveLength(1);
+		expect(conv.messages.at(-1)?.content).toBe("In Clients/B/ it is 95 per hour, see [[Clients/B/Pricing]].");
+	});
+});
+
+describe("folders in a message", () => {
+	const vault = new FakeVault(NOTES);
+
+	it("are the links that end in a slash, as the vault writes them", () => {
+		expect(folderMentions("in [[clients/b/]], [[Clients/B/|the client]] and [[/Ideas/]]", vault)).toEqual({ folders: ["Clients/B", "Ideas"], missing: [] });
+		expect(folderMentions("[[Clients/B]] [[Ideas/Client work]] [[/]] Clients/B/", vault)).toEqual({ folders: [], missing: [] });
+		expect(folderMentions("[[Clents/]]", vault)).toEqual({ folders: [], missing: ["Clents"] });
+	});
+
+	it("attach nothing, not even a note with the folder's name beside it", async () => {
+		expect(findMentions("[[Clients/B/]] [[Clients/B]]", vault).map((m) => m.raw)).toEqual(["[[Clients/B]]"]);
+		expect((await attachMentions(QUESTION, vault, 5000)).message).toBe(QUESTION);
+	});
+
+	it("hold what lies in them at any depth, and nothing that only begins alike", () => {
+		const inside = inFolders(["Clients/B"]);
+		expect(Object.keys(NOTES).filter(inside)).toEqual(["Clients/B/Pricing.md", "Clients/B/Calls/May.md"]);
+		expect(Object.keys(NOTES).filter(pathFilter(["Clients/B/"])!)).toEqual(["Clients/B/Pricing.md", "Clients/B/Calls/May.md"]);
+		// Another plugin that names it without the slash means the note or the folder, as before.
+		expect(Object.keys(NOTES).filter(pathFilter(["Clients/B"])!)).toContain("Clients/B.md");
+	});
+
+	it("are left out of the words to search for where they only say where to look", () => {
+		for (const [typed, words] of [
+			[QUESTION, "What price did we agree?"],
+			["What price did we agree in the folder [[Clients/B/]] and [[Clients/A/]]?", "What price did we agree?"],
+			["[[Clients/B/]] what price did we agree?", "what price did we agree?"],
+			["What price did we agree? [[Clients/B/]]", "What price did we agree?"],
+			["What do I know about [[Clients/B/]]?", "What do I know about B?"],
+			["What do I know about [[Clients/B/]]", "What do I know about B"],
+			["price [[Clients/B/]]", "price"],
+			["price in [[Clients/B/]]", "price"],
+			["[[Clients/B/]]", ""],
+		])
+			expect(withoutFolders(typed), typed).toBe(words);
+	});
+
+	it("are told to the model by name, and are plain text in a note", () => {
+		expect(folderSentence(["A", "B/C"])).toContain("the folders A/ and B/C/ only");
+		expect(folderLinksAsText("In [[Clients/B/]] and [[Clients/B/Pricing]]")).toBe("In Clients/B/ and [[Clients/B/Pricing]]");
+		expect(folderLinksAsText("In [[Gone/]]", (f) => vault.folderAt(f) !== null)).toBe("In [[Gone/]]");
+	});
+});
+
+describe("the list under @", () => {
+	const notes = new FakeVault({ ...NOTES, "Clients/Clients overview.md": "x", "Work/Old clients/2020.md": "x", "Odd [x]/clients.md": "x" }).listNotes();
+	const keys = (q: string) => mentionItems(q, notes).map((i) => i.key);
+
+	it("offers the folders that match, after the notes of that name and before the notes that lie in them", () => {
+		expect(keys("client")).toEqual(["Odd [x]/clients", "Clients/Clients overview", "Ideas/Client work", "Clients/", "Work/Old clients/", ...keys("client").slice(5)]);
+		expect(keys("client").length).toBe(8);
+		expect(mentionItems("old", notes)[0]).toEqual({ key: "Work/Old clients/", title: "Old clients/", detail: "Folder in Work" });
+		expect(keys("clients/b")).toContain("Clients/B/");
+	});
+
+	it("is the list of the last notes before anything was typed", () => {
+		expect(keys("").some((k) => k.endsWith("/"))).toBe(false);
+		expect(keys("")).toHaveLength(8);
+	});
+
+	it("knows no folder that a link cannot hold, and no more than three", () => {
+		expect(matchFolders("odd", notes)).toEqual([]);
+		const many = new FakeVault(Object.fromEntries([1, 2, 3, 4, 5].map((n) => [`Plan ${n}/a.md`, "x"]))).listNotes();
+		expect(matchFolders("plan", many)).toEqual(["Plan 1", "Plan 2", "Plan 3"]);
+	});
+});
+
+describe("the tools without a folder", () => {
+	it("say what they always said", async () => {
+		const ctx = { vault: new FakeVault(NOTES), search: async () => [], maxResultChars: 5000, approve: async () => "reject" } as unknown as ToolContext;
+		expect(await searchNotes.execute({ query: "x" }, ctx)).toBe('No notes matched "x". Try different keywords or list_notes.');
+		expect(await searchPassages.execute({ query: "x" }, ctx)).toBe('No passages matched "x". Try other words, or list_notes.');
+		expect(await grepVault.execute({ pattern: "zeppelin" }, ctx)).toBe('No note contains "zeppelin".');
+	});
+});

@@ -2,7 +2,7 @@ import { chatModelOptions } from "./model-picker";
 import { sameModel } from "./ollama";
 import { ItemView, MarkdownRenderer, Notice, WorkspaceLeaf, normalizePath, setIcon } from "obsidian";
 import type LocalVaultAgentPlugin from "./main";
-import { GROUNDING_PREFIX, QUESTION_CONTINUE_TEXT, QUESTION_FOLLOW_THROUGH_TEXT, asksAboutOpenNote, isAgentLine, newConversation, ownWords, type Conversation } from "./agent";
+import { GROUNDING_PREFIX, QUESTION_CONTINUE_TEXT, QUESTION_FOLLOW_THROUGH_TEXT, asksAboutOpenNote, isAgentLine, newConversation, ownWords, typedWords, type Conversation } from "./agent";
 import { unattendedWrites } from "./approval";
 import { recordOutcomes, restoredCards, type ToolOutcome } from "./chat-restore";
 import type { Lease } from "./busy";
@@ -14,7 +14,9 @@ import { checkLabel, parseCheckRequest, type GardenCheck } from "./garden-checks
 import type { GardenFix, GardenReport } from "./gardener";
 import { addLinksLabel, type OrphanHome, type OrphanProposal } from "./orphan-homes";
 import { addRelatedLabel, addableRelated, type RelatedProposal } from "./related";
-import { HELP_TEXT, attachMentions, correctedCommand, hasAttachedNotes, matchNotes, namesInVault, parseSlash, unknownSlash, unknownSlashReply, unusedWords, unusedWordsReply, wordsAfter, type UnknownSlash } from "./mentions";
+import { folderMentions, folderNames, withoutFolders } from "./folder-scope";
+import { mentionItems } from "./mention-items";
+import { HELP_TEXT, attachMentions, correctedCommand, hasAttachedNotes, namesInVault, parseSlash, unknownSlash, unknownSlashReply, unusedWords, unusedWordsReply, wordsAfter, type UnknownSlash } from "./mentions";
 import { MessageQueue, queuePreview, restoredDraft, withDraft, type QueuedMessage } from "./message-queue";
 import { conversationToMarkdown } from "./transcript";
 import { localDate } from "./note-lines";
@@ -273,9 +275,8 @@ export class AgentView extends ItemView {
 		this.suggest = new ComposerSuggest(this.inputEl, composer, [
 			{
 				char: "@",
-				items: (q) =>
-					matchNotes(q, this.plugin.vault.listNotes()).map((n) => ({ key: n.path, title: n.basename, detail: n.folder || "/" })),
-				pick: (item, replace) => replace(`[[${item.key.replace(/\.md$/i, "")}]] `),
+				items: (q) => mentionItems(q, this.plugin.vault.listNotes()),
+				pick: (item, replace) => replace(`[[${item.key}]] `),
 			},
 			{
 				char: "/",
@@ -681,6 +682,15 @@ export class AgentView extends ItemView {
 		const openNote = attach && images.length === 0 && asksAboutOpenNote(text) ? this.plugin.vault.getActiveNotePath() : undefined;
 		// After the saved chat is in place: a message that overtook it lost that chat (see `whenRestored`).
 		if (this.restored) await this.restored;
+		// (A command and an answer to a quiz question are no question to the notes; `/find` says it itself.)
+		const noFolder = attach && this.quiz === null && !parseSlash(text) ? folderMentions(typedWords(text), this.plugin.vault).missing : [];
+		if (noFolder.length > 0) {
+			this.messagesEl.querySelector(".lva-welcome")?.remove();
+			this.messagesEl.createDiv({ cls: "lva-msg lva-note", text: t("view.folder.none", { folder: folderNames(noFolder) }) });
+			this.backToBox([{ id: 0, text, attach, images }]);
+			this.scrollToBottom(true);
+			return;
+		}
 		if (this.mustWait(text, images.length)) {
 			this.queue.add(text, attach, images, thorough, openNote);
 			this.renderQueue();
@@ -1077,22 +1087,27 @@ export class AgentView extends ItemView {
 	 * drawn again, and never sent to the model.
 	 */
 	private async runFind(text: string): Promise<void> {
-		const words = findWords(text) ?? "";
+		const typed = findWords(text) ?? "";
+		// "/find price in [[Clients/B/]]"
+		const { folders, missing } = folderMentions(typed, this.plugin.vault);
+		const words = withoutFolders(typed);
 		let found: FoundBlock | null = null;
 		let reply = t("find.usage");
-		if (words) {
+		if (missing.length > 0) reply = t("find.noFolder", { folder: folderNames(missing) });
+		else if (words) {
 			try {
 				// Only what is a close match: by meaning there is always a nearest passage, and six cards
 				// about something else are not "found" (the line below says that nothing matches).
-				const res = await this.plugin.findPassages(words, { limit: FIND_LIMIT, wordsOnly: this.plugin.busy.busy, closeOnly: true });
+				const res = await this.plugin.findPassages(words, { limit: FIND_LIMIT, wordsOnly: this.plugin.busy.busy, closeOnly: true, ...(folders.length ? { paths: folders.map((f) => `${f}/`) } : {}) });
 				found = foundBlock(res.passages, words, res.kind);
 			} catch (err) {
 				new Notice(t("find.failed", { error: (err as Error).message ?? String(err) }), 8000);
 				return;
 			}
-			reply = found ? t("find.found", { words, kind: t(found.kind === "words" ? "found.kind.words" : "found.kind.meaning"), links: foundLinks(found) }) : t("find.none", { words });
+			const place = folders.length ? folderNames(folders) : t("find.everywhere");
+			reply = found ? t("find.found", { place, words, kind: t(found.kind === "words" ? "found.kind.words" : "found.kind.meaning"), links: foundLinks(found) }) : t("find.none", { place, words });
 		}
-		const user: ChatMessage = { role: "user", content: words ? `/find ${words}` : "/find", aside: true };
+		const user: ChatMessage = { role: "user", content: typed ? `/find ${typed}` : "/find", aside: true };
 		const answer: ChatMessage = { role: "assistant", content: reply, aside: true };
 		if (found) answer.found = found;
 		await this.showFind(user.content, reply, found);
@@ -1630,6 +1645,8 @@ export class AgentView extends ItemView {
 				// Later in a chat "this note" may be one it was about.
 				user.createDiv({ cls: "lva-attached", text: t("view.openNote.none") });
 			}
+			const only = folderMentions(typedWords(text), this.plugin.vault).folders;
+			if (only.length) user.createDiv({ cls: "lva-attached", text: t("view.folder.only", { folder: folderNames(only) }) });
 			// The reader's own message: always shown, wherever they had scrolled to.
 			this.scrollToBottom(true);
 			if (images.length) {

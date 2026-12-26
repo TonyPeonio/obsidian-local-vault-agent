@@ -32,7 +32,8 @@ export function findMentions(text: string, vault: VaultAccess): Mention[] {
 	const out: Mention[] = [];
 	const seen = new Set<string>();
 	for (const m of text.matchAll(LINK)) {
-		const path = vault.resolve(m[1].trim());
+		// "[[Clients/B/]]" is a folder (see folder-scope.ts), also where a note Clients/B.md stands beside it.
+		const path = m[1].trim().endsWith("/") ? null : vault.resolve(m[1].trim());
 		if (!path || seen.has(path)) continue;
 		seen.add(path);
 		out.push({ raw: m[0], path });
@@ -407,7 +408,7 @@ const commandNames = (model: "chat" | "embedding" | null) =>
 export const HELP_TEXT = [
 	"**What I can do:** answer questions from your notes (with citations), compile topics into new notes, reformat, edit, move or delete notes and attachments, and clean up across many notes in one go. Every write is shown as a diff for approval and can be undone.",
 	"",
-	"**Mentions:** type `@` to pick a note; it is attached to your message as `[[Note]]` so I read it without a tool call.",
+	"**Mentions:** type `@` to pick a note; it is attached to your message as `[[Note]]` so I read it without a tool call. A question about \"this note\" gets the open note attached. Pick a folder instead, and I search only there for that message.",
 	"",
 	"**Commands:** type `/` to pick one. A mistyped one is answered here, not sent to the model.",
 	"",
