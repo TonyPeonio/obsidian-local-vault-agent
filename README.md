@@ -32,14 +32,16 @@ an RTX 5070 in the plugin's benchmark and is replayed at the speed it was writte
 
 Search by meaning needs another 274 MB. Without a graphics card it works but takes patience: a
 question about your notes is answered from the passages found, and its first words took 21 to 34
-seconds on GitHub's machines, which have none; a summary, a list or a change took 4 to 7 minutes to begin the first
-time. On a phone or tablet the plugin needs a model server on a computer in your network. More, also about Macs:
+seconds on GitHub's machines, which have none; a summary, a list or a change took 4 to 7 minutes to
+begin the first time. On a phone or tablet the plugin needs a model server on a computer in your
+network, and finds notes by their words until you switch the search index on there. More, also about Macs:
 [Models and servers](https://github.com/TonyPeonio/obsidian-local-vault-agent/blob/main/docs/models.md).
 
 ## What you can do with it
 
 - **Ask.** *"What did I decide about the power supply, and when?"* The passages are on screen before
-  the model has read them, and the answer links the notes it came from.
+  the model has read them, and the answer links the notes it came from. Ask about *this note* or *this
+  paper* and the open one is read; type `@` to pick a note, a PDF, or a folder to stay in.
 - **Compile.** *"Collect everything I know about X into a new note and cite the sources."*
 - **Edit.** Reformat a note, change a selected passage by telling it how, or clean up forty notes in
   one go.
@@ -52,7 +54,7 @@ time. On a phone or tablet the plugin needs a model server on a computer in your
 - **Keep what is good.** One button saves an answer as a note of its own, with its links, and past
   chats stay in a list where you can open them again and go on.
 - **Write a prompt once.** Each note in a folder of yours becomes a command, `/translate German` for
-  one, with its own hotkey if you like.
+  one, with its own hotkey if you like. It answers in the chat or changes the text you selected.
 - **Read pictures and PDFs** in your notes, and work through your daily notes at night, for you to
   review in the morning.
 

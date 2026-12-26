@@ -31,8 +31,10 @@ without an approved diff, and an excluded folder is never read.
 - `src/main.ts` start, commands, jobs, `writeWithApproval`; `src/view.ts` the chat; `src/*-modal*.ts` dialogs
 - `src/obsidian-vault.ts` the only way to the notes (`VaultAccess` in `src/types.ts`); `src/excluded.ts` what is closed
 - `src/index.ts`, `src/retrieval.ts`, `src/search.ts` search; `src/ollama.ts`, `src/openai.ts` the servers
+- `src/open-note.ts`, `src/mentions.ts`, `src/folder-scope.ts` what a question is about; `src/edit-run.ts` an edit of the selected text
 - `src/gardener.ts`, `src/garden-*.ts` the vault report; `src/scheduler.ts` the nightly jobs; `src/undo.ts` undo
 - `src/safe-markdown.ts`, `src/drawn-page.ts`, `src/code-in-markdown.ts` what a reply may show; `src/note-risks.ts` what a diff warns of
+- `src/setup.ts`, `src/help-modals.ts`, `src/model-download.ts` the first minutes; `src/this-device.ts` what no sync carries over
 - `src/settings.ts`, `src/settings-tab.ts` settings; `src/i18n.ts` texts; `src/note-lines.ts` how a note is read
 - `tests/fakes.ts` `FakeVault`, `FakeOllama`; `tests/ui/app.ts` `startPlugin`: the whole plugin, used like a person
 - Never edit by hand: `main.js` (built), `bench/*.json` (measured), `test-vault-large/` (generated), old `release-notes/`
@@ -55,6 +57,8 @@ without an approved diff, and an excluded folder is never read.
   Do not simplify `src/code-in-markdown.ts`: its odd rules are Obsidian's.
 - No Node, no Electron, no look-behind `(?<=` in an expression, no new dependency: it runs on phones (`rules-source`).
 - `obsidian` is imported only by the files listed in `rules-source`; no two files may need each other.
+- A loop over all notes gives the window a turn: `breather()` in `src/breathe.ts`. A regular expression from outside goes
+  through `src/tools/line-finder.ts`, never straight into `new RegExp`.
 - `window.setTimeout`, not `setTimeout`. `localDate()`, not `toISOString().slice(0, 10)`. No `console`. (`rules-source`)
 - Every style begins with `lva-` and is used (`rules-source`).
 - No expression that looks through the rest of the text from every place (`never-hangs`; cures in `docs/development.md`).

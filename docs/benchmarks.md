@@ -307,9 +307,13 @@ What 0.8.0 changed to get there, each found by running this benchmark:
   0.7.0 column already uses the fixed stand-in, so it shows only the outline's own cost.)
 - **One cost went up:** loading the index at start-up decodes every vector (0.5 s at 10,000 notes,
   3 s at 50,000) instead of leaving that to the first search, which is why searches got faster.
+  Since 0.18.0 it is loaded only where search by meaning is on, and on a phone only when you ask for
+  it there. Since then it is also saved part by part; the table was not measured again.
 - **Vault suggestions** file each note name under its rarest word and compare for near-duplicates
   only notes that share a line once there are more than 1,500 candidates: at 10,000 notes the
   mention scan alone took 33 s, now the whole report takes under a second.
+  (Of short made-up notes, that is. Long ones take several seconds, in which the window stays free
+  since 0.18.0.)
 - Above 2,000 notes, keyword search reads note text from the index's memory instead of from disk.
 
 What these numbers are not: time spent in the embedding model, and Obsidian itself. The embedding
