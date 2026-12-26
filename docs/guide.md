@@ -685,8 +685,11 @@ stay English until they are.
   the conversation is a live region, so new messages are announced; a reply that is being written
   is kept out of it and announced once, when it is finished, instead of with every word; errors
   are alerts; the setup checklist reads each step with its state.
-- **Mobile.** The plugin is not desktop-only: set the server URL to a machine on your network
-  (see [Ollama from a different machine or on mobile](models.md#ollama-from-a-different-machine-or-on-mobile)). Buttons are sized for touch. Model download and streaming need the server to
+- **Mobile.** The plugin is not desktop-only, but a phone cannot run the model: a computer in your
+  network does, once you have let Ollama there listen to the network and set the computer's address
+  as the server URL
+  ([Ollama from a different machine or on mobile](models.md#ollama-from-a-different-machine-or-on-mobile)
+  has the steps, and says who can use the server then). Buttons are sized for touch. Model download and streaming need the server to
   accept requests from Obsidian's origin, as on desktop. Voice input needs Lecture Companion,
   which is desktop-only, and scanned-PDF reading uses the desktop PDF viewer.
 

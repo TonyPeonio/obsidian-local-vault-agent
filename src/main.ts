@@ -1753,11 +1753,13 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	openSetup(): void {
 		const local = !Platform.isMobile && isThisComputer(this.client.baseUrl);
 		const machine = local ? this.machine() : null;
+		// On a phone "localhost" is the phone, which runs no model: the address it has from the start names no computer.
+		const elsewhere = Platform.isMobile && isThisComputer(this.client.baseUrl) ? t("setup.machine.none") : t("setup.machine.remote", { url: this.client.baseUrl });
 		let lastError = "";
 		new SetupModal(this.app, {
 			// Another computer runs the model: nothing is known about it, so the choice that fits most.
 			initialTier: machine?.tier ?? "8",
-			machineNote: !machine ? t("setup.machine.remote", { url: this.client.baseUrl }) : machine.known ? t("setup.machine", { machine: describeMachine(machine) }) : t("setup.machine.unknown"),
+			machineNote: !machine ? elsewhere : machine.known ? t("setup.machine", { machine: describeMachine(machine) }) : t("setup.machine.unknown"),
 			evaluate: async (tier: MachineTier) => {
 				let models: ModelInfo[] | null = null;
 				let serverError: string | undefined;

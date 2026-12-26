@@ -4,12 +4,13 @@ import { log } from "../../src/log";
 import { localDate } from "../../src/note-lines";
 import { NEAR_VIEW_TYPE } from "../../src/near-view";
 import { MANIFEST, PLUGIN_DIR, settle, startPlugin, stopPlugin, until, type StartOptions, type Started } from "./app";
-import { Menu, Notice, versions, type MenuItem } from "./obsidian";
+import { Menu, Notice, Platform, versions, type MenuItem } from "./obsidian";
 
 /** What surrounds the chat: right-click menus, the interface for other plugins, the checklist's actions, quizzes, the report's buttons, the status bar. */
 
 afterEach(async () => {
 	vi.restoreAllMocks();
+	Platform.isMobile = false;
 	await stopPlugin();
 });
 
@@ -232,6 +233,21 @@ describe("the setup checklist, with its actions", () => {
 		(p.plugin as unknown as { unload(): void }).unload();
 		await until("its end", () => !p.plugin.setupRun.running);
 		expect([p.saved.model, p.plugin.setupRun.failed]).toEqual(["qwen3.5:9b", null]);
+	});
+
+	it("on a phone it does not take the phone for the computer that runs the model, and says how one is reached", async () => {
+		Platform.isMobile = true;
+		const p = await open({ server: { down: true } });
+		const shown = () => p.dialog!.modalEl.textContent ?? "";
+		await until("the list", () => shown().includes("OLLAMA_HOST"));
+		expect(shown()).toContain(t("setup.machine.none"));
+		expect(shown()).not.toContain("another computer (");
+		await p.click(t("setup.network"));
+		expect(p.opened).toEqual([expect.stringContaining("/docs/models.md#ollama-from-a-different-machine-or-on-mobile")]);
+		p.dialog!.close();
+		p.plugin.settings.ollamaUrl = "http://192.168.1.10:11434";
+		p.run("setup-checklist");
+		await p.dialogWith(t("setup.machine.remote", { url: "http://192.168.1.10:11434" }));
 	});
 
 	it("goes to a chat without the model from there: the vault check, and /find", async () => {

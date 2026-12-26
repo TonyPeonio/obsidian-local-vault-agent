@@ -3,7 +3,7 @@ import { t } from "./i18n";
 import { issueUrl, withChatSection, withDescription } from "./report";
 import type { FoundServer } from "./find-servers";
 import { downloadText, failedText, isLongFix, needsNewerOllama, type FailedDownload, type SetupNews, type SetupRun } from "./model-download";
-import { OLLAMA_DOWNLOAD_URL, RECOMMENDED, downloadSize, setupComplete, setupPlan, type MachineTier, type SetupFix, type SetupStep } from "./setup";
+import { NETWORK_GUIDE_URL, OLLAMA_DOWNLOAD_URL, RECOMMENDED, downloadSize, setupComplete, setupPlan, type MachineTier, type SetupFix, type SetupStep } from "./setup";
 
 /**
  * "Report a problem": the issue body is built from what the user writes plus redacted diagnostics,
@@ -143,6 +143,8 @@ function fixLabel(fix: SetupFix): string {
 			return t("setup.useServer", { name: fix.server.name });
 		case "getOllama":
 			return t("setup.getOllama");
+		case "network":
+			return t("setup.network");
 		case "slow":
 			return t("setup.slow");
 		case "slowBack":
@@ -344,6 +346,9 @@ export class SetupModal extends Modal {
 				return true;
 			case "getOllama":
 				window.open(OLLAMA_DOWNLOAD_URL);
+				return true;
+			case "network":
+				window.open(NETWORK_GUIDE_URL);
 				return true;
 			case "slow":
 			case "slowBack":

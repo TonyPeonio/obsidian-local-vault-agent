@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { Notice } from "obsidian";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { asksForChange, asksForOpenTasks, looksLikeVaultQuestion } from "../src/agent";
@@ -10,7 +11,7 @@ import { chatModelOptions } from "../src/model-picker";
 import { isCloudModel, type ModelInfo } from "../src/ollama";
 import { SAMPLE_FOLDER } from "../src/sample";
 import { DEFAULT_SETTINGS } from "../src/settings";
-import { RECOMMENDED, bestInstalled, downloadSize, evaluateSetup, formatProgress, isSetupProblem, setupPlan, type SetupInput } from "../src/setup";
+import { NETWORK_GUIDE_URL, RECOMMENDED, bestInstalled, downloadSize, evaluateSetup, formatProgress, isSetupProblem, setupPlan, type SetupInput } from "../src/setup";
 import { starters, type StarterInput } from "../src/starters";
 import type { NoteInfo } from "../src/types";
 import { bare, FakeVault } from "./fakes";
@@ -143,7 +144,20 @@ describe("the checklist without a server", () => {
 		expect(down({ mobile: true })).toMatchObject({ fix: { kind: "settings" } });
 		expect(down({ mobile: true }).detail).toContain("cannot run the model itself");
 		expect(down({ remote: true })).toMatchObject({ fix: { kind: "settings" } });
-		for (const more of [{ mobile: true }, { remote: true }]) expect(down(more).alt).toBeUndefined();
+	});
+
+	it("tells them that the server there has to listen to the network, with the page that says how", () => {
+		for (const more of [{ mobile: true }, { remote: true }]) {
+			expect(down(more).detail).toContain("set OLLAMA_HOST=0.0.0.0 there");
+			expect(down(more).alt).toEqual({ kind: "network" });
+			// Another server has no such variable.
+			expect(down({ ...more, provider: "openai" }).detail).toContain("has to accept requests from the network");
+			expect(down({ ...more, provider: "openai" }).detail).not.toContain("OLLAMA");
+		}
+		expect(down().detail).not.toContain("OLLAMA_HOST");
+		const [page, heading] = NETWORK_GUIDE_URL.split("/blob/main/")[1].split("#");
+		const headings = Array.from(readFileSync(page, "utf8").matchAll(/^## (.+?)\r?$/gm), (m) => m[1].toLowerCase().replace(/\s/g, "-"));
+		expect(headings).toContain(heading);
 	});
 });
 

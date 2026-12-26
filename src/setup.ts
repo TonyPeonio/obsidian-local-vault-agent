@@ -1,5 +1,6 @@
 import type { FoundServer } from "./find-servers";
 import type { MachineTier } from "./hardware";
+import { t } from "./i18n";
 import { isCloudModel, sameModel, type ModelInfo } from "./ollama";
 import { describeChange, measuredSlow, slowBundlePlan, slowOffer, type SlowSettings, type SpeedTest } from "./slow-machine";
 
@@ -13,13 +14,14 @@ export type { MachineTier } from "./hardware";
 
 export type StepState = "ok" | "missing" | "warn" | "unknown";
 
-/** What a button of the checklist does: download a model, switch to an installed one, build the index, open settings, open Ollama's download page, use another server found on this computer, set up for a slow machine or put that back. */
+/** What a button of the checklist does: download a model, switch to an installed one, build the index, open settings, open Ollama's download page, open the page that says how a server on another computer is reached, use another server found on this computer, set up for a slow machine or put that back. */
 export type SetupFix =
 	| { kind: "pull"; model: string; role: "chat" | "embed" }
 	| { kind: "use"; model: string; role: "chat" | "embed" }
 	| { kind: "index" }
 	| { kind: "settings" }
 	| { kind: "getOllama" }
+	| { kind: "network" }
 	| { kind: "server"; server: FoundServer }
 	| { kind: "slow" }
 	| { kind: "slowBack" };
@@ -59,6 +61,9 @@ export function downloadSize(models: string[]): string {
 
 /** Ollama's download page, opened in the browser. */
 export const OLLAMA_DOWNLOAD_URL = "https://ollama.com/download";
+
+/** How a server on another computer is reached, step by step for each system; opened in the browser. */
+export const NETWORK_GUIDE_URL = "https://github.com/TonyPeonio/obsidian-local-vault-agent/blob/main/docs/models.md#ollama-from-a-different-machine-or-on-mobile";
 
 /** Models that are probably embedding models (by capability, else by name). */
 export function isEmbedding(m: ModelInfo): boolean {
@@ -249,13 +254,15 @@ function serverMissing(i: SetupInput): SetupStep {
 	const settings: SetupFix = { kind: "settings" };
 	const step = (detail: string, fix: SetupFix, alt?: SetupFix): SetupStep => ({ id: "server", state: "missing", detail, fix, ...(alt ? { alt } : {}) });
 	const name = i.provider === "ollama" ? "Ollama" : "The model server";
-	if (i.mobile) return step(`${name} is not reachable${why}. A phone or tablet cannot run the model itself: start the server on a computer in your network and set its address in settings.`, settings);
+	// The right address alone is not enough: started as it comes, the server hears only its own computer, and the message stays the same.
+	const listen = t(i.provider === "ollama" ? "setup.listen.ollama" : "setup.listen.server");
+	if (i.mobile) return step(`${name} is not reachable${why}. A phone or tablet cannot run the model itself: start the server on a computer in your network and set its address in settings. ${listen}`, settings, { kind: "network" });
 	const other = i.found?.[0];
 	if (other) {
 		const n = other.models.length;
 		return step(`${name} is not reachable${why}, but ${other.name} is running on this computer with ${n} model${n === 1 ? "" : "s"}.`, { kind: "server", server: other }, i.provider === "ollama" && !i.remote ? { kind: "getOllama" } : settings);
 	}
-	if (i.remote) return step(`${name} is not reachable at its address on another computer${why}. Start it there, or fix the URL in settings.`, settings);
+	if (i.remote) return step(`${name} is not reachable at its address on another computer${why}. Start it there, or fix the URL in settings. ${listen}`, settings, { kind: "network" });
 	if (i.provider === "ollama") return step(`Ollama is not running${why}. It is the free program that runs the model on your computer. Install and start it; this list notices by itself. LM Studio, Jan and llama.cpp work too.`, { kind: "getOllama" }, settings);
 	return step(`The server is not reachable${why}. Start it (LM Studio: enable the local server) or fix the URL in settings.`, settings);
 }
