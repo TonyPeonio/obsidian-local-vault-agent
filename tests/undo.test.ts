@@ -50,6 +50,48 @@ describe("stillApplied", () => {
 	});
 });
 
+describe("the size of the change history", () => {
+	const big = (stack: UndoStack, path: string, chars: number) => stack.push({ tool: "edit_note", path, before: "b".repeat(chars / 2), after: "a".repeat(chars / 2), time: 0, turn: 1 });
+	const paths = (stack: UndoStack) => stack.list().map((c) => c.path);
+
+	it("the oldest changes go, each as a whole, when all of them come to more than the limit", () => {
+		const stack = new UndoStack(300, 1000);
+		for (const path of ["A.md", "B.md", "C.md"]) big(stack, path, 300);
+		expect(paths(stack)).toEqual(["A.md", "B.md", "C.md"]);
+		big(stack, "D.md", 100);
+		expect(paths(stack)).toEqual(["A.md", "B.md", "C.md", "D.md"]);
+		big(stack, "E.md", 2);
+		expect(paths(stack)).toEqual(["B.md", "C.md", "D.md", "E.md"]);
+		expect(stack.list().map((c) => c.before.length + c.after.length)).toEqual([300, 300, 100, 2]);
+	});
+
+	it("the newest stays however large it is, and can be undone", () => {
+		const stack = new UndoStack(300, 1000);
+		big(stack, "A.md", 10);
+		const huge = big(stack, "Transcript.md", 5000);
+		expect([paths(stack), stack.latest()]).toEqual([["Transcript.md"], huge]);
+		big(stack, "B.md", 10);
+		expect(paths(stack)).toEqual(["B.md"]);
+	});
+
+	it("a history an older version let grow is cut when it is read, and ids go on after it", () => {
+		const old = new UndoStack(300, 1_000_000);
+		for (const path of ["A.md", "B.md", "C.md"]) big(old, path, 600);
+		const stack = new UndoStack(300, 1000);
+		stack.load(JSON.parse(JSON.stringify(old.toJSON())));
+		expect(paths(stack)).toEqual(["C.md"]);
+		expect(big(stack, "D.md", 10).id).toBe(4);
+	});
+
+	it("is about 20 million characters, which 300 changes of ordinary notes never reach", () => {
+		const stack = new UndoStack();
+		for (let i = 0; i < 300; i++) big(stack, `${i}.md`, 60_000);
+		expect(stack.size).toBe(300);
+		for (let i = 0; i < 5; i++) big(stack, `Transcript ${i}.md`, 8_000_000);
+		expect(paths(stack)).toEqual(["Transcript 3.md", "Transcript 4.md"]);
+	});
+});
+
 describe("nextTurn", () => {
 	const push = (stack: UndoStack, turn: number, chat?: string) => stack.push({ tool: "edit_note", path: "A.md", before: "1", after: "2", time: 0, turn, chat });
 

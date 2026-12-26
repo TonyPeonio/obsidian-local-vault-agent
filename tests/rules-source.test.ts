@@ -38,6 +38,8 @@ const LOADS = /\.(?:src|srcset|poster|background|backgroundImage)\s*=(?!=)|new (
 const WRITE = /\bvault\)?\.(?:create|createBinary|createFolder|modify|modifyBinary|process|append|appendBinary|delete|trash|rename|copy)\(|fileManager\.\w+\(|\beditor\)?\??\.setValue\(|\.(?:replaceSelection|replaceRange|setLine|transaction)\(/i;
 /** The same by the file system, where neither the vault nor its excluded folders are asked. */
 const ADAPTER = /\badapter\)?\.(?:write|writeBinary|append|appendBinary|process|remove|rmdir|rename|copy|mkdir|trashLocal|trashSystem)\(/;
+/** ...and by those that were handed it under this name. */
+const STORAGE = /\bstorage\.(?:write|remove|mkdir)\(/;
 const NODE = /from "(?:node:[a-z/_]+|fs|fs\/promises|path|os|child_process|worker_threads|net|https?|crypto|url|electron|@electron\/\w+)"|\brequire\(|\bimport\(|\bprocess\.(?:env|platform|cwd)|\bBuffer\./;
 const SWITCHED_OFF = /\b(?:it|describe|test)\b(?:\.\w+)*\.(?:only|skip|todo|fails|skipIf|runIf)\b/;
 
@@ -50,6 +52,7 @@ describe("the rules see what they are for", () => {
 		["addresses", LOADS, ["img.src = url;", "new Image()", 'el.setAttribute("src", url)', 'createEl("img", { attr: { src: `https://${host}` } })', "el.style.background = x;"], ["if (a.src === b) c();", "{ src: string }", 'a.setAttribute("aria-label", x)']],
 		["writes", WRITE, ["await this.app.vault.modify(file, text);", "app.vault.process(file, f)", 'editor.setValue("")', "view.editor.replaceRange(a, b)", "view.editor.replaceSelection(a)", "e.setLine(1, a)", "editor.transaction({})", "app.fileManager.trashFile(file)"], ["tx.setValue(s.model)", "vault.read(path)", "this.vault.createdAt(x)"]],
 		["the file system", ADAPTER, ['app.vault.adapter.process("A.md", f)', 'adapter.trashLocal("A.md")', "adapter.write(a, b)", "adapter.copy(a, b)"], ["adapter.exists(p)", "adapter.read(p)", "adapter.stat(p)"]],
+		["the file system handed on", STORAGE, ["await this.storage.write(a, b)", "storage.remove(p)"], ["storage.read(p)", "this.storage.exists(p)"]],
 		["Node", NODE, ['import { readFile } from "fs/promises";', 'await import("node:fs")', 'require("fs")', "process.env.HOME"], ['import { Notice } from "obsidian";', "vault.process(x)", "this.process()"]],
 		["tests that do not run", SWITCHED_OFF, ["it.skip(", "it.skip.each([[1]])(", "describe.only.each(x)(", 'it.todo("x")', "it.skipIf(true)(", "test.fails("], ["it.each([1])(", "plan.skipped", "it('is the only one', f)"]],
 	])("%s", (_what, rule, caught, left) => {
@@ -111,7 +114,13 @@ describe("a note is changed only where a diff was approved first", () => {
 	});
 
 	it("the plugin's own files are written only from main.ts, and the number of places is known: a note never is", () => {
-		expect(counted(ADAPTER)).toEqual({ "src/main.ts": 12 });
+		expect(counted(ADAPTER)).toEqual({ "src/main.ts": 9 });
+	});
+
+	it("...and from three files that main.ts gives the file system to, each for a path in the plugin's folder", () => {
+		expect(counted(STORAGE)).toEqual({ "src/draft.ts": 2, "src/kept-list.ts": 2, "src/past-chats.ts": 5 });
+		const given = SRC.flatMap((f) => [...f.text.matchAll(/new (?:PastChats|Draft|KeptList)\(this\.app\.vault\.adapter, (`[^`]*)/g)].map((m) => `${f.path} ${m[1]}`));
+		expect(given).toEqual(["src/main.ts `${pluginDir}/chats", "src/main.ts `${pluginDir}/draft.txt", "src/main.ts `${pluginDir}/${name}"]);
 	});
 });
 

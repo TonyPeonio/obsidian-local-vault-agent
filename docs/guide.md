@@ -342,12 +342,16 @@ text is recognised and searched as a regex.
 
 **Undo and the change history.** Every approved write is recorded with what it replaced, the
 time, and the chat and message it came from, in `history.json` in the plugin's folder (the last 300
-changes; it survives restarts). *Show change history* (`/history`) lists them newest first with the
+changes, or fewer once the texts in it come to more than about 20 million characters; it survives
+restarts). *Show change history* (`/history`) lists them newest first with the
 diff and an **Undo** button; *Undo the agent's last change* and *Undo every change from the agent's
 last message* are commands (also `/undo`, `/undo-all`), and each tool card has an **Undo** button
 too. A revert is shown as a diff and applied only when approved. If the note was edited after the
 change, only the change is taken back and the later edits stay; if the later edits overlap it, the
 undo is refused rather than overwriting them. An undo is itself in the history and can be undone.
+Should `history.json` be damaged, by a crash or a sync, it starts empty again, but what was in it is
+kept beside it in `history-unreadable.json`, and a notice says so. The same holds for the changes
+waiting for your review (`pending.json`).
 
 **Nothing half-written.** A write is one whole note or nothing. If you press Stop while a diff is
 open, approving it afterwards writes nothing. If the note changed while the diff was open (you

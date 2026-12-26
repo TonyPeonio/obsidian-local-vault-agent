@@ -43,7 +43,8 @@ What it touches in your vault, and why:
   (`draft.txt`, gone when you send or delete it), the chats you left with *New chat* (`chats/`; as many as
   *Settings → Past chats to keep* says, and you can delete them), the change history (`history.json`, with the text each change
   replaced), queued scheduled changes (`pending.json`) and image readings (`image-cache.json`) in
-  the plugin's own folder inside your vault's config directory.
+  the plugin's own folder inside your vault's config directory. Should the settings, the change history or
+  the queued changes be damaged, a copy of the file (`…-unreadable.json`) stays there until you delete it.
 
 Releases are built by GitHub Actions from the committed lockfile and carry
 [artifact attestations](https://docs.github.com/en/actions/security-for-github-actions/using-artifact-attestations/using-artifact-attestations-to-establish-provenance-for-builds),

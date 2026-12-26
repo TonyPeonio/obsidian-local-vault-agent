@@ -46,6 +46,7 @@ import { DEFAULT_PROMPTS_FOLDER, examplePrompts, fillPrompt, ownPrompts, promptU
 import { PastChats, chatFile, parseChat, type SavedChat } from "./past-chats";
 import { PastChatsModal } from "./past-chats-modal";
 import { Draft } from "./draft";
+import { KeptList, copyAside } from "./kept-list";
 import { answerNoteName, answerNoteText, freePath } from "./answer-note";
 import { cosine } from "./index";
 import { LECTURE_TOOLS, allowedLectures, lectureCompanionApi, type LectureCompanionApi, type LocalVaultAgentApi } from "./lecture-companion";
@@ -250,8 +251,9 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			},
 		);
 
-		const historyPath = `${pluginDir}/history.json`;
-		const pendingPath = `${pluginDir}/pending.json`;
+		const kept = (name: string, said: "notice.historyUnreadable" | "notice.pendingUnreadable") => new KeptList(this.app.vault.adapter, `${pluginDir}/${name}`, (file) => void new Notice(t(said, { file }), 0));
+		const historyFile = kept("history.json", "notice.historyUnreadable");
+		const pendingFile = kept("pending.json", "notice.pendingUnreadable");
 		const visionPath = `${pluginDir}/image-cache.json`;
 		const readJson = async (path: string): Promise<unknown> => {
 			try {
@@ -261,8 +263,8 @@ export default class LocalVaultAgentPlugin extends Plugin {
 				return null;
 			}
 		};
-		this.undo.load(await readJson(historyPath));
-		this.pending.load(await readJson(pendingPath));
+		this.undo.load(await historyFile.read());
+		this.pending.load(await pendingFile.read());
 		this.gardenMemoryPath = `${pluginDir}/garden-memory.json`;
 		this.gardenMemory = parseMemory(await readJson(this.gardenMemoryPath));
 		let historyTimer: number | null = null;
@@ -271,13 +273,13 @@ export default class LocalVaultAgentPlugin extends Plugin {
 				if (historyTimer !== null) window.clearTimeout(historyTimer);
 				historyTimer = window.setTimeout(() => {
 					historyTimer = null;
-					void this.app.vault.adapter.write(historyPath, JSON.stringify(this.undo.toJSON()));
+					void historyFile.write(this.undo.toJSON());
 				}, 1000);
 			}),
 		);
 		this.register(
 			this.pending.onChange(() => {
-				void this.app.vault.adapter.write(pendingPath, JSON.stringify(this.pending.toJSON()));
+				void pendingFile.write(this.pending.toJSON());
 				this.updateStatusBar();
 			}),
 		);
@@ -2699,14 +2701,9 @@ export default class LocalVaultAgentPlugin extends Plugin {
 
 	/** The settings file cannot be read, so the defaults count, and the next change would be written over it: a copy is kept, and the user is told, for the excluded folders are the first ones again. */
 	private async keepUnreadableSettings(): Promise<void> {
-		const { adapter } = this.app.vault;
-		const name = (n: number) => this.settingsPath.replace(/data\.json$/, `data-unreadable${n > 1 ? `-${n}` : ""}.json`);
-		let copy = name(1);
+		let copy: string;
 		try {
-			const text = await adapter.read(this.settingsPath);
-			// An earlier copy may be the good one.
-			for (let n = 2; (await adapter.exists(copy)) && (await adapter.read(copy)) !== text; n++) copy = name(n);
-			await adapter.write(copy, text);
+			({ copy } = await copyAside(this.app.vault.adapter, this.settingsPath));
 		} catch {
 			return; // no file after all: nothing is lost
 		}
