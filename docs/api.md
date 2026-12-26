@@ -12,8 +12,8 @@ interface LocalVaultAgentApi {
   ollama(): { url: string; model: string; provider: "ollama" | "openai" };
   /** Optional (added in 0.12.0; check that it is there before calling). The passages of the
       vault that best match the query, best first, verbatim. `paths` narrows the search to those
-      notes or folders ("Clients/B/", with a slash at the end, is the folder alone), `limit` is 1 to 20 (default 6). Excluded folders are never returned. No
-      chat model is loaded or asked. */
+      notes or folders ("Clients/B/", with a slash at the end, is the folder alone), `limit` is 1
+      to 20 (default 6). Excluded folders are never returned. No chat model is loaded or asked. */
   searchPassages?(query: string, opts?: { paths?: string[]; limit?: number }): Promise<{ path: string; heading: string; text: string; score: number }[]>;
   /** Optional (added in 0.13.0). What this plugin does with the chat model now: `chat` while a
       turn the user started runs (a message, a slash command that uses the model, a quiz step),
