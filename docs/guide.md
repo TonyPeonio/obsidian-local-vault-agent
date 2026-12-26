@@ -567,7 +567,9 @@ and the answer to a mistyped command say is read by the model with your next mes
 message still counts as the first question of the chat (see *Search before the first reply*). The header has a **Copy conversation** button that copies the whole chat,
 including tool calls and results, as markdown. The footer shows index and gist status and the
 context used by the last model call. The chat is saved and restored when you reopen the panel or
-restart Obsidian.
+restart Obsidian. So is what you typed and did not send yet: it stands in the message box again, with
+the messages that were still waiting for a reply to end. (Pictures you put there are in your vault,
+but have to be added to the message again.)
 
 **Past chats.** **New chat** puts the chat you leave into a list, which the button with the clock
 opens (also `/chats` and the command *Open a past chat*). It has the newest first, with the first

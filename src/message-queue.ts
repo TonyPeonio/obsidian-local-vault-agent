@@ -63,7 +63,7 @@ export class MessageQueue {
  * The text for the message box when queued messages are handed back: the queued ones in the order
  * they were sent, then whatever was being typed, one per paragraph.
  */
-export function restoredDraft(returned: readonly QueuedMessage[], current: string): string {
+export function restoredDraft(returned: readonly Pick<QueuedMessage, "text">[], current: string): string {
 	return [...returned.map((m) => m.text.trim()), current.trim()].filter((s) => s.length > 0).join("\n\n");
 }
 

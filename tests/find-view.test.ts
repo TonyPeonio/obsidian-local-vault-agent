@@ -277,6 +277,7 @@ async function chat(opts: { semantic?: boolean; model?: FakeOllama; turns?: Scri
 		// Not Ollama: the view then does not ask the server which model is in memory.
 		client: { provider: "openai" },
 		undo: { byId: () => undefined },
+		draft: { load: async () => "" },
 		findPassages(this: unknown, query: string, o?: Parameters<typeof proto.findPassages>[1]) {
 			searches.push(query);
 			return proto.findPassages.call(this as LocalVaultAgentPlugin, query, o);

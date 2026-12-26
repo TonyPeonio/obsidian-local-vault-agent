@@ -218,7 +218,7 @@ describe("the settings file is held by another program when Obsidian starts", ()
 });
 
 describe("a file that is broken", () => {
-	const FILES = ["chat.json", "history.json", "pending.json", "gists.json", "garden-memory.json", "image-cache.json", "index.json", "chats/index.json"];
+	const FILES = ["chat.json", "draft.txt", "history.json", "pending.json", "gists.json", "garden-memory.json", "image-cache.json", "index.json", "chats/index.json"];
 	const BROKEN = ["", "{", "null", "[]", "{}", "[null]", "7", '"x"', '{"version":1}', '{"version":2,"shards":32}', '{"messages":[null]}', '{"messages":[{}]}', '{"files":null,"version":1,"model":"nomic-embed-text"}', '{"entries":null}'];
 
 	it.each(FILES)("%s: the plugin starts, answers, and undoes", async (file) => {

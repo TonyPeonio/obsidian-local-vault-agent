@@ -75,6 +75,8 @@ export class AgentView extends ItemView {
 	private approveAllShown: "chat" | "setting" | null = null;
 	/** The question being edited, and what stood in the message box before; null when none is. */
 	private editing: { message: ChatMessage; draft: string } | null = null;
+	/** The panel is gone: what still ends of its last turn no longer says what is typed in the message box. */
+	private closed = false;
 	private editBar!: HTMLElement;
 	private editText!: HTMLElement;
 	/** The bar that names a scheduled job while it runs, with "Stop". */
@@ -138,6 +140,7 @@ export class AgentView extends ItemView {
 	}
 
 	async onOpen(): Promise<void> {
+		this.closed = false;
 		const root = this.contentEl;
 		root.empty();
 		root.addClass("lva-root");
@@ -332,6 +335,8 @@ export class AgentView extends ItemView {
 			// About to write a message: have the model loaded and its prompt read by the time it is sent.
 			this.plugin.warmModel();
 		});
+		// Something else is looked at, another window perhaps, and Obsidian may be closed from there.
+		this.inputEl.addEventListener("blur", () => void this.plugin.draft.flush());
 		// Voice input goes through Lecture Companion's whisper server; without it there is no button.
 		this.micBtn = composer.createEl("button", { cls: "clickable-icon lva-mic", attr: { "aria-label": t("view.mic") } });
 		setIcon(this.micBtn, "mic");
@@ -360,6 +365,8 @@ export class AgentView extends ItemView {
 
 	async onClose(): Promise<void> {
 		this.stop();
+		this.closed = true;
+		void this.plugin.draft.flush();
 		// A model list still on its way must not fill a picker that is gone.
 		this.modelListRequest++;
 		this.recorder.cancel();
@@ -407,7 +414,17 @@ export class AgentView extends ItemView {
 	/** Starts reading the saved chat; called once, when the panel opens. */
 	private beginRestore(): void {
 		// A chat that cannot be read is no reason to keep every later message waiting.
-		this.restored = this.restoreChat().catch((err: unknown) => log.warn(`The saved chat could not be drawn: ${err instanceof Error ? err.message : String(err)}`));
+		const chat = this.restoreChat().catch((err: unknown) => log.warn(`The saved chat could not be drawn: ${err instanceof Error ? err.message : String(err)}`));
+		this.restored = Promise.all([chat, this.restoreDraft()]).then(() => undefined);
+	}
+
+	/** What was typed and not sent when the panel was closed, or Obsidian, stands in the message box again. */
+	private async restoreDraft(): Promise<void> {
+		const draft = await this.plugin.draft.load();
+		if (!draft) return;
+		// (Someone may have begun to type while the file was read.)
+		this.inputEl.value = this.inputEl.value.trim() ? restoredDraft([{ text: draft }], this.inputEl.value) : draft;
+		this.autoGrow();
 	}
 
 	private modelListRequest = 0;
@@ -656,9 +673,23 @@ export class AgentView extends ItemView {
 		return true;
 	}
 
+	/** Called whenever the message box has another text. (Its size follows from that in CSS, `field-sizing: content`.) */
 	private autoGrow(): void {
-		// Sizing is done in CSS (`field-sizing: content`), nothing to do here; kept as a hook
-		// so callers that change the value programmatically read naturally.
+		this.keepDraft();
+	}
+
+	/**
+	 * What was typed and not sent is remembered, for when the panel is opened again: the messages
+	 * that wait for the running turn, then what the box holds. While a question is being corrected
+	 * the box holds that; what was typed there before is kept as well, and a question nothing was
+	 * changed in is not, because it is in the chat.
+	 */
+	private keepDraft(): void {
+		if (this.closed) return;
+		const { editing } = this;
+		const box = this.inputEl.value;
+		const typed = editing ? restoredDraft([{ text: editing.draft }], box === questionText(editing.message) ? "" : box) : box;
+		this.plugin.draft.typed(restoredDraft(this.queue.list, typed));
 	}
 
 	private setSendState(running: boolean): void {
@@ -776,6 +807,7 @@ export class AgentView extends ItemView {
 
 	/** Draws the waiting messages above the message box, each with a button that takes it back. */
 	private renderQueue(): void {
+		this.keepDraft();
 		this.queueEl.empty();
 		this.queueEl.toggle(this.queue.size > 0);
 		if (this.queue.size === 0) return;
@@ -1871,6 +1903,7 @@ export class AgentView extends ItemView {
 			if (text) {
 				const cur = this.inputEl.value;
 				this.inputEl.value = cur && !/\s$/.test(cur) ? `${cur} ${text}` : cur + text;
+				this.autoGrow();
 				this.inputEl.focus();
 			} else new Notice("Heard nothing to transcribe.");
 		} catch (err) {
@@ -2143,6 +2176,7 @@ export class AgentView extends ItemView {
 			// Not graded and not shown yet: back into the message box, to send again.
 			this.noticeBusy();
 			this.inputEl.value = text;
+			this.autoGrow();
 			return;
 		}
 		this.lease = lease;

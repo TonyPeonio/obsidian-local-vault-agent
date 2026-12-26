@@ -45,6 +45,7 @@ import { ConceptModal, HistoryModal, QuizModal } from "./feature-modals";
 import { DEFAULT_PROMPTS_FOLDER, examplePrompts, fillPrompt, ownPrompts, promptUses, type Missing, type OwnPrompt } from "./own-prompts";
 import { PastChats, chatFile, parseChat, type SavedChat } from "./past-chats";
 import { PastChatsModal } from "./past-chats-modal";
+import { Draft } from "./draft";
 import { answerNoteName, answerNoteText, freePath } from "./answer-note";
 import { cosine } from "./index";
 import { LECTURE_TOOLS, allowedLectures, lectureCompanionApi, type LectureCompanionApi, type LocalVaultAgentApi } from "./lecture-companion";
@@ -223,6 +224,9 @@ export default class LocalVaultAgentPlugin extends Plugin {
 
 		this.chatPath = `${pluginDir}/chat.json`;
 		this.pastChats = new PastChats(this.app.vault.adapter, `${pluginDir}/chats`, () => this.settings.pastChats);
+		this.draft = new Draft(this.app.vault.adapter, `${pluginDir}/draft.txt`);
+		// (Quitting does not close the panels, so what was typed last is written here.)
+		this.registerEvent(this.app.workspace.on("quit", (tasks) => tasks.addPromise(this.draft.flush())));
 		const gistPath = `${pluginDir}/gists.json`;
 		this.gists = new GistCache(
 			this.client,
@@ -689,6 +693,8 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		}
 	}
 
+	/** What is typed in the message box and not sent yet. */
+	draft!: Draft;
 	/** The id of the chat restored from chat.json, so its changes stay grouped in the history. */
 	lastChatId: string | null = null;
 	/** The context use of the chat restored from chat.json, for the status line. */

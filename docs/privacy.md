@@ -39,7 +39,8 @@ What it touches in your vault, and why:
   configured there; this plugin sends it nowhere else and keeps no copy.
 - **Reads a picture** when you paste or drop it into a message, and the images a note embeds and PDFs only
   when the agent calls `read_image` or `read_file`; they go to the same server as your questions.
-- Stores the search index, the chat, the chats you left with *New chat* (`chats/`; as many as
+- Stores the search index, the chat, what you typed into the message box and did not send yet
+  (`draft.txt`, gone when you send or delete it), the chats you left with *New chat* (`chats/`; as many as
   *Settings → Past chats to keep* says, and you can delete them), the change history (`history.json`, with the text each change
   replaced), queued scheduled changes (`pending.json`) and image readings (`image-cache.json`) in
   the plugin's own folder inside your vault's config directory.
