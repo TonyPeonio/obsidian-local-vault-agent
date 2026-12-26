@@ -578,6 +578,12 @@ export const COMMAND = /<(?=%[-_]?\s*[*~]?\s*\+)/g;
 /** What can become one on the page: "&lt;" is "<" there, "\%" is "%", and a comment and a tag that closes nothing are gone. "<%= x %>" cannot. */
 const PERHAPS_COMMAND = /(?:<|&lt;?|&#(?:0*60|x0*3c);?)(?=\\?(?:%|&percnt;|&#(?:0*37|x0*25);?)(?![-_]?[*~]?\s*[=#@a-z0-9"'(/.])|<[a-z/!?])/gi;
 
+/** Where in a text a command starts that Templater would find on the page, written in either way. */
+export function commandsOnThePage(text: string, code: Code): number[] {
+	const perhaps = Array.from(text.matchAll(PERHAPS_COMMAND), (m) => m.index).filter((at) => code.kind(at) !== "code");
+	return Array.from(new Set([...Array.from(text.matchAll(COMMAND), (m) => m.index), ...perhaps])).sort((a, b) => a - b);
+}
+
 /** A character without width parts the "<" of such a command from its "%". */
 export function commandsAsText(text: string): string {
 	if (!/%|&percnt;|&#(?:0*37|x0*25)/i.test(text)) return text;

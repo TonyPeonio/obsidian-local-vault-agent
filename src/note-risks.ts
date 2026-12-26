@@ -1,6 +1,6 @@
 import { Code } from "./code-in-markdown";
 import { t } from "./i18n";
-import { addressIn, commandsAsText, decoded, isPlainLanguage, isQuietDrawing, namedBlocks, whatLoads } from "./safe-markdown";
+import { addressIn, commandsOnThePage, decoded, isPlainLanguage, isQuietDrawing, namedBlocks, whatLoads } from "./safe-markdown";
 
 /**
  * What a change would put into a note that does something by itself: loads a thing from the internet
@@ -45,11 +45,24 @@ function hostOf(address: string): string {
 /**
  * Whether a query can draw a picture: Dataview draws the strings of a table as markdown, and a base has image(). With
  * `"![](https://a.example/?" + file.name + ")"` the name of every note goes to that computer. The address may be put
- * together from pieces, so the beginning of a picture is enough. Ordinary queries have none, only brackets and
- * addresses that are compared with something (`regexmatch("[0-9]", …)`, `contains(source, "https://…")`).
+ * together from pieces, and so may the mark before it (`"<" + "img …"`, `list("!", "[](…")`), so the beginning of a
+ * picture is enough, and an address that something is joined to. Ordinary queries have none, only brackets, a "not"
+ * before a folder's name, and addresses that are compared with something or that a click leads to
+ * (`regexmatch("[0-9]", …)`, `!"Templates"`, `contains(source, "https://…")`, `elink("https://…" + id)`).
  */
-const DRAWS_MORE = /!\s{0,3}\[|\]\(|<\/?(?:img|image|i?frame|video|audio|source|object|embed|link|style|svg|input|script|div|span|table)\b|!["']|\b(?:image|html)\(\s{0,9}["']/i;
-const drawsMore = (query: string) => DRAWS_MORE.test(query);
+const DRAWS_MORE = /!\s{0,3}\[|\]\(|<\/?(?:img|image|i?frame|video|audio|source|object|embed|link|style|svg|input|script|div|span|table)\b|\b(?:image|html)\([\s(]{0,9}["']/i;
+/** A piece of text that ends in the "<" of a tag, or in its first letters: a quote that closes, not the one of `due <"2026"`. */
+const ENDS_IN_A_TAG = /<\/?[a-z]{0,9}["'](?=\s*(?:[+,)\]}]|$))/im;
+/** One that ends in the "!" of a picture, which matters only where another holds a bracket. */
+const ENDS_IN_A_MARK = /!["'](?=\s*(?:[+,)\]}]|$))/m;
+const HOLDS_A_BRACKET = /["'][^"'\n]*\[/;
+/** `"https://a.example/?" + file.name`, and what a base has for the same. */
+const JOINS_AN_ADDRESS = /["'][^"'\n]*(?:https?:|\/\/)[^"'\n]*["']\s*(?:\+|\.\s*(?:replace|concat|join|format)\b)/i;
+const LINK_TO_AN_ADDRESS = /\belink\(\s*["'][^"'\n]*["']/gi;
+const drawsMore = (query: string) =>
+	DRAWS_MORE.test(query) || ENDS_IN_A_TAG.test(query) || (ENDS_IN_A_MARK.test(query) && HOLDS_A_BRACKET.test(query)) || JOINS_AN_ADDRESS.test(query.replace(LINK_TO_AN_ADDRESS, "elink("));
+/** The cards of a base show the picture that a property or a formula names; with an address in the base itself, that is one from the internet. */
+const baseDrawsMore = (base: string) => /^[\s>-]*image\s*:\s*["']?formula\b|\bimage\(/im.test(base) && /["'][^"'\n]*(?:https?:|\/\/)/i.test(base);
 
 /** The words of a drawing without the lines that say where a click leads: nothing is loaded for those. */
 const drawnOnly = (drawing: string) => drawing.replace(/^[ \t>]*(?:click|links?)\b.*$/gim, "");
@@ -69,9 +82,10 @@ function ofBlock(info: string, words: string, at: number, look: Look): Risk[] {
 		const address = addressIn(drawing);
 		return address || WRITTEN_ODDLY.test(drawing) ? [{ kind: "loads", what: hostOf(address), key: address || key, at }] : [];
 	}
-	if (NOTE_IN_A_BLOCK.test(language)) return look.depth > 2 ? [] : allIn(words, { depth: look.depth + 1, budget: look.budget }).map((r) => ({ ...r, at }));
+	// (No person writes four of them in one another: that is said, whatever is in it.)
+	if (NOTE_IN_A_BLOCK.test(language)) return look.depth > 2 ? [{ kind: "runs", what, key, at }] : allIn(words, { depth: look.depth + 1, budget: look.budget }).map((r) => ({ ...r, at }));
 	// "filter by function …" of Tasks is a program.
-	if (QUIET_BLOCKS.test(language) && !(/^tasks$/i.test(language) && /\bby\s+function\b/i.test(words))) return drawsMore(words) ? [{ kind: "asks", what, key, at }] : [];
+	if (QUIET_BLOCKS.test(language) && !(/^tasks$/i.test(language) && /\bby\s+function\b/i.test(words))) return drawsMore(words) || (/^bases?$/i.test(language) && baseDrawsMore(words)) ? [{ kind: "asks", what, key, at }] : [];
 	return [{ kind: "runs", what, key, at }];
 }
 
@@ -96,7 +110,8 @@ function commandsIn(text: string, code: Code): Risk[] {
 		at = text.indexOf("<%", end);
 	}
 	// "&lt;%+ … %>" is one as well once it is drawn.
-	if (out.length === 0 && commandsAsText(text) !== text) out.push({ kind: "runs", what: "<%", key: "<%", at: 0 });
+	const named = new Set(out.map((r) => r.at));
+	for (const at of commandsOnThePage(text, code)) if (!named.has(at)) out.push({ kind: "runs", what: "<%", key: squeezed(text.slice(at, at + FAR).split(/%(?:>|&gt;?)/)[0]), at });
 	return out;
 }
 
@@ -108,7 +123,8 @@ interface Look {
 const budgetFor = (text: string) => ({ left: 4 * text.length + 20_000 });
 
 function allIn(text: string, look: Look): Risk[] {
-	const out: Risk[] = whatLoads(text).map(({ at, address }) => ({ kind: "loads", what: hostOf(address), key: address, at }));
+	// (Where nobody looked any further, all that follows is the key: it is known from before only when nothing in it is new.)
+	const out: Risk[] = whatLoads(text).map(({ at, address }) => ({ kind: "loads", what: hostOf(address), key: address || text.slice(at), at }));
 	const blocks = /`|~~~|<code\b|\$=/i.test(text);
 	if (!blocks && !/%|&percnt;/i.test(text)) return out;
 	const code = new Code(text);
@@ -118,16 +134,16 @@ function allIn(text: string, look: Look): Risk[] {
 			look.budget.left -= words.length + 50;
 			if (look.budget.left < 0) {
 				// No note that a person can read is like that.
-				out.push({ kind: "runs", what: info.slice(0, 40), key: info, at });
+				out.push({ kind: "runs", what: info.slice(0, 40), key: text.slice(at), at });
 				break;
 			}
 			out.push(...ofBlock(info, words, at, look));
 		}
 		for (const [s, e] of code.allInline()) out.push(...ofInline(text.slice(s, e).replace(/^`+|`+$/g, "").replace(/^\s*\n[\s>]*/, ""), s));
 		// A block that only begins with "$=" is one for Dataview too, whatever its language.
-		for (const at of code.wordsOfBlocks()) if (/^[\s>]*\$=/.test(text.slice(at, at + 200))) out.push(...ofInline(text.slice(at, at + 200).split("\n")[0], at));
+		for (const at of code.wordsOfBlocks()) if (/^[\s>]*\$=/.test(text.slice(at, at + 200))) out.push(...ofInline(text.slice(at, at + FAR).split(/^[\s>]*(?:```|~~~)/m)[0], at));
 		// In a comment with a footnote, which Obsidian shows, code goes on over the beginning of a block.
-		for (const m of text.matchAll(/`(?=[\s>]{0,200}\$=)/g)) if (code.kind(m.index + 1) === "doubt" || code.inNotedComment(m.index)) out.push({ kind: "runs", what: "$=", key: squeezed(text.slice(m.index + 1, m.index + 200)), at: m.index });
+		for (const m of text.matchAll(/`(?=[\s>]{0,200}\$=)/g)) if (code.kind(m.index + 1) === "doubt" || code.inNotedComment(m.index)) out.push({ kind: "runs", what: "$=", key: squeezed(text.slice(m.index + 1, m.index + FAR).split("`")[0]), at: m.index });
 		// Plugins look at the page, where code written as HTML is code.
 		for (const m of text.matchAll(/<code\b([^>]{0,200})>/gi)) {
 			if (code.kind(m.index) === "code") continue;
@@ -184,6 +200,7 @@ export function riskText(risk: Risk): string {
 export function mayPassUnseen(req: { tool: string; before: string; after: string }, typed = ""): boolean {
 	if (req.tool === "move_note") return true;
 	const theirs = new Set(typed.split(/[\s<>()"']+/).flatMap((word) => [word, word.replace(/[.,;:!?]+$/, "")]));
+	theirs.delete("");
 	return newRisks(req.before, req.after).every((r) => r.kind === "loads" && theirs.has(r.key));
 }
 
