@@ -89,6 +89,14 @@ empty everything under a heading), `replace_note`, `move_note` (links are update
 vision model is available. It calls
 them in a loop until the task is done, then reports. Every write opens an approval dialog with a
 line diff before touching the vault (Enter approves, Esc rejects; *Approve all in this chat* asks once more before it is granted, and the chat shows a bar with *Turn off* for as long as it is on).
+When a change to a note has several parts, each has a box, and all of them are ticked: untick the
+one you do not want, and that place in the note stays as it is. The button then says how much is
+written (*Approve 6 of 7*). A part is a block of changed lines that stand together, so two changes
+in lines next to each other are taken or left as one. The box above the diff ticks or unticks all
+parts at once. The model is told which parts you left out, and not to make them again; the change
+history and **Undo** hold what was really written. A new note, a move, a deletion, an undo, the
+block ids for links, and the changes that the vault check and the scheduled jobs suggest are still
+taken or refused as a whole.
 Above the diff the dialog names what the change would bring into the note that does something by
 itself: a picture, frame or style from another computer, which would be asked for each time the note
 is shown; a block that another plugin runs (`dataviewjs`, `js-engine` and any other language that
@@ -416,7 +424,8 @@ or `type: concept`) that the open note mentions, by name or alias, and, with the
 the ones it is close to without naming. You tick which to use; the first plain mention of each
 becomes a wikilink, the related ones go under `## Related concepts`, and optionally all of them are
 recorded as `parent` (or `child`) link properties, the shape Branching Table of Contents reads,
-so a concept collects the lectures of every course that discusses it. One diff for the whole change.
+so a concept collects the lectures of every course that discusses it. One diff for the whole
+change, in which you can still untick a part.
 
 **Related notes.** *Related notes for this note* (`/related`) lists up to five notes close to the
 open one, at once and without the model, each with its reason in plain words:
@@ -678,9 +687,11 @@ stay English until they are.
 
 - **Keyboard.** Everything in the chat is reachable with Tab and has a visible focus ring. In the
   diff dialog Enter approves, Esc rejects, Ctrl/Cmd+Shift+A asks about approving all in this chat, and the diff itself is
-  focusable and scrolls with the arrow keys. `@` and `/` open pickers driven by the arrow keys
+  focusable and scrolls with the arrow keys. The boxes for the parts of a change are reached with
+  Tab and Shift+Tab, Space unticks one, and Enter approves from there what is ticked. `@` and `/` open pickers driven by the arrow keys
   and Enter.
 - **Screen readers.** Icon buttons, the model picker, the message box and the diff have labels;
+  the box of a part of a change is read with the number of its lines and the beginning of its text;
   the conversation is a live region, so new messages are announced; a reply that is being written
   is kept out of it and announced once, when it is finished, instead of with every word; errors
   are alerts; the setup checklist reads each step with its state.

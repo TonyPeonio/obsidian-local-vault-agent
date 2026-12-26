@@ -505,6 +505,49 @@ button.lva-said-play:hover {
 	color: var(--color-red);
 }
 
+/* A change with several parts: a box over the diff for all of them, and one at each part to leave it out */
+.lva-approval-parts {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	margin-bottom: 4px;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+.lva-diff-part {
+	border: 1px solid var(--background-modifier-border);
+	border-inline-width: 0;
+}
+.lva-diff-part-head {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 2px 8px;
+	font-family: var(--font-interface);
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	cursor: pointer;
+}
+.lva-diff-part-head input {
+	flex: none;
+	margin: 0;
+}
+/* Some of the parts are ticked: Obsidian draws such a box like an empty one */
+.lva-approval-parts input:indeterminate {
+	background: linear-gradient(var(--checkbox-color), var(--checkbox-color)) center / 60% 2px no-repeat;
+}
+/* What is left out: the new lines do not come, the old ones stay */
+.lva-left-out .lva-diff-line {
+	background: none;
+}
+.lva-left-out .lva-diff-line .lva-diff-gutter {
+	color: var(--text-faint);
+}
+.lva-left-out .lva-diff-add .lva-diff-text {
+	color: var(--text-muted);
+	text-decoration: line-through;
+}
+
 .lva-approval-buttons {
 	display: flex;
 	justify-content: flex-end;
@@ -1051,6 +1094,7 @@ button.lva-said-play:hover {
 .lva-root summary:focus-visible,
 .lva-approval-modal button:focus-visible,
 .lva-diff:focus-visible,
+.lva-diff-part-head input:focus-visible,
 .lva-history-modal button:focus-visible,
 .lva-options-modal button:focus-visible {
 	outline: 2px solid var(--interactive-accent);
@@ -1071,6 +1115,9 @@ button.lva-said-play:hover {
 }
 .is-mobile .lva-approval-buttons {
 	flex-wrap: wrap;
+}
+.is-mobile .lva-diff-part-head {
+	min-height: 44px;
 }
 .is-mobile .lva-setup-step {
 	flex-wrap: wrap;

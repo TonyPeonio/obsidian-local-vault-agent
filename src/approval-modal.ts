@@ -1,6 +1,7 @@
 import { App, Modal } from "obsidian";
 import { SEPARATE_ACTION_MS, approvalKey, approvalStep, separateAction, writes, type ApprovalAction, type ApprovalStage, type ApproveAllScope } from "./approval";
-import { computeDiff } from "./diff";
+import { computeDiff, type DiffLine } from "./diff";
+import { PartChoice } from "./diff-parts";
 import { t } from "./i18n";
 import { newRisks, riskText } from "./note-risks";
 import type { ApprovalDecision, ApprovalRequest } from "./types";
@@ -8,11 +9,18 @@ import type { ApprovalDecision, ApprovalRequest } from "./types";
 /** More than these are only counted: the box must not push the diff out of sight. */
 const RISKS_SHOWN = 5;
 
+/** So much of a part's first line is in the name of its box. */
+const PART_NAME_CHARS = 80;
+
 /**
  * Shows a line diff of a proposed change and resolves with the user's decision.
  *
  * "Approve all" (when offered) takes two separate actions: the button, or Ctrl/Cmd+Shift+A, only
  * opens a question in the dialog; the grant is the answer to it. No single key grants it.
+ *
+ * A change with several parts has a box at each, all ticked, when whoever asks can write some of them
+ * without the others (`onParts`). What is approved is what is ticked, also with "Approve all", and
+ * the button says how much that is.
  */
 export class ApprovalModal extends Modal {
 	private decision: ApprovalDecision = "reject";
@@ -22,8 +30,23 @@ export class ApprovalModal extends Modal {
 	private buttonsEl!: HTMLElement;
 	private hintEl!: HTMLElement;
 	private approveBtn: HTMLButtonElement | null = null;
-	/** When the buttons were last swapped for the other stage's (ms), or null while the dialog still shows the ones it opened with. */
+	/** The buttons that let something be written, or ask about it: none of them can be used while nothing is ticked. */
+	private writingBtns: HTMLButtonElement[] = [];
+	/** When the buttons were last swapped for the other stage's, or moved on the screen (ms), or null while the dialog still shows the ones it opened with. */
 	private swappedAt: number | null = null;
+	/** Which parts are ticked; null when the change can only be taken as a whole. */
+	private choice: PartChoice | null = null;
+	/** What the note would be with what is ticked now. */
+	private text = "";
+	/** Nothing is ticked, so the note would stay as it is. */
+	private nothing = false;
+	private partEls: { box: HTMLElement; tick: HTMLInputElement }[] = [];
+	private allTick: HTMLInputElement | null = null;
+	private metaEl!: HTMLElement;
+	private statsEl!: HTMLElement;
+	private diffEl!: HTMLElement;
+	private risksEl: HTMLElement | null = null;
+	private risksShown = "";
 
 	/**
 	 * @param all What "approve all" covers here: the rest of the chat ("chat"), the rest of a batch
@@ -45,19 +68,27 @@ export class ApprovalModal extends Modal {
 		// Why this dialog is here although nothing asked for a change (see UNASKED_WRITE_CAUTION).
 		if (this.req.caution) contentEl.createDiv({ cls: "lva-approval-caution", text: this.req.caution, attr: { role: "alert" } });
 
-		this.showRisks();
-
 		const diff = computeDiff(this.req.before, this.req.after);
-		const meta = contentEl.createDiv({ cls: "lva-approval-meta" });
-		meta.createSpan({ text: this.req.path, cls: "lva-approval-path" });
-		meta.createSpan({ text: `+${diff.added} −${diff.removed}`, cls: "lva-approval-stats" });
+		this.text = this.req.after;
+		if (this.req.onParts) this.choice = PartChoice.of(diff.pieces, this.req.before, this.req.after);
+
+		this.metaEl = contentEl.createDiv({ cls: "lva-approval-meta" });
+		this.metaEl.createSpan({ text: this.req.path, cls: "lva-approval-path" });
+		this.statsEl = this.metaEl.createSpan({ cls: "lva-approval-stats" });
+		this.showRisks();
+		if (this.choice) this.drawAllTick(this.choice);
 
 		// The diff is focusable and labelled, so it can be scrolled with the keyboard and is announced as a region.
-		const pre = contentEl.createEl("pre", { cls: "lva-diff", attr: { tabindex: "0", role: "region", "aria-label": `${t("approve.diff")}: ${this.req.path}, +${diff.added} −${diff.removed}` } });
+		this.diffEl = contentEl.createEl("pre", { cls: "lva-diff", attr: { tabindex: "0", role: "region" } });
+		this.showStats(diff);
+		let part: number | undefined;
+		let into = this.diffEl;
 		for (const line of diff.lines) {
-			const row = pre.createDiv({ cls: `lva-diff-line lva-diff-${line.type}` });
-			row.createSpan({ cls: "lva-diff-gutter", text: line.type === "add" ? "+" : line.type === "remove" ? "−" : " ", attr: { "aria-label": line.type === "add" ? "added" : line.type === "remove" ? "removed" : "unchanged" } });
-			row.createSpan({ cls: "lva-diff-text", text: line.text });
+			if (this.choice && line.part !== part) {
+				part = line.part;
+				into = part === undefined ? this.diffEl : this.drawPart(this.choice, part);
+			}
+			this.drawLine(into, line);
 		}
 
 		this.buttonsEl = contentEl.createDiv({ cls: "lva-approval-buttons" });
@@ -82,15 +113,107 @@ export class ApprovalModal extends Modal {
 		});
 	}
 
-	/** Names what the change would put into the note that does something by itself. In a long diff nobody finds it alone. */
-	private showRisks(): void {
-		const risks = this.req.tool === "move_note" ? [] : newRisks(this.req.before, this.req.after);
-		if (risks.length === 0) return;
+	private drawLine(into: HTMLElement, line: DiffLine): void {
+		const row = into.createDiv({ cls: `lva-diff-line lva-diff-${line.type}` });
+		row.createSpan({ cls: "lva-diff-gutter", text: line.type === "add" ? "+" : line.type === "remove" ? "−" : " ", attr: { "aria-label": line.type === "add" ? "added" : line.type === "remove" ? "removed" : "unchanged" } });
+		row.createSpan({ cls: "lva-diff-text", text: line.text });
+	}
+
+	/** The frame of one part, with its box; its lines are drawn into it. */
+	private drawPart(choice: PartChoice, part: number): HTMLElement {
+		const { before, after, added, removed } = choice.parts[part];
+		const count = choice.count;
+		const n = part + 1;
+		const text = (after.trim() || before.trim()).split("\n")[0].slice(0, PART_NAME_CHARS);
+		const box = this.diffEl.createDiv({ cls: "lva-diff-part" });
+		const head = box.createEl("label", { cls: "lva-diff-part-head" });
+		// Who goes from box to box without seeing the lines hears what each one is about.
+		const tick = head.createEl("input", { attr: { type: "checkbox", "aria-label": t("approve.part.label", { n, count, added, removed, text }) } });
+		tick.checked = true;
+		head.createSpan({ text: t("approve.part", { n, count }) });
+		tick.addEventListener("change", () => {
+			this.setPart(choice, part, tick.checked);
+			this.partsChanged(choice);
+		});
+		this.partEls[part] = { box, tick };
+		return box;
+	}
+
+	/** The box over the diff that ticks or unticks all parts, for who wants one of many. */
+	private drawAllTick(choice: PartChoice): void {
+		const row = this.contentEl.createDiv({ cls: "lva-approval-parts" });
+		const head = row.createEl("label", { cls: "lva-diff-part-head" });
+		const all = head.createEl("input", { attr: { type: "checkbox" } });
+		all.checked = true;
+		head.createSpan({ text: t("approve.parts", { count: choice.count }) });
+		row.createSpan({ text: t("approve.parts.hint") });
+		all.addEventListener("change", () => {
+			for (const part of choice.parts.keys()) this.setPart(choice, part, all.checked);
+			this.partsChanged(choice);
+		});
+		this.allTick = all;
+	}
+
+	private setPart(choice: PartChoice, part: number, on: boolean): void {
+		choice.take(part, on);
+		const { box, tick } = this.partEls[part];
+		tick.checked = on;
+		box.toggleClass("lva-left-out", !on);
+	}
+
+	/** After a box was ticked or unticked: the numbers, the warning and the buttons are about what is ticked now. */
+	private partsChanged(choice: PartChoice): void {
+		this.text = choice.text();
+		this.nothing = this.text === this.req.before;
+		if (this.allTick) {
+			this.allTick.checked = choice.taken === choice.count;
+			this.allTick.indeterminate = choice.taken > 0 && choice.taken < choice.count;
+		}
+		this.showStats(choice.lines());
+		// The buttons move up or down with the warning: a double-click on a box must not end on one of them.
+		if (this.showRisks()) this.swappedAt = Date.now();
+		this.showTaken();
+	}
+
+	private showStats({ added, removed }: { added: number; removed: number }): void {
+		const stats = `+${added} −${removed}`;
+		this.statsEl.setText(stats);
+		this.diffEl.setAttribute("aria-label", `${t("approve.diff")}: ${this.req.path}, ${stats}`);
+	}
+
+	/** The buttons and the line under them say what an approval would write now. */
+	private showTaken(): void {
+		if (!this.choice) return;
+		const { taken, count } = this.choice;
+		const some = taken < count && !this.nothing;
+		this.approveBtn?.setText(some ? t("approve.some", { taken, count }) : t("approve.approve"));
+		for (const button of this.writingBtns) button.disabled = this.nothing;
+		if (this.nothing) this.hintEl.setText(t("approve.none"));
+		else if (this.stage === "choose") this.hintEl.setText(t(this.all === "none" ? "approve.hint" : "approve.hint.all"));
+		else this.hintEl.setText(some ? t("approve.confirm.some", { taken, count }) : "");
+	}
+
+	/**
+	 * Names what the change would put into the note that does something by itself. In a long diff nobody
+	 * finds it alone. Only what is ticked counts. Returns whether what it says has changed.
+	 */
+	private showRisks(): boolean {
+		const risks = this.req.tool === "move_note" ? [] : newRisks(this.req.before, this.text);
+		const rows = risks.slice(0, RISKS_SHOWN).map(riskText);
+		if (risks.length > RISKS_SHOWN) rows.push(t("approve.risks.more", { count: risks.length - RISKS_SHOWN }));
+		if (rows.join("\n") === this.risksShown) return false;
+		this.risksShown = rows.join("\n");
+		this.risksEl?.remove();
+		this.risksEl = null;
+		if (rows.length === 0) return true;
+		// Made anew, not only filled anew, so that a screen reader says it again.
 		const box = this.contentEl.createDiv({ cls: "lva-approval-caution lva-approval-risks", attr: { role: "alert" } });
+		this.contentEl.insertBefore(box, this.metaEl);
 		box.createDiv({ text: t("approve.risks") });
 		const list = box.createEl("ul");
-		for (const risk of risks.slice(0, RISKS_SHOWN)) list.createEl("li", { text: riskText(risk) });
-		if (risks.length > RISKS_SHOWN) list.createEl("li", { text: t("approve.risks.more", { count: risks.length - RISKS_SHOWN }) });
+		for (const row of rows) list.createEl("li", { text: row });
+		this.risksEl = box;
+		return true;
 	}
 
 	/** The buttons for the stage the dialog is in: the three choices, or the question about approving everything. */
@@ -98,6 +221,7 @@ export class ApprovalModal extends Modal {
 		const buttons = this.buttonsEl;
 		buttons.empty();
 		this.approveBtn = null;
+		this.writingBtns = [];
 		buttons.toggleClass("lva-approval-confirming", this.stage === "confirm-all");
 		if (this.stage === "choose") {
 			const reject = buttons.createEl("button", { text: t("approve.reject") });
@@ -105,12 +229,15 @@ export class ApprovalModal extends Modal {
 			if (this.all !== "none") {
 				const approveAll = buttons.createEl("button", { text: t(this.all === "chat" ? "approve.all" : "approve.allBatch"), cls: "lva-approve-all-btn" });
 				approveAll.addEventListener("click", () => this.act("ask-all"));
+				this.writingBtns.push(approveAll);
 			}
 			const approve = buttons.createEl("button", { text: t("approve.approve"), cls: "mod-cta" });
 			approve.addEventListener("click", () => this.act("approve"));
 			this.approveBtn = approve;
+			this.writingBtns.push(approve);
 			approve.focus();
 			this.hintEl.setText(t(this.all === "none" ? "approve.hint" : "approve.hint.all"));
+			this.showTaken();
 			return;
 		}
 		buttons.createDiv({ cls: "lva-approval-confirm", text: t(this.all === "chat" ? "approve.confirm.chat" : "approve.confirm.batch"), attr: { role: "alert" } });
@@ -120,13 +247,20 @@ export class ApprovalModal extends Modal {
 		yes.addEventListener("click", () => this.act("confirm-all"));
 		// Greyed for the moment in which a click on it would not count anyway (see `separateAction`).
 		yes.disabled = true;
-		window.setTimeout(() => (yes.disabled = false), SEPARATE_ACTION_MS);
+		window.setTimeout(() => {
+			if (!yes.isConnected) return;
+			yes.disabled = this.nothing;
+			this.writingBtns.push(yes);
+		}, SEPARATE_ACTION_MS);
 		// Focus on the way back, so a second Enter never grants it.
 		back.focus();
 		this.hintEl.setText("");
+		this.showTaken();
 	}
 
 	private act(action: ApprovalAction): void {
+		// With nothing ticked there is nothing to approve, and "all further changes" is not what an empty choice says.
+		if (this.nothing && action !== "reject" && action !== "back") return;
 		// The second click of a double-click, landing on a button that has only just appeared there, approves nothing.
 		if (writes(action) && !separateAction(this.swappedAt, Date.now())) return;
 		const next = approvalStep(this.stage, action, this.all);
@@ -150,6 +284,7 @@ export class ApprovalModal extends Modal {
 
 	private finish(decision: ApprovalDecision): void {
 		this.decision = decision;
+		if (decision !== "reject" && this.choice && this.text !== this.req.after) this.req.onParts?.(this.choice.result());
 		this.closedWithoutChoice = false;
 		this.close();
 	}

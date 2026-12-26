@@ -72,7 +72,7 @@ import { isReply, quietPage } from "./drawn-page";
 import { showsFile } from "./safe-markdown";
 import { LocalVaultAgentSettingTab } from "./settings-tab";
 import { ALL_TOOLS } from "./tools";
-import type { ApprovalRequest, ChangeRecord, ChatMessage, LectureSource, NoteInfo, SearchHit, UsageInfo } from "./types";
+import type { ApprovalRequest, ChangeRecord, ChatMessage, LectureSource, NoteInfo, SearchHit, TakenParts, UsageInfo } from "./types";
 import { FIND_LIMIT, findLimit, foundKind, pathFilter, type FoundPassages } from "./found";
 import { weakMatch } from "./retrieval";
 import { WordIndex } from "./word-index";
@@ -1950,24 +1950,33 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		return false;
 	}
 
-	/** Shows the diff, writes on approval, records the change. Returns whether it was written. */
+	/**
+	 * Shows the diff, writes on approval, records the change. Returns whether it was written. The user
+	 * can leave parts of it out only when the request has `onParts`: who asks then knows that not all
+	 * of it was written, and does not say so.
+	 */
 	async writeWithApproval(req: ApprovalRequest, chat = "plugin", turn = 0): Promise<boolean> {
 		const unattended = this.settings.autoApproveEdits;
+		const answer: { taken?: TakenParts } = {};
 		if (!unattended || !mayPassUnseen(req)) {
-			const modal = new ApprovalModal(this.app, unattended ? { ...req, caution: RISKY_WRITE_CAUTION } : req);
+			const onParts = req.onParts && ((taken: TakenParts) => req.onParts?.((answer.taken = taken)));
+			const modal = new ApprovalModal(this.app, { ...req, onParts, ...(unattended ? { caution: RISKY_WRITE_CAUTION } : {}) });
 			modal.open();
 			if ((await modal.result) === "reject") return false;
 		}
+		const { taken } = answer;
+		const after = taken ? taken.text : req.after;
+		const summary = taken ? t("history.inPart", { summary: req.summary, taken: taken.count - taken.leftOut.length, count: taken.count }) : req.summary;
 		const existed = this.vault.exists(req.path);
 		if (existed) {
 			if (!(await this.stillAsShown(req.path, req.before))) return false;
-			await this.vault.modify(req.path, req.after);
+			await this.vault.modify(req.path, after);
 		} else {
 			const folder = req.path.includes("/") ? req.path.slice(0, req.path.lastIndexOf("/")) : "";
 			if (folder && !this.app.vault.getFolderByPath(folder)) await this.app.vault.createFolder(folder);
-			await this.vault.create(req.path, req.after);
+			await this.vault.create(req.path, after);
 		}
-		this.undo.push({ tool: existed ? req.tool : "create_note", path: req.path, before: existed ? req.before : "", after: req.after, time: Date.now(), turn, chat, summary: req.summary });
+		this.undo.push({ tool: existed ? req.tool : "create_note", path: req.path, before: existed ? req.before : "", after, time: Date.now(), turn, chat, summary });
 		return true;
 	}
 
@@ -2058,8 +2067,9 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			return;
 		}
 		const n = picked.chosen.length;
-		const ok = await this.writeWithApproval({ tool: "edit_note", path: file.path, before: current, after, summary: `Link ${n} concept${n === 1 ? "" : "s"} in ${file.basename}` });
-		if (ok) new Notice(`Linked ${n} concept${n === 1 ? "" : "s"}.`);
+		let inPart = false;
+		const ok = await this.writeWithApproval({ tool: "edit_note", path: file.path, before: current, after, summary: `Link ${n} concept${n === 1 ? "" : "s"} in ${file.basename}`, onParts: () => (inPart = true) });
+		if (ok) new Notice(inPart ? t("notice.concepts.inPart") : `Linked ${n} concept${n === 1 ? "" : "s"}.`);
 	}
 
 	/** Runs due scheduled jobs (at most one at a time) and reminds a present user of waiting changes. */
@@ -2504,7 +2514,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			new Notice(t("notice.conventions.same"));
 			return;
 		}
-		const ok = await this.writeWithApproval({ tool: before === null ? "create_note" : "edit_note", path, before: before ?? "", after, summary: before === null ? `Create ${path} from this vault` : `Update the vault description in ${path}` });
+		const ok = await this.writeWithApproval({ tool: before === null ? "create_note" : "edit_note", path, before: before ?? "", after, summary: before === null ? `Create ${path} from this vault` : `Update the vault description in ${path}`, ...(before === null ? {} : { onParts: () => undefined }) });
 		if (ok) await this.app.workspace.openLinkText(path, "", true);
 	}
 

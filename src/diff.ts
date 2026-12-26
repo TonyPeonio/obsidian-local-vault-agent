@@ -3,20 +3,92 @@ import { diffLines } from "diff";
 export interface DiffLine {
 	type: "add" | "remove" | "same";
 	text: string;
+	/** The part of the change this line belongs to (see `DiffPiece`); none for a line that stays. */
+	part?: number;
+}
+
+/**
+ * Both texts are cut at the same places into pieces, to the letter: all `before` one after the
+ * other are the old text, all `after` the new one. Neighbouring changed lines are one piece, a part
+ * of the change, and between two parts there is always at least one line that stays.
+ */
+export interface DiffPiece {
+	before: string;
+	after: string;
+	/** Which part of the change it is, counted from 0; none where nothing changes. */
+	part?: number;
+	added: number;
+	removed: number;
 }
 
 export interface DiffSummary {
 	lines: DiffLine[];
 	added: number;
 	removed: number;
+	pieces: DiffPiece[];
+	/** How many of the pieces are parts of the change. */
+	parts: number;
 }
 
 /** After this many milliseconds a diff that is as short as can be is given up: a clean-up can change every line of a long table, and nothing else works meanwhile. */
 const DIFF_MS = 500;
 
-/** What stays at the beginning and at the end, and all between as taken out and put in: as true as a shorter diff, only longer. */
-function roughDiff(before: string, after: string): { value: string; added: boolean; removed: boolean }[] {
+/** Between two lines that stay, a shortest diff is looked for up to this many changed lines. */
+const GAP_LINES = 100;
+
+type Changed = { value: string; added: boolean; removed: boolean };
+
+/** The places of the lines that are in both texts once, and of these as many as come in the same order in both. */
+function anchors(a: string[], b: string[]): [number, number][] {
+	const places = (lines: string[]) => {
+		const at = new Map<string, number>();
+		lines.forEach((line, i) => at.set(line, at.has(line) ? -1 : i));
+		return at;
+	};
+	const inB = places(b);
+	const pairs: [number, number][] = [];
+	for (const [line, i] of places(a)) {
+		const j = inB.get(line) ?? -1;
+		if (i >= 0 && j >= 0) pairs.push([i, j]);
+	}
+	// The longest run of them that goes forward in both: for each length the run that ends earliest, and for each pair the one before it.
+	const ends: number[] = [];
+	const back: number[] = [];
+	pairs.forEach(([, j], k) => {
+		let [low, high] = [0, ends.length];
+		while (low < high) {
+			const mid = (low + high) >> 1;
+			if (pairs[ends[mid]][1] < j) low = mid + 1;
+			else high = mid;
+		}
+		back[k] = low > 0 ? ends[low - 1] : -1;
+		ends[low] = k;
+	});
+	const run: [number, number][] = [];
+	for (let k = ends.length ? ends[ends.length - 1] : -1; k >= 0; k = back[k]) run.push(pairs[k]);
+	return run.reverse();
+}
+
+/**
+ * In place of a shortest diff that takes too long: the lines that are there once stay where they are,
+ * and what is between two of them is compared by itself. As true as a shorter diff, only longer now
+ * and then. A hundred small changes all over a long note stay a hundred small changes.
+ */
+function roughDiff(before: string, after: string): Changed[] {
 	const [a, b] = [before, after].map((text) => text.match(/[^\n]*\n|[^\n]+$/g) ?? []);
+	const out: Changed[] = [];
+	let [i, j] = [0, 0];
+	for (const [x, y] of [...anchors(a, b), [a.length, b.length]]) {
+		const gap = [a.slice(i, x), b.slice(j, y)];
+		out.push(...(diffLines(gap[0].join(""), gap[1].join(""), { maxEditLength: GAP_LINES }) ?? betweenEnds(gap[0], gap[1])));
+		if (x < a.length) out.push({ value: a[x], added: false, removed: false });
+		[i, j] = [x + 1, y + 1];
+	}
+	return out;
+}
+
+/** What stays at the beginning and at the end, and all between as taken out and put in. */
+function betweenEnds(a: string[], b: string[]): Changed[] {
 	let from = 0;
 	while (from < a.length && from < b.length && a[from] === b[from]) from++;
 	let same = 0;
@@ -25,25 +97,35 @@ function roughDiff(before: string, after: string): { value: string; added: boole
 	return [part(a.slice(0, from), false, false), part(a.slice(from, a.length - same), false, true), part(b.slice(from, b.length - same), true, false), part(a.slice(a.length - same), false, false)];
 }
 
-/** Line diff with unchanged context collapsed to `context` lines around each change. */
-export function computeDiff(before: string, after: string, context = 3): DiffSummary {
-	const parts = diffLines(before, after, { timeout: DIFF_MS }) ?? roughDiff(before, after);
+/** Line diff with unchanged context collapsed to `context` lines around each change. After `ms` it is content with one that is not the shortest. */
+export function computeDiff(before: string, after: string, context = 3, ms = DIFF_MS): DiffSummary {
+	const parts = diffLines(before, after, { timeout: ms }) ?? roughDiff(before, after);
 	const all: DiffLine[] = [];
+	const pieces: DiffPiece[] = [];
+	let changes = 0;
 	let added = 0;
 	let removed = 0;
 	for (const part of parts) {
 		const lines = part.value.replace(/\n$/, "").split("\n");
 		if (part.value === "") continue;
-		for (const text of lines) {
-			if (part.added) {
-				all.push({ type: "add", text });
-				added++;
-			} else if (part.removed) {
-				all.push({ type: "remove", text });
-				removed++;
-			} else {
-				all.push({ type: "same", text });
-			}
+		let piece = pieces[pieces.length - 1];
+		if (!part.added && !part.removed) {
+			if (!piece || piece.part !== undefined) pieces.push((piece = { before: "", after: "", added: 0, removed: 0 }));
+			piece.before += part.value;
+			piece.after += part.value;
+			for (const text of lines) all.push({ type: "same", text });
+			continue;
+		}
+		if (piece?.part === undefined) pieces.push((piece = { before: "", after: "", part: changes++, added: 0, removed: 0 }));
+		for (const text of lines) all.push({ type: part.added ? "add" : "remove", text, part: piece.part });
+		if (part.added) {
+			piece.after += part.value;
+			piece.added += lines.length;
+			added += lines.length;
+		} else {
+			piece.before += part.value;
+			piece.removed += lines.length;
+			removed += lines.length;
 		}
 	}
 
@@ -72,7 +154,7 @@ export function computeDiff(before: string, after: string, context = 3): DiffSum
 	if (skipping > 0) {
 		lines.push({ type: "same", text: `… ${skipping} unchanged line${skipping === 1 ? "" : "s"} …` });
 	}
-	return { lines, added, removed };
+	return { lines, added, removed, pieces, parts: changes };
 }
 
 /**
