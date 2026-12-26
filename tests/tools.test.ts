@@ -758,6 +758,10 @@ describe("move_note", () => {
 		// A small model leaves it out.
 		await moveNote.execute({ path: "Recordings/rec.webm", new_path: "Recordings/Talk" }, ctx);
 		expect(vault.exists("Recordings/Talk.webm")).toBe(true);
+		await moveNote.execute({ path: "Recordings/Talk.webm", new_path: "Recordings/Talk v1.2" }, ctx);
+		expect(vault.exists("Recordings/Talk v1.2.webm")).toBe(true);
+		await moveNote.execute({ path: "Clippings/page.txt", new_path: "Clippings/Page 2.TXT" }, ctx);
+		expect(vault.exists("Clippings/Page 2.TXT")).toBe(true);
 	});
 
 	it("moves a note after approval, creating folders, and records the change", async () => {

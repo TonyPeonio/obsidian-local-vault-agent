@@ -19,8 +19,8 @@ without an approved diff, and an excluded folder is never read.
 
 - After each edit: `npm run check` and the test file of what you changed. Before a commit: `npm test`, `npm run build`,
   and `npm run e2e:dom` if you touched `src/view.ts`, `src/setup.ts`, a dialog or `styles.css`.
-- Do NOT run `npm run e2e:obsidian` here: it opens an Obsidian window. Push a branch `e2e/<name>`;
-  GitHub then runs *CI* and *E2E in Obsidian* on it.
+- Do NOT run `npm run e2e:obsidian` here: it opens an Obsidian window. Push a branch `e2e/<name>`, alone, and
+  GitHub runs *CI* on it, and *E2E in Obsidian* when `src/`, `styles.css`, `manifest.json` or `e2e-tests/` changed.
 - `npm run e2e`, `npm run e2e:large` and `npm run bench:*` need a running Ollama and the graphics card for minutes to hours. Ask the owner.
 - CI runs the tests a second time with `TZ=Pacific/Auckland`: a day must be the user's own.
 
@@ -32,7 +32,7 @@ without an approved diff, and an excluded folder is never read.
 - `src/obsidian-vault.ts` the only way to the notes (`VaultAccess` in `src/types.ts`); `src/excluded.ts` what is closed
 - `src/index.ts`, `src/retrieval.ts`, `src/search.ts` search; `src/ollama.ts`, `src/openai.ts` the servers
 - `src/gardener.ts`, `src/garden-*.ts` the vault report; `src/scheduler.ts` the nightly jobs; `src/undo.ts` undo
-- `src/safe-markdown.ts`, `src/drawn-page.ts`, `src/code-in-markdown.ts` what a reply may show
+- `src/safe-markdown.ts`, `src/drawn-page.ts`, `src/code-in-markdown.ts` what a reply may show; `src/note-risks.ts` what a diff warns of
 - `src/settings.ts`, `src/settings-tab.ts` settings; `src/i18n.ts` texts; `src/note-lines.ts` how a note is read
 - `tests/fakes.ts` `FakeVault`, `FakeOllama`; `tests/ui/app.ts` `startPlugin`: the whole plugin, used like a person
 - Never edit by hand: `main.js` (built), `bench/*.json` (measured), `test-vault-large/` (generated), old `release-notes/`
@@ -45,8 +45,10 @@ without an approved diff, and an excluded folder is never read.
   those do not know the excluded folders. `rules-source` counts them. A command on the open note asks
   `commandAllowedOn` first and gets a test like those in `tests/excluded-commands.test.ts`.
 - What does something by itself in a note (a picture from elsewhere, a block a plugin runs) is not forbidden there, but
-  named over the diff: `newRisks` in `src/note-risks.ts`. Every new way to write a note goes through a diff, so through it.
-- Requests only from `src/main.ts` and `src/ollama.ts`, only to the user's server (`rules-source`).
+  named over the diff: `newRisks` in `src/note-risks.ts`. Where changes are written without a dialog ("approve all"),
+  `mayPassUnseen` is asked first (`rules-source` counts both).
+- Requests only to the user's server, and only from `src/main.ts` and `src/ollama.ts`. `rules-source` sees who makes one,
+  not where it goes: that is yours to check.
 - Nothing is drawn as HTML; markdown only through `forDrawing` (`rules-source`, `safe-markdown`, `ui/drawn-page`).
   Do not simplify `src/code-in-markdown.ts`: its odd rules are Obsidian's.
 - No Node, no Electron, no look-behind `(?<=` in an expression, no new dependency: it runs on phones (`rules-source`).
@@ -116,4 +118,5 @@ places that do not fit. Older code has texts written in place: do not copy that,
    scripts belong into the folders that are there (`rules-docs`). Never `npm audit fix --force`: it puts the lint rules back by years.
 4. Push the tag `<x.y.z>`, without a "v". The workflow builds and publishes; never upload a local build.
 
-A beta (`x.y.z-beta.1`) is made the same way and must not touch `manifest.json` or `versions.json`.
+A beta (`x.y.z-beta.1`) is made the same way and must not touch `manifest.json` or `versions.json`. With only its
+version changed *E2E in Obsidian* does not start by itself: the owner starts it by hand (*Run workflow*).

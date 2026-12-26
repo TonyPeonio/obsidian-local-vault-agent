@@ -124,6 +124,13 @@ describe("a note is changed only where a diff was approved first", () => {
 		});
 	});
 
+	it("where all changes were approved at once, one that does something by itself is still shown: each such place asks `mayPassUnseen`", () => {
+		const where = (rule: RegExp) => found(rule).filter((line) => !/^src\/(?:note-risks|view|approval|approval-modal|settings|settings-tab|i18n)\.ts/.test(line) && !/\bimport\b/.test(line)).map((line) => line.replace(/:\d+ .*/, ""));
+		expect(where(/\bmayPassUnseen\(/)).toEqual(["src/agent.ts", "src/main.ts", "src/main.ts", "src/main.ts"]);
+		// A new line that asks whether everything is approved needs the other question too. (The second in agent.ts writes only block ids, the plugin's own.)
+		expect(where(/\b(?:autoApprove(?:Edits)?|conversation\.approveAll)\b(?!\s*[:=(])/)).toEqual(["src/agent.ts", "src/agent.ts", "src/agent.ts", "src/main.ts", "src/main.ts", "src/main.ts"]);
+	});
+
 	it("the plugin's own files are written only from main.ts, and the number of places is known: a note never is", () => {
 		expect(counted(ADAPTER)).toEqual({ "src/main.ts": 12 });
 	});

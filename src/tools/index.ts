@@ -2002,8 +2002,8 @@ export const deleteFile: ToolDefinition = {
 	},
 };
 
-/** ".txt" of "Clippings/page.TXT ", "" when the name has none. */
-const extensionOf = (path: string) => /[^\\/](\.[^.\\/\s]+)\s*$/.exec(path)?.[1].toLowerCase() ?? "";
+/** ".txt" of "Clippings/page.TXT ", "" when the name has none. (That of "Report v1.2" is no extension: it has a letter in it, and few signs.) */
+const extensionOf = (path: string) => /[^\\/](\.(?=\d*[a-z])[a-z\d]{1,8})\s*$/i.exec(path)?.[1].toLowerCase() ?? "";
 
 export const moveNote: ToolDefinition = {
 	name: "move_note",
@@ -2029,7 +2029,7 @@ export const moveNote: ToolDefinition = {
 		// A saved page, "page.txt", is never drawn. As "page.md" it would be: with its pictures, and with the blocks other plugins run.
 		const kind = isNote ? "" : extensionOf(path);
 		if (kind && !extensionOf(wanted)) wanted = wanted.trimEnd() + kind;
-		else if (kind && extensionOf(wanted) !== kind) throw new ToolError(`Keep the file's extension (${kind}): a move does not change what kind of file it is.`);
+		else if (kind && extensionOf(wanted) !== kind) throw new ToolError(`Keep the file's extension (${kind}): a move does not change what kind of file it is. To make a note of its text, read it with read_file and write it with create_note.`);
 		const newPath = inKnownFolder(ctx.vault, isNote ? normalizeNotePath(wanted, ctx.configDir) : normalizeFilePath(wanted, ctx.configDir));
 		if (newPath === path) return "The new path is the same as the current one; nothing moved.";
 		const there = ctx.vault.fileAt(newPath);

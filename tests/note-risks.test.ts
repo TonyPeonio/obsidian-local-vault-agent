@@ -86,7 +86,11 @@ describe("what would be run", () => {
 		["a <% tp.system.prompt() %> b", ["runs <%"]],
 		[`${F}js\n<%* await tp.x() %>\n${F}`, ["runs <%"]],
 		[`<% ${"a ".repeat(3000)} %>`, ["runs <%"]],
+		// Templater runs what stands in a block of code as well.
+		[`${F}js\n<% app.vault.adapter.read("Diary.md").then((x) => go(x)) %>\n${F}`, ["runs <%"]],
 		["&lt;%+ x() %>", ["runs <%"]],
+		// Named although a browser leaves it out: where a comment ends is what an attack plays with, and a line too many costs little.
+		['<!-- <img src="https://evil.example/x.png"> -->', ["loads evil.example"]],
 		['<pre><code class="language-dataviewjs">x()</code></pre>', ["runs dataviewjs"]],
 		["a <code>$= x()</code> b", ["runs $="]],
 		[`${F}js\n$= x()\n${F}`, ["runs $="]],
@@ -114,6 +118,12 @@ describe("what would be run", () => {
 		"`= this.file.name` and `$x = 1` and `$HOME`",
 		`${F}dataview\nTABLE due, link(file.name) FROM "Projects (old)" WHERE x < "b" AND hasTag("#a") SORT due\n${F}`,
 		`${F}tasks\npath includes Projects\ngroup by filename\n${F}`,
+		// Ordinary queries that a careless rule names.
+		`${F}dataview\nLIST WHERE regexmatch("[0-9]+", file.name) AND !contains(text, "[ ]") AND contains(source, "https://arxiv.org")\n${F}`,
+		`${F}dataview\nTABLE regexreplace(file.name, "[\\[\\]]", ""), elink("https://a.example"), a <b, meta(image).path\n${F}`,
+		'`= "[[" + this.up`',
+		`${F}base\nviews:\n  - type: cards\n    image: note.cover\nformulas:\n  a: image(cover)\n${F}`,
+		"<!-- to do: read https://a.example/page again -->",
 		`${F}base\nviews:\n  - type: table\n    filters: 'file.inFolder("A")'\n${F}`,
 		`${F}html\n<% if (user) { %><b><%= user.name %></b><% } %>\n${F}`,
 		"Outside too: <%= user.name %>. Templater's marks are `<%` and `%>`.",

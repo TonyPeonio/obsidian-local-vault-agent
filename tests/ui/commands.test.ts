@@ -17,38 +17,41 @@ const NOTE = "Ideas/Plan.md";
 /** Files synced by Obsidian Sync, or edited in another window, while a dialog is open. */
 const MEANWHILE = "written somewhere else meanwhile\n";
 
-describe("the commands", () => {
-	// A hotkey a user has set belongs to the id: a renamed id silently takes their hotkey away.
-	const NEEDS: Record<string, "nothing" | "a note" | "a selection" | "a change" | "waiting changes" | "a running job"> = {
-		"open-chat": "nothing",
-		"ask-about-selection": "a note",
-		"reformat-current-note": "a note",
-		"summarize-current-note": "a note",
-		"edit-selection": "a selection",
-		"process-daily-notes": "nothing",
-		"draft-conventions": "nothing",
-		"suggest-improvements": "nothing",
-		"forget-garden-learning": "nothing",
-		"check-current-note": "a note",
-		"undo-last-change": "a change",
-		"undo-last-message": "a change",
-		"report-problem": "nothing",
-		"setup-checklist": "nothing",
-		"try-sample": "nothing",
-		"change-history": "nothing",
-		"past-chats": "nothing",
-		"quiz-me": "nothing",
-		"suggest-concept-links": "a note",
-		"related-notes": "a note",
-		"related-notes-panel": "nothing",
-		"review-scheduled-changes": "waiting changes",
-		"run-nightly-job": "nothing",
-		"run-digest-job": "nothing",
-		"stop-scheduled-job": "a running job",
-		"rebuild-gists": "nothing",
-		"rebuild-index": "nothing",
-	};
+/**
+ * Every command and what it needs. A hotkey a user has set belongs to the id: a renamed id silently takes their hotkey away.
+ * One that needs a note or a selection is tried on a note in an excluded folder below, without anyone having to think of it.
+ */
+const NEEDS: Record<string, "nothing" | "a note" | "a selection" | "a change" | "waiting changes" | "a running job"> = {
+	"open-chat": "nothing",
+	"ask-about-selection": "a note",
+	"reformat-current-note": "a note",
+	"summarize-current-note": "a note",
+	"edit-selection": "a selection",
+	"process-daily-notes": "nothing",
+	"draft-conventions": "nothing",
+	"suggest-improvements": "nothing",
+	"forget-garden-learning": "nothing",
+	"check-current-note": "a note",
+	"undo-last-change": "a change",
+	"undo-last-message": "a change",
+	"report-problem": "nothing",
+	"setup-checklist": "nothing",
+	"try-sample": "nothing",
+	"change-history": "nothing",
+	"past-chats": "nothing",
+	"quiz-me": "nothing",
+	"suggest-concept-links": "a note",
+	"related-notes": "a note",
+	"related-notes-panel": "nothing",
+	"review-scheduled-changes": "waiting changes",
+	"run-nightly-job": "nothing",
+	"run-digest-job": "nothing",
+	"stop-scheduled-job": "a running job",
+	"rebuild-gists": "nothing",
+	"rebuild-index": "nothing",
+};
 
+describe("the commands", () => {
 	it("have the ids they always had (a user's hotkeys hang on them); a new one gets a line here", async () => {
 		const p = await startPlugin();
 		expect(Array.from(p.commands.keys()).sort()).toEqual(Object.keys(NEEDS).sort());
@@ -77,7 +80,7 @@ describe("the commands", () => {
 describe("a note in an excluded folder", () => {
 	const SECRET = "Private/Diary.md";
 
-	it.each(["reformat-current-note", "summarize-current-note", "ask-about-selection", "edit-selection", "check-current-note", "suggest-concept-links", "related-notes"])("%s does nothing with it and says why", async (id) => {
+	it.each(Object.keys(NEEDS).filter((id) => NEEDS[id] === "a note" || NEEDS[id] === "a selection"))("%s does nothing with it and says why", async (id) => {
 		const p = await startPlugin({ notes: { [SECRET]: "my secret words\n", "Open.md": "x" }, settings: { excludedFolders: ["Private"] } });
 		p.app.open(SECRET, "secret");
 		p.run(id);

@@ -45,9 +45,11 @@ function hostOf(address: string): string {
 /**
  * Whether a query can draw a picture: Dataview draws the strings of a table as markdown, and a base has image(). With
  * `"![](https://a.example/?" + file.name + ")"` the name of every note goes to that computer. The address may be put
- * together from pieces, so a string with a bracket in it is enough; ordinary queries have none.
+ * together from pieces, so the beginning of a picture is enough. Ordinary queries have none, only brackets and
+ * addresses that are compared with something (`regexmatch("[0-9]", …)`, `contains(source, "https://…")`).
  */
-const drawsMore = (query: string) => addressIn(query) !== "" || /\b(?:image|html)\s*\(/i.test(query) || Array.from(query.matchAll(/"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'/g)).some((m) => /[[<]/.test(m[1] ?? m[2]));
+const DRAWS_MORE = /!\s{0,3}\[|\]\(|<\/?(?:img|image|i?frame|video|audio|source|object|embed|link|style|svg|input|script|div|span|table)\b|!["']|\b(?:image|html)\(\s{0,9}["']/i;
+const drawsMore = (query: string) => DRAWS_MORE.test(query);
 
 /** The words of a drawing without the lines that say where a click leads: nothing is loaded for those. */
 const drawnOnly = (drawing: string) => drawing.replace(/^[\s>]*(?:click|links?)\b.*$/gim, "");
@@ -87,9 +89,10 @@ function commandsIn(text: string, code: Code): Risk[] {
 		const end = text.indexOf("%>", at);
 		if (end < 0) break;
 		const command = text.slice(at, end);
-		// "<%= x %>" and "<%# x %>" are of other templates, and in code "<% if (x) { %>" is one a web developer keeps there.
-		const templater = /^<%[-_]?\s*[*~+]/.test(command) || /\btp\./.test(command);
-		if (templater || (!/^<%[=#@%]/.test(command) && code.kind(at) !== "code")) out.push({ kind: "runs", what: "<%", key: squeezed(command), at });
+		// Never Templater's: "<%= x %>" and "<%# x %>" of other templates; in code "<% if (x) { %>" and "<% } %>", which a web
+		// developer keeps there; and what lies between two marks that are only spoken of ("`<%` and `%>`").
+		const others = /^<%[=#@%]/.test(command) || (code.kind(at) === "code" && (/^<%[-_]?\s*(?:\}|(?:if|for|while|else|switch)\b)/.test(command) || /^<%["'`\s]*(?:[\p{L}…,.&+-]+)?["'`\s]*$/u.test(command)));
+		if (!others) out.push({ kind: "runs", what: "<%", key: squeezed(command), at });
 		at = text.indexOf("<%", end);
 	}
 	// "&lt;%+ … %>" is one as well once it is drawn.
