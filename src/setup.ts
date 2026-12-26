@@ -123,7 +123,7 @@ export function isSetupProblem(message: string): boolean {
  */
 export function memoryProblem(message: string): "yes" | "maybe" | null {
 	if (/may have crashed or run out of memory|may be due to resource limitations/i.test(message)) return "maybe";
-	return /requires more system memory|out of memory|unable to allocate/i.test(message) ? "yes" : null;
+	return /requires more system memory|too large for system memory|out of memory|(?:insufficient|not enough) (?:system |free |available )?memory|unable to allocate/i.test(message) ? "yes" : null;
 }
 
 /** What the plugin knows about the server when it checks it outside the setup checklist. */

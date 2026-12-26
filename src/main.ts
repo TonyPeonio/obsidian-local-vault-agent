@@ -941,7 +941,9 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			if (runsOnProcessor(running, s.model)) {
 				if (s.processorNoticeShown || s.slowMachine.length > 0) return;
 				s.processorNoticeShown = true;
-				new Notice(t("placement.processor", { model: s.model }), 15000);
+				// A card that lies idle is something else than none: there is something to mend.
+				const card = !Platform.isMobile && isThisComputer(this.client.baseUrl) ? this.machine().gpu : null;
+				new Notice(card?.kind === "discrete" ? t("placement.unused", { model: s.model, card: card.name }) : t("placement.processor", { model: s.model }), 15000);
 				await this.saveSettings();
 				return;
 			}

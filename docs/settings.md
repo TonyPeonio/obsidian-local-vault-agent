@@ -44,7 +44,13 @@
   only a smaller model or a discrete GPU moves it. When Ollama uses no graphics card at all, the
   plugin says so once, after the first reply, and names *Test connection and speed*: on a slow
   machine its result offers [Set up for a slow machine](guide.md#how-it-works). A smaller window
-  is not advised as a way onto the card then, because there is none.
+  is not advised as a way onto the card then, because there is none. When the computer does have a
+  card of its own that Ollama did not use, the notice says that instead: usually the card's driver
+  or Ollama is too old.
+- **Ollama may leave an integrated GPU out.** Newer versions do, and write *dropping integrated
+  GPU* into their log; the processor then does the work. Setting the environment variable
+  `OLLAMA_IGPU_ENABLE=1` and starting Ollama again brings the chip back. The figures above were
+  measured with the chip in use; how much slower it is without was not measured.
 - **Temperature** — default 0.6, with top_p 0.9, top_k 20 and a small presence penalty always
   sent. That follows the Qwen3 model card, which warns that near-greedy decoding "can lead to
   performance degradation and endless repetitions": at 0.3 we watched a 9B model repeat the same

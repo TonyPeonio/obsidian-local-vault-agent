@@ -344,7 +344,7 @@ describe("a failed message", () => {
 	});
 
 	it("says that the memory was too small, for certain or perhaps, and only then", () => {
-		for (const m of ["model requires more system memory (7.4 GiB) than is available (3.1 GiB)", "out of memory", "llama runner process has terminated: error loading model: unable to allocate CUDA0 buffer"]) expect(memoryProblem(m), m).toBe("yes");
+		for (const m of ["model requires more system memory (7.4 GiB) than is available (3.1 GiB)", "out of memory", "model is too large for system memory", "insufficient memory", "not enough memory", "llama runner process has terminated: error loading model: unable to allocate CUDA0 buffer"]) expect(memoryProblem(m), m).toBe("yes");
 		for (const m of ["The connection to the server ended in the middle of its answer. It may have crashed or run out of memory.", "model failed to load, this may be due to resource limitations or an internal error, check ollama server logs for details"]) expect(memoryProblem(m), m).toBe("maybe");
 		for (const m of ["Cannot reach Ollama at http://localhost:11434. Is it running? (Failed to fetch)", 'model "qwen3.5:9b" not found, try pulling it first', "Note not found: Memory.md"]) expect(memoryProblem(m), m).toBeNull();
 	});

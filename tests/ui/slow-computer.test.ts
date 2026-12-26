@@ -177,6 +177,14 @@ describe("a model that runs without a graphics card", () => {
 		expect(again.notices.filter((n) => n.includes("graphics card"))).toEqual([]);
 	});
 
+	it("on a computer that has a card, it is the card that lies idle", async () => {
+		const p = await startPlugin();
+		runsOn(p, "ANGLE (NVIDIA, NVIDIA GeForce RTX 5070 (0x00002F04) Direct3D11 vs_5_0 ps_5_0, D3D11)");
+		p.server.running = onProcessor;
+		await p.plugin.checkPlacementOnce();
+		expect(p.notices).toEqual([t("placement.unused", { model: "test-model", card: "NVIDIA GeForce RTX 5070" })]);
+	});
+
 	it("is not said to whoever has set the plugin up for a slow machine", async () => {
 		const p = await startPlugin();
 		await p.plugin.setUpForSlowMachine();

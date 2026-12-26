@@ -131,8 +131,9 @@ A phone or tablet cannot run the model itself, and a small laptop may leave it t
 computer. The model then runs on that computer, and the plugin asks it over your own network.
 
 **1. On the computer with the model, let Ollama listen to the network.** By itself Ollama answers
-only the computer it runs on. Set the environment variable `OLLAMA_HOST` to `0.0.0.0` and start
-Ollama again:
+only the computer it runs on. Newer versions of the Ollama app have a switch for this in their
+settings, *Expose Ollama to the network*. Without it, set the environment variable `OLLAMA_HOST` to
+`0.0.0.0` and start Ollama again:
 
 - **Windows.** Quit Ollama (its icon in the taskbar). Open *Settings* (Windows 10: the *Control
   Panel*), search for *environment variables* and choose *Edit environment variables for your
@@ -155,9 +156,8 @@ Ollama again:
   Then `sudo systemctl daemon-reload` and `sudo systemctl restart ollama`.
 - **Started by hand in a terminal:** `OLLAMA_HOST=0.0.0.0 ollama serve` (macOS and Linux).
 
-Newer versions of the Ollama app also have a switch for this in their settings, *Expose Ollama to
-the network*. LM Studio has one too, *Serve on Local Network*; llama.cpp's `llama-server` is
-started with `--host 0.0.0.0`.
+LM Studio has a switch too, *Serve on Local Network*; llama.cpp's `llama-server` is started with
+`--host 0.0.0.0`.
 
 **2. Find the address of that computer in your network.** It often begins with `192.168.` or
 `10.`. Windows: type `ipconfig` in a terminal and look for *IPv4 Address*. macOS: *System

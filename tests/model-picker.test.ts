@@ -45,6 +45,11 @@ describe("the chat model picker", () => {
 		expect(options[0].label).toBe("qwen3.5:35b-a3b · 22.0 GB · loaded, partly in RAM");
 	});
 
+	it("says when nothing of it is on a graphics card: that is not a part that did not fit", () => {
+		const options = chatModelOptions([model("qwen3.5:4b", 3.4 * GB)], [running("qwen3.5:4b", 5.9 * GB, 0)], "qwen3.5:4b");
+		expect(options[0].label).toBe("qwen3.5:4b · 3.4 GB · loaded, on the processor");
+	});
+
 	it("leaves the size out when the server gives none (OpenAI-compatible servers)", () => {
 		expect(chatModelOptions([model("local-model")], [], "local-model")[0].label).toBe("local-model");
 		expect(formatModelSize(0)).toBe("");

@@ -32,6 +32,7 @@ function loadedNote(m: ModelInfo, running: RunningModel[]): string | null {
 	const r = running.find((x) => sameModel(x.name, m.name));
 	if (!r) return null;
 	// Part of the model in system RAM is the usual reason for a slow agent; say so where the model is chosen.
+	if (r.size > 0 && r.sizeVram <= 0) return "loaded, on the processor";
 	return r.size > 0 && r.sizeVram < r.size * 0.98 ? "loaded, partly in RAM" : "loaded";
 }
 
