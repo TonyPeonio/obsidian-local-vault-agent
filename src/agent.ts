@@ -1013,6 +1013,8 @@ export class Agent {
 	private warmLoaded: Promise<void> | null = null;
 	/** When the long part began; 0 before it did. */
 	private warmStarted = 0;
+	/** Whether the model was loaded by a first part of its own. Otherwise the long part loads it, and must not be cut short either. */
+	private warmApart = false;
 
 	/** The beginning of the last full request, which the server still has in memory until `until`; null after a quick answer took its place. */
 	private kept: { model: string; numCtx: number; system: string; tools: number; until: number } | null = null;
@@ -1025,6 +1027,20 @@ export class Agent {
 	private stillKept(cfg: AgentConfig, system: string, tools: number): boolean {
 		const k = this.kept;
 		return k !== null && k.model === cfg.model && k.numCtx === cfg.numCtx && k.system === system && k.tools === tools && Date.now() < k.until;
+	}
+
+	/**
+	 * Before a request that is not a turn (an edit of the selected text): a warm-up that goes on after
+	 * the model was loaded is ended, for it would be waited for, a minute on a slow computer. And what
+	 * the server had read of a turn's prompt is not counted on any more: the request takes its place.
+	 */
+	async makeWay(): Promise<void> {
+		if (this.warming) {
+			await this.warmLoaded;
+			if (this.warmApart) this.warmStop?.abort();
+			await this.warming?.catch(() => undefined);
+		}
+		this.kept = null;
 	}
 
 	private learnSpeed(response: Parameters<typeof readingSpeed>[0], atMostKept?: number): void {
@@ -1052,6 +1068,7 @@ export class Agent {
 		else signal?.addEventListener("abort", pass, { once: true });
 		this.warmStop = stop;
 		this.warmStarted = 0;
+		this.warmApart = false;
 		let loaded: () => void = () => undefined;
 		this.warmLoaded = new Promise<void>((resolve) => (loaded = resolve));
 		const task = (async () => {
@@ -1090,6 +1107,7 @@ export class Agent {
 				this.kept = null;
 				this.learnSpeed(first);
 				before = quickTokens;
+				this.warmApart = true;
 			}
 			loaded();
 			// A question that was waiting for this much ends the rest here.

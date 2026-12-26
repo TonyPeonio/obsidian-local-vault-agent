@@ -9,6 +9,8 @@ import type { Lease } from "./busy";
 import { MAX_IMAGES_PER_MESSAGE, attachmentName, checkImage, withImages, type ReadImage } from "./composer-images";
 import { ComposerSuggest } from "./composer-suggest";
 import { changesSince, lastQuestion, questionText } from "./edit-question";
+import type { EditOutcome, EditProgress } from "./edit-run";
+import type { SelectionEdit } from "./edit-selection";
 import { ownPrompts, parseOwnPrompt, promptsReply, slashItems, type OwnPrompt } from "./own-prompts";
 import { checkLabel, parseCheckRequest, type GardenCheck } from "./garden-checks";
 import type { GardenFix, GardenReport } from "./gardener";
@@ -387,10 +389,11 @@ export class AgentView extends ItemView {
 
 	/**
 	 * Send a message programmatically (used by commands). `attachMentioned` is off for prompts that
-	 * only list notes. What the user is typing in the message box is left alone.
+	 * only list notes. What the user is typing in the message box is left alone. With `edit` the
+	 * message is an edit of selected text whose place is known (see `runEdit`).
 	 */
-	async send(text: string, attachMentioned = true): Promise<void> {
-		await this.accept(text.trim(), attachMentioned);
+	async send(text: string, attachMentioned = true, edit?: SelectionEdit): Promise<void> {
+		await this.accept(text.trim(), attachMentioned, [], false, edit);
 	}
 
 	/**
@@ -542,6 +545,8 @@ export class AgentView extends ItemView {
 					// links would create the missing note, and it names the notes of a folder excluded since.
 					const allGone = !found && readFound(m.found) !== null;
 					await this.drawFind(root, allGone ? t("find.allGone") : m.content, found);
+					// An edit of the selected text can still be taken back.
+					for (const id of Array.isArray(m.changes) ? m.changes : []) this.offerUndo(root, this.plugin.undo.byId(id));
 					continue;
 				}
 				if (m.content.trim()) {
@@ -652,7 +657,8 @@ export class AgentView extends ItemView {
 	}
 
 	/** Whether a message has to wait: this chat is busy, or (for anything that needs the model) something else has it. */
-	private mustWait(text: string, images = 0): boolean {
+	private mustWait(text: string, images = 0, edit = false): boolean {
+		if (edit) return this.running || this.gardening || this.quizBusy || this.plugin.busy.busy;
 		// `/find` and `/said` ask no model and change nothing a running turn uses: they are answered at once, whatever else is going on.
 		const command = parseSlash(text)?.id;
 		if (command === "find" || command === "said") return false;
@@ -675,16 +681,16 @@ export class AgentView extends ItemView {
 	}
 
 	/** Takes a message: sends it now, or queues it (visibly) while the model is busy. */
-	private async accept(text: string, attach: boolean, images: string[] = [], thorough = false): Promise<void> {
+	private async accept(text: string, attach: boolean, images: string[] = [], thorough = false, edit?: SelectionEdit): Promise<void> {
 		if (!text) return;
 		// After the saved chat is in place: a message that overtook it lost that chat (see `whenRestored`).
 		if (this.restored) await this.restored;
-		if (this.mustWait(text, images.length)) {
-			this.queue.add(text, attach, images, thorough);
+		if (this.mustWait(text, images.length, edit !== undefined)) {
+			this.queue.add(text, attach, images, thorough, edit);
 			this.renderQueue();
 			return;
 		}
-		await this.deliver({ text, attach, images, thorough });
+		await this.deliver({ text, attach, images, thorough, edit });
 	}
 
 	/** The question a reply of this chat answers. */
@@ -793,7 +799,7 @@ export class AgentView extends ItemView {
 	}
 
 	private drain(): void {
-		if (this.queue.size === 0 || this.mustWait(this.queue.list[0].text, this.queue.list[0].images.length)) return;
+		if (this.queue.size === 0 || this.mustWait(this.queue.list[0].text, this.queue.list[0].images.length, this.queue.list[0].edit !== undefined)) return;
 		const item = this.queue.next();
 		this.renderQueue();
 		// A command ends without a turn ending, so the one after it is looked at from here.
@@ -1465,13 +1471,20 @@ export class AgentView extends ItemView {
 	}
 
 	/** Sends one message now: a command, a quiz answer, a quiz request, or a turn of the agent. */
-	private async deliver(item: Pick<QueuedMessage, "text" | "attach" | "images" | "thorough">): Promise<void> {
+	private async deliver(item: Pick<QueuedMessage, "text" | "attach" | "images" | "thorough" | "edit">): Promise<void> {
 		const { text, attach, images } = item;
 		/** Back to the front of the queue: something took the model between the check and now. */
 		const requeue = () => {
 			this.queue.putBack({ id: 0, ...item });
 			this.renderQueue();
 		};
+		if (item.edit) {
+			void this.plugin.checkOllamaOnce();
+			const lease = this.plugin.busy.acquire("chat");
+			if (!lease) requeue();
+			else if (!(await this.runEdit(item.edit, lease))) await this.deliver({ ...item, edit: undefined });
+			return;
+		}
 		// Only a turn of the agent takes pictures; for anything else they stay with the message box.
 		const keepImages = () => {
 			if (images.length === 0) return;
@@ -1734,17 +1747,7 @@ export class AgentView extends ItemView {
 		} catch (err) {
 			if (!lease.stopped) {
 				failed = true;
-				const message = (err as Error).message ?? String(err);
-				// The bubble says all of it; the log and the report go to others.
-				const reported = withoutModelText(message);
-				log.error(`Chat turn failed: ${reported}`);
-				const errEl = this.messagesEl.createDiv({ cls: "lva-msg lva-error", attr: { role: "alert" } });
-				errEl.createDiv({ cls: "lva-bubble", text: message });
-				const row = errEl.createDiv({ cls: "lva-fixes" });
-				// No server, or no such model: that is mended in the checklist, not by a bug report.
-				if (isSetupProblem(message)) row.createEl("button", { cls: "lva-chip mod-cta", text: t("view.welcome.setup") }).addEventListener("click", () => this.plugin.openSetup());
-				const report = row.createEl("button", { cls: "lva-chip", text: t("view.report") });
-				report.addEventListener("click", () => this.plugin.reportProblem(reported));
+				this.showError(err);
 			}
 			this.offerPartialUndo(made);
 		} finally {
@@ -1786,6 +1789,124 @@ export class AgentView extends ItemView {
 			this.scrollToBottom();
 			this.turnEnded(lease.stopped, failed);
 		}
+	}
+
+	/** Why the model gave no answer, with the buttons that help. */
+	private showError(err: unknown): void {
+		const message = (err as Error).message ?? String(err);
+		// The bubble says all of it; the log and the report go to others.
+		const reported = withoutModelText(message);
+		log.error(`Chat turn failed: ${reported}`);
+		const errEl = this.messagesEl.createDiv({ cls: "lva-msg lva-error", attr: { role: "alert" } });
+		errEl.createDiv({ cls: "lva-bubble", text: message });
+		const row = errEl.createDiv({ cls: "lva-fixes" });
+		// No server, or no such model: that is mended in the checklist, not by a bug report.
+		if (isSetupProblem(message)) row.createEl("button", { cls: "lva-chip mod-cta", text: t("view.welcome.setup") }).addEventListener("click", () => this.plugin.openSetup());
+		const report = row.createEl("button", { cls: "lva-chip", text: t("view.report") });
+		report.addEventListener("click", () => this.plugin.reportProblem(reported));
+	}
+
+	/**
+	 * An edit of the selected text: one short request, the diff, and a line in the chat about what
+	 * became of it. The chat shows and saves both; the model never reads them, for they are no part of
+	 * the conversation. False when nothing was asked, because so much text needs the whole assistant.
+	 */
+	private async runEdit(edit: SelectionEdit, lease: Lease): Promise<boolean> {
+		this.lease = lease;
+		const chat = this.conversation;
+		const started = Date.now();
+		const progress = new TurnProgress(started);
+		const draw = () => this.updateStatus(`${phaseText(progress.phase(Date.now()))} · ${t("view.status.secs", { secs: Math.round((Date.now() - started) / 1000) })}`);
+		const name = edit.path.slice(edit.path.lastIndexOf("/") + 1).replace(/\.md$/i, "");
+		const asked = t("edit.asked", { text: queuePreview(edit.text, 60), note: name, instruction: edit.instruction });
+		let bubble: HTMLElement | null = null;
+		let ticker: number | null = null;
+		let outcome: EditOutcome | { kind: "failed" } = { kind: "failed" };
+		let error: unknown = null;
+		// Everything is inside the try, as in `deliver`: a lease that leaked would lock the chat.
+		try {
+			this.setSendState(true);
+			this.messagesEl.querySelector(".lva-welcome")?.remove();
+			bubble = this.userBubble(asked);
+			this.scrollToBottom(true);
+			ticker = window.setInterval(draw, 1000);
+			draw();
+			if (this.plugin.client.provider === "ollama") {
+				// A minute of loading is said to be one. When the server cannot tell, the line says "Reading…".
+				void this.plugin.client.ps().then(
+					(running) => progress.setLoaded(running.some((r) => sameModel(r.name, this.plugin.settings.model))),
+					() => undefined,
+				);
+			}
+			const follow: EditProgress = {
+				onAsked: (tokens) => {
+					progress.stepStart();
+					progress.reading(tokens, null);
+					draw();
+				},
+				onDelta: (kind, chars) => progress.delta(Date.now(), kind, chars),
+				// Now, and not once the diff is answered: it is the diff that waits for them.
+				onAnswered: () => {
+					progress.stepDone(Date.now());
+					draw();
+					this.notifyIfAway(Date.now() - started, false);
+				},
+			};
+			outcome = await this.plugin.editPassage(edit, lease.signal, follow, this.chatId, chat.messages.length);
+		} catch (err) {
+			error = err;
+			if (!lease.stopped) this.notifyIfAway(Date.now() - started, true);
+		} finally {
+			lease.release();
+			this.lease = null;
+			if (ticker !== null) window.clearInterval(ticker);
+			this.setSendState(false);
+		}
+		// (Numbers only, as for a turn.)
+		log.info(`Edit of the selected text: ${lease.stopped ? "stopped" : outcome.kind}, ${formatDuration(Date.now() - started)}`);
+		// "New chat" stopped it: what is on screen by now is another chat, which this says nothing about.
+		const left = chat !== this.conversation;
+		if (outcome.kind === "tooLong" && !this.quiz && !left) {
+			bubble?.remove();
+			this.messagesEl.createDiv({ cls: "lva-msg lva-note", text: t("edit.long") });
+			return false;
+		}
+		if (!left) await this.showEdit(asked, edit, name, lease.stopped && outcome.kind === "failed" ? { kind: "stopped" } : outcome, error);
+		this.updateStatus();
+		this.turnEnded(lease.stopped, outcome.kind === "failed");
+		return true;
+	}
+
+	/** Draws what became of an edit under the line that asked for it, and keeps both with the chat. */
+	private async showEdit(asked: string, edit: SelectionEdit, name: string, outcome: EditOutcome | { kind: "failed" }, error: unknown): Promise<void> {
+		const link = `[[${edit.path.replace(/\.md$/i, "")}|${name.replace(/[[\]|]/g, " ")}]]`;
+		let reply: string;
+		if (outcome.kind === "stopped") reply = t("view.stopped");
+		else if (outcome.kind === "gone") reply = t("edit.gone");
+		else if (outcome.kind === "tooLong") reply = t("edit.long.quiz");
+		else if (outcome.kind === "moved") reply = `${t("edit.moved", { note: name })}\n\n${outcome.text.trim()}`;
+		else reply = t(`edit.${outcome.kind}`, { link });
+		const answer: ChatMessage = { role: "assistant", content: reply, aside: true };
+		const change = outcome.kind === "written" ? this.plugin.undo.latest() : undefined;
+		if (change) answer.changes = [change.id];
+		// Before the drawing, which takes a moment: a message sent meanwhile comes after it.
+		this.conversation.messages.push({ role: "user", content: asked, aside: true }, answer);
+		this.flushAsides();
+		this.saveChat();
+		if (outcome.kind === "failed") this.showError(error);
+		else {
+			const root = this.messagesEl.createDiv({ cls: "lva-msg lva-assistant" });
+			await this.drawFind(root, reply, null);
+			this.offerUndo(root, change);
+			if (outcome.kind === "moved") addAnswerActions(this, root, outcome.text, "");
+		}
+		this.scrollToBottom();
+	}
+
+	/** The button that takes a change back, under the line that tells of it. */
+	private offerUndo(root: HTMLElement, change: ChangeRecord | undefined): void {
+		// (The number alone is not proof: a history file that was reset begins again with 1.)
+		if (change && change.chat === this.conversation.id) undoButton(this.plugin, root.createDiv({ cls: "lva-fixes" }), change, "lva-chip");
 	}
 
 	/**
@@ -2592,8 +2713,11 @@ function fillToolResult(card: HTMLElement, call: ToolCall, result: string, ok: b
 /** An "Undo" button on the card of the call that made `change`; already "Undone" when it was taken back. */
 function addUndoButton(plugin: LocalVaultAgentPlugin, card: HTMLElement, change: ChangeRecord): void {
 	const summary = card.querySelector("summary");
-	if (!summary) return;
-	const btn = summary.createEl("button", { cls: "lva-undo-btn", text: t("view.undo"), attr: { "aria-label": `${t("view.undo")}: ${change.path}` } });
+	if (summary) undoButton(plugin, summary, change, "lva-undo-btn");
+}
+
+function undoButton(plugin: LocalVaultAgentPlugin, parent: HTMLElement, change: ChangeRecord, cls: string): void {
+	const btn = parent.createEl("button", { cls, text: t("view.undo"), attr: { "aria-label": `${t("view.undo")}: ${change.path}` } });
 	const markUndone = () => {
 		btn.disabled = true;
 		btn.setText(t("view.undone"));

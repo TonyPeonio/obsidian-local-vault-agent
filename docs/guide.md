@@ -129,7 +129,20 @@ are left alone. Limit it to the last 30/90/365 days, or turn moving off to keep 
 untouched. Every write is a diff you approve.
 
 **Edit the selected text.** Select a passage, run the command (or `/edit`), type what should
-change. The agent edits exactly that passage; you see a diff of it and nothing else.
+change. You see a diff of exactly that passage, and when the same line is in the note twice, the
+one you selected is the one that changes. The model is sent the passage, a little of the text
+around it, your instruction, and your conventions and extra instructions. It gets no tools and no
+outline of the vault, so it is quick on a slow computer too. The chat keeps a line about what happened, with an *Undo* button; the model does not
+read that line later. A few things to know:
+
+- You can go on writing in the note while the model works. If the passage itself is changed before
+  the new text comes, nothing is written, and the chat shows the new text to copy.
+- A new text that was cut off, because it was too long for the model, is not offered at all.
+- A passage too long for one short request is given to the whole assistant instead, as any other
+  message is. That takes longer and ends in a diff too.
+- In reading view nothing can be edited: switch to editing first, and select the text there.
+- *Approve all in this chat* does not cover these edits: each one shows its diff, unless the setting
+  that writes changes without asking is on.
 
 **Vault suggestions.** *Suggest vault improvements* (`/garden`) reads the whole vault in under a
 second, without the model, and reports in the chat: broken links, daily inboxes that filled up,
@@ -541,7 +554,7 @@ said in your recorded lectures, with Lecture Companion), `/garden`,
 `/garden-forget`, `/garden-restore`, `/garden-checks` (which checks of `/garden` are on),
 `/check` (the checks of `/garden` for the open note only), `/concepts`, `/related` (the notes
 closest to the open note), `/history`, `/review`, `/undo`, `/undo-all`, `/new`, `/prompts`, `/chats` and `/help`. These ask the chat model
-and are as slow as a reply: `/reformat`, `/summarize`, `/edit`, `/daily`, `/quiz` and `/gists` (which
+and are as slow as a reply: `/reformat`, `/summarize`, `/edit` (quicker, when the passage is short), `/daily`, `/quiz` and `/gists` (which
 works through every note in the background). `/index` uses the embedding model, in the background.
 `/help` shows the same three groups; its answer is a message of the chat like any other, saved with
 it and still there after a restart. A mistyped command (`/gardn`) is answered by the plugin itself

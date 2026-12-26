@@ -1,3 +1,5 @@
+import type { SelectionEdit } from "./edit-selection";
+
 /**
  * Messages sent while the model is busy. They used to be dropped without a word; now they wait
  * here, in the order they were sent, and go out one by one when the running turn has ended. Stop
@@ -14,6 +16,8 @@ export interface QueuedMessage {
 	images: string[];
 	/** "Look further" under a quick answer: sent to the whole assistant. */
 	thorough?: boolean;
+	/** An edit of selected text, with its place in the note. `text` asks the whole assistant for the same, and is what goes back into the message box. */
+	edit?: SelectionEdit;
 }
 
 export class MessageQueue {
@@ -29,8 +33,8 @@ export class MessageQueue {
 		return this.items;
 	}
 
-	add(text: string, attach = true, images: string[] = [], thorough = false): QueuedMessage {
-		const item: QueuedMessage = { id: this.nextId++, text, attach, images, ...(thorough ? { thorough } : {}) };
+	add(text: string, attach = true, images: string[] = [], thorough = false, edit?: SelectionEdit): QueuedMessage {
+		const item: QueuedMessage = { id: this.nextId++, text, attach, images, ...(thorough ? { thorough } : {}), ...(edit ? { edit } : {}) };
 		this.items.push(item);
 		return item;
 	}

@@ -1,0 +1,239 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { t } from "../../src/i18n";
+import { change, control, settle, startPlugin, stopPlugin, until, type Reply, type StartOptions, type Started } from "./app";
+import { Menu } from "./obsidian";
+
+/** Editing the selected text on the whole plugin: select, say what is to change, see the diff, approve, take it back. */
+
+afterEach(stopPlugin);
+
+const NOTE = "Ideas/Plan.md";
+const LINK = "Plan";
+const TEXT = "# Plan\n\n- [ ] call\n- [ ] pay\n- [ ] call\n";
+const user = (p: Started, i = 0): string => p.server.chats[i].messages.at(-1).content;
+
+/** Selects in the note and gives the instruction, as far as the "Edit" button. The second "- [ ] call" is selected unless `text` is given. */
+async function edit(p: Started, instruction: string, text?: string): Promise<void> {
+	const view = p.app.open(NOTE, text ?? "- [ ] call\n");
+	if (text === undefined) view.editor.selectAt(TEXT.lastIndexOf("- [ ] call"), "- [ ] call\n".length);
+	p.run("edit-selection");
+	const dialog = await p.dialogWith("Edit the selected text");
+	change(control(dialog.modalEl, "Instruction"), instruction);
+	await p.click("Edit");
+}
+async function start(replies: Reply[], opts: StartOptions = {}): Promise<Started> {
+	const p = await startPlugin({ notes: { [NOTE]: TEXT }, ...opts });
+	p.server.replies = replies;
+	return p;
+}
+
+describe("editing the selected text", () => {
+	it("asks once and without tools, shows a diff, and changes the line that was selected and not its twin", async () => {
+		const p = await start([{ content: "<passage>- [x] call</passage>" }]);
+		await edit(p, "is done");
+		const diff = await p.dialogWith("+1 −1");
+		expect(p.app.text(NOTE)).toBe(TEXT);
+		await p.click(t("approve.approve"));
+		await until("the line about it", () => p.bubbles.includes(t("edit.written", { link: LINK })));
+		expect(diff.modalEl.textContent).toContain(t("edit.summary", { path: NOTE }));
+		expect(p.app.text(NOTE)).toBe("# Plan\n\n- [ ] call\n- [ ] pay\n- [x] call\n");
+		expect(p.bubbles[0]).toBe(t("edit.asked", { text: "- [ ] call", note: "Plan", instruction: "is done" }));
+		expect(p.server.chats).toHaveLength(1);
+		expect(p.server.chats[0].tools).toBeUndefined();
+		expect(JSON.stringify(p.server.chats[0].messages).length).toBeLessThan(3000);
+		expect(p.running).toBe(false);
+	});
+
+	it("is taken back with the button under it, which is there again after a restart", async () => {
+		const p = await start([{ content: "BETA" }]);
+		await edit(p, "in capitals", "pay");
+		await p.dialogWith("+1 −1");
+		await p.click(t("approve.approve"));
+		await until("the button", () => p.buttons(p.panel).includes(t("view.undo")));
+		// The chat as it was saved, drawn anew.
+		const view = await p.chat();
+		const { messages } = await until("the chat to be saved", () => p.stored("chat.json"));
+		(view as any).messagesEl.empty();
+		await (view as any).renderHistory(messages);
+		expect(p.bubbles).toEqual([t("edit.asked", { text: "pay", note: "Plan", instruction: "in capitals" }), t("edit.written", { link: LINK })]);
+		await p.click(t("view.undo"));
+		await p.dialogWith("+1 −1");
+		await p.click(t("approve.approve"));
+		await until("the note as it was", () => p.app.text(NOTE) === TEXT);
+	});
+
+	it("writes nothing when the diff is rejected", async () => {
+		const p = await start([{ content: "PAY" }]);
+		await edit(p, "in capitals", "pay");
+		await p.dialogWith("+1 −1");
+		await p.click(t("approve.reject"));
+		await until("the line about it", () => p.bubbles.includes(t("edit.rejected", { link: LINK })));
+		expect(p.app.text(NOTE)).toBe(TEXT);
+		expect(p.stored("history.json")).toBeNull();
+	});
+
+	it("is no part of the conversation the model reads", async () => {
+		const p = await start([{ content: "PAY" }, { content: "Hello." }]);
+		await edit(p, "in capitals", "pay");
+		await p.dialogWith("+1 −1");
+		await p.click(t("approve.approve"));
+		await until("the line about it", () => p.bubbles.includes(t("edit.written", { link: LINK })));
+		await p.ask("Good morning");
+		await until("the answer", () => p.bubbles.includes("Hello."));
+		expect(JSON.stringify(p.server.chats[1].messages)).not.toContain("in capitals");
+	});
+
+	it("goes on when the note is written in meanwhile, and has what was typed a moment ago", async () => {
+		let go = () => {};
+		const p = await start([{ content: "<passage>- [x] call</passage>", wait: new Promise<void>((r) => (go = r)) }]);
+		await edit(p, "is done");
+		await until("the request", () => p.server.chats.length === 1);
+		// Typed, and not yet in the file: Obsidian saves after a pause.
+		p.app.open(NOTE).typed = `First line\n${TEXT}Last line\n`;
+		go();
+		await p.dialogWith("+1 −1");
+		await p.click(t("approve.approve"));
+		await until("the line about it", () => p.bubbles.includes(t("edit.written", { link: LINK })));
+		expect(p.app.text(NOTE)).toBe("First line\n# Plan\n\n- [ ] call\n- [ ] pay\n- [x] call\nLast line\n");
+	});
+
+	it("leaves the note alone when the text itself was changed meanwhile, and shows the new text", async () => {
+		let go = () => {};
+		const p = await start([{ content: "<passage>PAY **now**</passage>", wait: new Promise<void>((r) => (go = r)) }]);
+		await edit(p, "in capitals", "pay");
+		await until("the request", () => p.server.chats.length === 1);
+		p.app.edit(NOTE, "synced\n");
+		go();
+		await until("the line about it", () => p.bubbles.some((b) => b.startsWith(t("edit.moved", { note: "Plan" }))));
+		expect(p.bubbles.at(-1)).toContain("PAY");
+		// Copied as it was written, and not as it is drawn.
+		expect(p.panel.querySelector(`button[aria-label="${t("view.copy")}"]`)).not.toBeNull();
+		expect(p.dialog).toBeNull();
+		expect(p.app.text(NOTE)).toBe("synced\n");
+	});
+
+	it("offers nothing that was cut off at the length limit", async () => {
+		const p = await start([{ content: "<passage>PA", cut: true }]);
+		await edit(p, "in capitals", "pay");
+		await until("the line about it", () => p.bubbles.includes(t("edit.cut", { link: LINK })));
+		expect(p.dialog).toBeNull();
+		expect(p.app.text(NOTE)).toBe(TEXT);
+	});
+
+	it("is stopped with the Stop button", async () => {
+		const p = await start([{ content: "<passage>PAY and more</passage>", wait: new Promise(() => {}) }]);
+		await edit(p, "in capitals", "pay");
+		await until("the request", () => p.server.chats.length === 1);
+		expect(p.running).toBe(true);
+		p.panel.querySelector<HTMLButtonElement>(".lva-send")!.click();
+		await until("the line about it", () => p.bubbles.includes(t("view.stopped")));
+		expect(p.running).toBe(false);
+		expect(p.dialog).toBeNull();
+		expect(p.app.text(NOTE)).toBe(TEXT);
+	});
+
+	it("says in the chat when the model cannot be asked, and frees it", async () => {
+		const p = await start([{ error: "model is broken", status: 500 }, { content: "PAY" }]);
+		await edit(p, "in capitals", "pay");
+		await until("the error", () => p.panel.querySelector(".lva-error")?.textContent?.includes("model is broken"));
+		await edit(p, "in capitals", "pay");
+		await p.dialogWith("+1 −1");
+	});
+
+	it("waits while an answer is written, and a second edit waits for the first", async () => {
+		let go = () => {};
+		const p = await start([{ content: "An answer, written slowly.", wait: new Promise<void>((r) => (go = r)) }, { content: "<passage>- [x] call</passage>" }, { content: "PAY" }]);
+		await p.ask("Good morning");
+		await until("the request", () => p.server.chats.length === 1);
+		await edit(p, "is done");
+		await edit(p, "in capitals", "pay");
+		await until("both to wait", () => p.panel.querySelectorAll(".lva-queued").length === 2);
+		go();
+		await p.dialogWith("- [x] call");
+		expect(p.server.chats).toHaveLength(2);
+		await p.click(t("approve.approve"));
+		await p.dialogWith("PAY");
+		await p.click(t("approve.approve"));
+		await until("both", () => p.app.text(NOTE) === "# Plan\n\n- [ ] call\n- [ ] PAY\n- [x] call\n");
+	});
+
+	it("says nothing in a new chat that was begun meanwhile", async () => {
+		const p = await start([{ content: "<passage>PAY and more</passage>", wait: new Promise(() => {}) }]);
+		await edit(p, "in capitals", "pay");
+		await until("the request", () => p.server.chats.length === 1);
+		await p.click(t("view.newChat"));
+		await until("the end", () => !p.running);
+		await settle();
+		expect(p.bubbles).toEqual([]);
+	});
+
+	it("is not taken for an answer while a quiz is running", async () => {
+		const p = await start(
+			[
+				{ content: JSON.stringify({ questions: [{ question: "What is the sign of a converging lens's focal length?", answer: "Positive", source: "Optics/Lenses.md", quote: "A converging lens has a positive focal length" }] }) },
+				{ content: "PAY" },
+				{ content: JSON.stringify({ verdict: "correct", feedback: "Right." }) },
+			],
+			{ notes: { [NOTE]: TEXT, "Optics/Lenses.md": "# Lenses\n\nA converging lens has a positive focal length, measured in metres from the lens to the focal point.\n" } },
+		);
+		await (await p.chat()).startQuiz("Quiz me on Optics", 1);
+		await until("the question", () => p.bubbles.some((b) => b.includes("sign of a converging")));
+		await edit(p, "in capitals", "pay");
+		await p.dialogWith("+1 −1");
+		await p.click(t("approve.approve"));
+		await until("the line about it", () => p.bubbles.includes(t("edit.written", { link: LINK })));
+		// And the quiz goes on where it was.
+		await p.ask("positive");
+		await until("the grade", () => p.bubbles.some((b) => b.includes("Right.")));
+		expect(p.server.chats).toHaveLength(3);
+	});
+
+	it("is done by the whole assistant when the text does not fit into one short request", async () => {
+		const long = "word ".repeat(6000).trim();
+		const p = await start([{ content: "Done." }], { notes: { [NOTE]: long }, settings: { numCtx: 16384 } });
+		await edit(p, "in capitals", long);
+		await until("the answer", () => p.bubbles.includes("Done."));
+		expect(p.panel.textContent).toContain(t("edit.long"));
+		expect(user(p)).toContain("Call edit_note once");
+		expect(p.bubbles).toHaveLength(2);
+	});
+
+	it("takes the place from the editor that was clicked in", async () => {
+		const p = await start([{ content: "<passage>- [x] call</passage>" }]);
+		const view = p.app.open(NOTE);
+		view.editor.selectAt(TEXT.lastIndexOf("- [ ] call"), "- [ ] call".length);
+		const menu = new Menu();
+		p.app.workspace.trigger("editor-menu", menu, view.editor, view);
+		const entries = menu.items.flatMap((i) => (i.submenu ? i.submenu.items : [i]));
+		entries.find((i) => i.title.endsWith(t("menu.editSelection")))!.click();
+		const dialog = await p.dialogWith("Edit the selected text");
+		change(control(dialog.modalEl, "Instruction"), "is done");
+		await p.click("Edit");
+		await p.dialogWith("+1 −1");
+		await p.click(t("approve.approve"));
+		await until("the change", () => p.app.text(NOTE) === "# Plan\n\n- [ ] call\n- [ ] pay\n- [x] call\n");
+	});
+
+	it("does nothing in reading view, where what is seen as selected is not what the editor has", async () => {
+		const p = await start([]);
+		await p.chat();
+		p.app.open(NOTE, "pay").mode = "preview";
+		await p.ask("/edit");
+		await until("the notice", () => p.notices.includes(t("edit.reading")));
+		expect(p.dialog).toBeNull();
+	});
+
+	it("sends nothing of a note whose folder was excluded while the edit waited", async () => {
+		let go = () => {};
+		const p = await start([{ content: "An answer, written slowly.", wait: new Promise<void>((r) => (go = r)) }]);
+		await p.ask("Good morning");
+		await until("the request", () => p.server.chats.length === 1);
+		await edit(p, "in capitals", "pay");
+		await until("it to wait", () => p.panel.querySelector(".lva-queued"));
+		p.plugin.settings.excludedFolders = ["Ideas"];
+		await p.plugin.saveSettings();
+		go();
+		await until("the line about it", () => p.bubbles.includes(t("edit.gone")));
+		expect(p.server.chats).toHaveLength(1);
+	});
+});

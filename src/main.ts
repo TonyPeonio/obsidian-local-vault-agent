@@ -1,4 +1,4 @@
-import { FileSystemAdapter, MarkdownView, Notice, Platform, Plugin, TFile, WorkspaceLeaf, apiVersion, getLinkpath, loadPdfJs, moment, normalizePath, requestUrl } from "obsidian";
+import { FileSystemAdapter, MarkdownView, Notice, Platform, Plugin, TFile, WorkspaceLeaf, apiVersion, getLinkpath, loadPdfJs, moment, normalizePath, requestUrl, type Editor } from "obsidian";
 import { Agent, type AgentConfig } from "./agent";
 import { ApprovalModal } from "./approval-modal";
 import { BusyGate } from "./busy";
@@ -42,6 +42,8 @@ import { effectiveContext } from "./openai";
 import { InstructionModal, ProcessDailyModal } from "./prompt-modals";
 import { applyConceptLinks, conceptNames, isConceptNote, suggestConcepts } from "./concepts";
 import { ConceptModal, HistoryModal, QuizModal } from "./feature-modals";
+import { runEdit, type EditOutcome, type EditProgress } from "./edit-run";
+import { selectedText, type SelectionEdit } from "./edit-selection";
 import { DEFAULT_PROMPTS_FOLDER, examplePrompts, fillPrompt, ownPrompts, promptUses, type Missing, type OwnPrompt } from "./own-prompts";
 import { PastChats, parseChat, slimMessages, type SavedChat } from "./past-chats";
 import { PastChatsModal } from "./past-chats-modal";
@@ -326,10 +328,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 				await this.loadDailyNoteSettings();
 				return this.dailyNoteForAgent();
 			},
-			readConventions: async () => {
-				const path = this.vault.resolve(this.settings.conventionsNote);
-				return path ? this.vault.read(path) : null;
-			},
+			readConventions: () => this.readConventions(),
 		});
 
 		this.registerView(VIEW_TYPE, (leaf) => new AgentView(leaf, this));
@@ -543,7 +542,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 				summarize: (path) => void this.summarizeNote(path),
 				checkFolder: (path) => void this.checkFolder(path),
 				askSelection: (selection, path) => void this.askAboutSelection(selection, path),
-				editSelection: (selection, path) => void this.editSelection(null, { selection, path }),
+				editSelection: (selection, path, editor) => void this.editSelection(null, { selection, path, editor }),
 			},
 			!Platform.isMobile,
 		);
@@ -1018,27 +1017,64 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	}
 
 	/**
-	 * Asks for an instruction and has the agent rewrite the selected text (command and /edit).
+	 * Asks for an instruction and has the model rewrite the selected text (command and /edit).
 	 * `from` is the selection and its note when they are known already: the editor's right-click
 	 * menu acts on the editor that was clicked in.
 	 */
-	async editSelection(view?: AgentView | null, from?: { selection: string; path: string | undefined }): Promise<void> {
+	async editSelection(view?: AgentView | null, from?: { selection: string; path: string | undefined; editor?: Editor }): Promise<void> {
 		const editorView = from ? null : this.activeEditorView();
-		const selection = from ? from.selection : (editorView?.editor.getSelection() ?? "");
+		const editor = from ? from.editor : editorView?.editor;
+		const selection = from ? from.selection : (editor?.getSelection() ?? "");
 		const file = from ? (from.path === undefined ? null : { path: from.path }) : editorView?.file;
 		// Only a note is edited this way: the model's edit goes to a markdown file, and an editor that
 		// is not a note's (a card on a canvas) has none.
+		if (file && isNotePath(file.path) && editorView && this.readingView(editorView)) return;
 		if (!file || !isNotePath(file.path) || !selection.trim()) {
 			new Notice("Select some text in a note first.");
 			return;
 		}
 		if (this.stopsOnExcluded(file.path)) return;
+		// Where it stands is known now: while the instruction is typed and the model writes, the note may change.
+		const place = editor ? selectedText(editor, file.path, selection) : null;
 		const modal = new InstructionModal(this.app, selection);
 		modal.open();
 		const instruction = await modal.result;
 		if (!instruction) return;
 		const target = view ?? (await this.activateView());
-		await target?.send(editSelectionPrompt(file.path, selection, instruction));
+		await target?.send(editSelectionPrompt(file.path, selection, instruction), true, place ? { ...place, instruction } : undefined);
+	}
+
+	/** In reading view the editor behind the page still has what was selected in it before, which is not what is seen. True when a notice said so. */
+	private readingView(view: MarkdownView): boolean {
+		if (view.getMode() !== "preview") return false;
+		new Notice(t("edit.reading"), 8000);
+		return true;
+	}
+
+	/** One edit of the selected text, for the chat that shows it: one short request, then the diff (see edit-run.ts). The caller holds the gate. */
+	async editPassage(edit: SelectionEdit, signal: AbortSignal, on: EditProgress, chat: string, turn: number): Promise<EditOutcome> {
+		await this.agent.makeWay();
+		return runEdit(
+			{
+				client: this.client,
+				getConfig: () => this.agentConfig(),
+				readConventions: () => this.readConventions(),
+				readNote: async (path) => {
+					if (!this.vault.exists(path)) return null;
+					await this.saveTyped(path);
+					return this.vault.read(path);
+				},
+				write: (path, before, after) => this.writeWithApproval({ tool: "edit_note", path, before, after, summary: t("edit.summary", { path }) }, chat, turn),
+			},
+			edit,
+			signal,
+			on,
+		);
+	}
+
+	/** Has Obsidian save what was typed into an open note a moment ago, which it does by itself only after a pause: the file would not have it yet. */
+	private async saveTyped(path: string): Promise<void> {
+		for (const { view } of this.app.workspace.getLeavesOfType("markdown")) if (view instanceof MarkdownView && view.file?.path === path) await view.save();
 	}
 
 	/** Asks for options and runs the daily-notes distillation (command and /daily). */
@@ -2461,6 +2497,11 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	 */
 	numCtx(): number {
 		return effectiveContext(this.settings.numCtx, this.client.knownContext(this.settings.model));
+	}
+
+	private async readConventions(): Promise<string | null> {
+		const path = this.vault.resolve(this.settings.conventionsNote);
+		return path ? this.vault.read(path) : null;
 	}
 
 	agentConfig(): AgentConfig {

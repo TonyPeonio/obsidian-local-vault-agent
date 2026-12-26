@@ -68,7 +68,7 @@ function standIn(active: string | null, selection = "") {
 		settings: { excludedFolders: ["Private"], conceptFolders: ["Concepts"], semanticSearch: false },
 		vault: { listNotes: () => [], getMetadata: () => ({ tags: [], links: [], backlinks: [], headings: [], frontmatter: {} }) },
 		activateView: async () => view,
-		activeEditorView: () => (active ? { file: file(active), editor: { getSelection: () => selection } } : null),
+		activeEditorView: () => (active ? { file: file(active), getMode: () => "source", editor: { getSelection: () => selection, getValue: () => selection, getCursor: () => 0, posToOffset: () => 0 } } : null),
 		writeWithApproval: async (req: { path: string }) => (writes.push(req.path), true),
 	});
 	return { p, reads, writes, sent, prefilled };

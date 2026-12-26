@@ -342,7 +342,9 @@ export class FakeApp {
 		let leaf = this.leaves.find((l) => l.view instanceof MarkdownView && l.view.file === file);
 		if (!leaf) {
 			leaf = this.addLeaf();
-			leaf.view = new MarkdownView(file, new FakeEditor(() => this.text(file.path) ?? "", (text) => this.write(file.path, text)));
+			const write = (text: string) => this.write(file.path, text);
+			const view: MarkdownView = new MarkdownView(file, new FakeEditor(() => view.typed ?? this.text(file.path) ?? "", write), write);
+			leaf.view = view;
 		}
 		this.recent = this.focused = leaf;
 		leaf.view.editor.select(selection);
@@ -368,8 +370,8 @@ export class FakeApp {
 	}
 }
 
-/** One scripted reply of the model. `wait` holds it back after its first words until the promise is settled. */
-export type Reply = ({ content: string; thinking?: string } | { tool: string; args: Record<string, unknown> } | { tools: { tool: string; args: Record<string, unknown> }[] } | { error: string; status?: number }) & { wait?: Promise<unknown> };
+/** One scripted reply of the model. `wait` holds it back after its first words until the promise is settled; `cut`: it ends at the length limit. */
+export type Reply = ({ content: string; thinking?: string; cut?: boolean } | { tool: string; args: Record<string, unknown> } | { tools: { tool: string; args: Record<string, unknown> }[] } | { error: string; status?: number }) & { wait?: Promise<unknown> };
 
 /** A model server that speaks Ollama's protocol, plays `replies` one after the other and records what it was asked. */
 export class FakeServer {
@@ -429,7 +431,7 @@ export class FakeServer {
 				: "tool" in reply
 					? [{ message: { content: "", tool_calls: [toolCall(reply)] } }]
 					: [...(reply.thinking ? [{ message: { content: "", thinking: reply.thinking } }] : []), ...(reply.content.match(/.{1,12}/gs) ?? []).map((content) => ({ message: { content } }))];
-		return stream([...chunks, end], reply.wait, init.signal);
+		return stream([...chunks, "cut" in reply && reply.cut ? { ...end, done_reason: "length" } : end], reply.wait, init.signal);
 	};
 
 	private next(sent: unknown): { reply: Reply } {

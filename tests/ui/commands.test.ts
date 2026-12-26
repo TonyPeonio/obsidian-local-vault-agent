@@ -203,15 +203,15 @@ describe("commands that ask the model", () => {
 		expect(asked[1]).toContain(`Reformat the note "${NOTE}"`);
 	});
 
-	it("'Edit the selected text' asks what to do, then sends the text and the instruction", async () => {
+	it("'Edit the selected text' asks what to do, sends the text and the instruction, and shows what comes back as a diff", async () => {
 		const p = await startPlugin({ notes: { [NOTE]: "alpha beta gamma\n" } });
 		p.app.open(NOTE, "beta");
-		p.server.replies = [{ content: "Done." }];
+		p.server.replies = [{ content: "BETA" }];
 		p.run("edit-selection");
 		const dialog = await p.dialogWith("Edit the selected text");
 		change(control(dialog.modalEl, "Instruction"), "in capitals");
 		await p.click("Edit");
-		await until("the answer", () => p.bubbles.includes("Done."));
+		expect((await p.dialogWith("+1 −1")).modalEl.textContent).toContain("alpha BETA gamma");
 		const sent = JSON.stringify(p.server.chats[0].messages);
 		expect(sent).toContain("in capitals");
 		expect(sent).toContain("beta");
