@@ -121,12 +121,16 @@ describe("answers that are not as expected", () => {
 
 	it("a download tells how far it is, and what went wrong", async () => {
 		const seen: unknown[] = [];
-		const c = client(() => new Response('{"status":"pulling manifest"}\n{"status":"pulling","total":10,"completed":4}\n{"status":"pulling","total":10,"completed":12}\n{"total":10}\n'));
+		const c = client(() => new Response('{"status":"pulling manifest"}\n{"status":"pulling","total":10,"completed":4}\n{"status":"pulling","total":10,"completed":12}\n{"total":10}\n{"status":"success"}\n'));
 		await c.pull("m", (...a) => seen.push(a));
-		expect(seen).toEqual([[null, "pulling manifest"], [0.4, "pulling", { done: 4, total: 10 }], [1, "pulling", { done: 12, total: 10 }], [0, "", { done: 0, total: 10 }]]);
+		expect(seen).toEqual([[null, "pulling manifest"], [0.4, "pulling", { done: 4, total: 10 }], [1, "pulling", { done: 12, total: 10 }], [0, "", { done: 0, total: 10 }], [null, "success"]]);
 		await expect(client(() => new Response('{"error":"file does not exist"}\n')).pull("m", () => {})).rejects.toThrow("file does not exist");
 		await expect(client(() => json({ error: "no space" }, 500)).pull("m", () => {})).rejects.toMatchObject({ message: "no space", status: 500 });
 		await expect(client(() => json({}), { openai: true }).pull("m", () => {})).rejects.toThrow(/Ollama only/);
+	});
+
+	it("a download that ends without Ollama's last word is not taken for a whole one", async () => {
+		for (const text of ['{"status":"pulling","total":100,"completed":45}\n', '{"status":"pulling","total":100,"completed":100}\n{"status":"writing manifest"}\n', ""]) await expect(client(() => new Response(text)).pull("m", () => {}), text).rejects.toThrow("ended before it was complete");
 	});
 });
 

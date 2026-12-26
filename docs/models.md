@@ -14,8 +14,11 @@
    button for all that is missing, *Set everything up*, with the size of the download on it.
    Each step also has its own button, and a model you already have that can do the job is offered
    beside the download. The download shows how far it is and can be cancelled; what has arrived is
-   kept, and the next try goes on from there. You can close the checklist meanwhile: a notice
-   says when the model is ready. It is also the command **Setup checklist**.
+   kept, and the next try goes on from there. (Ollama keeps it until it is started again; it can
+   then clear what was not finished.) When a download breaks off, its step says why until you try
+   again. You can close the checklist meanwhile: a notice says when the model is ready, or that the
+   download broke off, and stays until you click it. The checklist is also the command
+   **Setup checklist**.
 3. Click **Try it on sample notes**: it creates a small folder (`Local Vault Agent sample`, five
    linked notes: a project with a decision in it, a person, a lecture with a timestamped
    transcript, a daily note) and shows three questions to click. You get a cited answer about

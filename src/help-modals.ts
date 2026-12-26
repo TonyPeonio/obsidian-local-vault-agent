@@ -2,6 +2,7 @@ import { App, Modal, Notice, Setting } from "obsidian";
 import { t } from "./i18n";
 import { issueUrl, withChatSection, withDescription } from "./report";
 import type { FoundServer } from "./find-servers";
+import { failedText, needsNewerOllama, type FailedDownload } from "./model-download";
 import { OLLAMA_DOWNLOAD_URL, RECOMMENDED, downloadSize, formatProgress, setupComplete, setupPlan, type MachineTier, type SetupFix, type SetupStep } from "./setup";
 
 /**
@@ -124,6 +125,8 @@ export interface SetupActions {
 	/** Two things that need no model, for whoever has none yet. */
 	checkVault(): void;
 	findPassage(): void;
+	/** A notice that stays until it is clicked, with the way back to this checklist: for whoever closed it and went away. */
+	tell(text: string): void;
 }
 
 /** How often the open checklist looks again by itself while the server is missing or the index is being built. */
@@ -159,6 +162,8 @@ export class SetupModal extends Modal {
 	private busy = false;
 	/** What the last press of "Set up for a slow machine" or "Put it back" changed, one line each. */
 	private slowResult: string[] = [];
+	/** The download that broke off, shown in the row of its step until the next try. */
+	private failed: FailedDownload | null = null;
 	private closed = false;
 	private timer = 0;
 	/** Every evaluation has a number: an answer that comes after a newer question is dropped. */
@@ -227,7 +232,9 @@ export class SetupModal extends Modal {
 		if (plan.length > 0) {
 			const size = downloadSize(plan.flatMap((f) => (f.kind === "pull" ? [f.model] : [])));
 			const all = this.listEl.createDiv({ cls: "lva-setup-all" });
-			const btn = all.createEl("button", { cls: "mod-cta", text: size ? t("setup.all.size", { size }) : t("setup.all") });
+			// Of a download that broke off, a part is there already: the full size would be too much.
+			const begun = plan.some((f) => f.kind === "pull" && f.model === this.failed?.model);
+			const btn = all.createEl("button", { cls: "mod-cta", text: size && !begun ? t("setup.all.size", { size }) : t("setup.all") });
 			const progress = all.createDiv({ cls: "lva-setup-detail" });
 			btn.addEventListener("click", () => void this.runFixes(plan, btn, progress));
 		}
@@ -238,13 +245,17 @@ export class SetupModal extends Modal {
 			row.createSpan({ cls: "lva-setup-icon", text: icon, attr: { "aria-hidden": "true" } });
 			const text = row.createDiv({ cls: "lva-setup-text" });
 			text.createDiv({ cls: "lva-setup-name", text: names[step.id] });
-			const detail = text.createDiv({ cls: "lva-setup-detail", text: step.detail });
-			row.setAttribute("aria-label", `${names[step.id]}: ${step.state}. ${step.detail}`);
+			const failed = this.failedAt(step);
+			const said = failed ? failedText(failed) : step.detail;
+			const detail = text.createDiv({ cls: "lva-setup-detail", text: said });
+			row.setAttribute("aria-label", `${names[step.id]}: ${step.state}. ${said}`);
 			if (!step.fix) continue;
 			const buttons = row.createDiv({ cls: "lva-setup-buttons" });
-			for (const fix of step.alt ? [step.fix, step.alt] : [step.fix]) {
+			const old = failed !== null && needsNewerOllama(failed.error);
+			const fixes: SetupFix[] = [...(old ? [{ kind: "getOllama" } as const] : []), step.fix, ...(step.alt ? [step.alt] : [])];
+			for (const fix of fixes) {
 				// One prominent button at a time: with "Set everything up" above, the steps' own are the quiet ones.
-				const btn = buttons.createEl("button", { text: fixLabel(fix), cls: step.state === "missing" && fix === step.fix && plan.length === 0 ? "mod-cta" : "" });
+				const btn = buttons.createEl("button", { text: failed && !old && fix === step.fix ? t("setup.goOn") : fixLabel(fix), cls: step.state === "missing" && fix === fixes[0] && plan.length === 0 ? "mod-cta" : "" });
 				btn.addEventListener("click", () => void this.runFixes([fix], btn, detail));
 			}
 		}
@@ -266,6 +277,13 @@ export class SetupModal extends Modal {
 		}
 	}
 
+	/** The download that broke off, when this is the step it was for and it is still the one to make (or the server is gone). */
+	private failedAt(step: SetupStep): FailedDownload | null {
+		const f = this.failed;
+		if (!f || f.role !== step.id || step.state === "ok") return null;
+		return !step.fix || (step.fix.kind === "pull" && step.fix.model === f.model) ? f : null;
+	}
+
 	/** Runs one fix, or all of them in order; `detail` is where their progress is written. The first that fails ends it. */
 	private async runFixes(fixes: SetupFix[], btn: HTMLButtonElement, detail: HTMLElement): Promise<void> {
 		if (this.busy) return;
@@ -278,7 +296,8 @@ export class SetupModal extends Modal {
 				if (!(await this.runFix(fix, btn, detail))) return;
 			}
 		} catch (err) {
-			new Notice((err as Error).message, 10000);
+			if (this.closed && this.failed) this.actions.tell(`Local Vault Agent: ${failedText(this.failed)}`);
+			else new Notice((err as Error).message, 10000);
 		} finally {
 			this.busy = false;
 		}
@@ -290,20 +309,22 @@ export class SetupModal extends Modal {
 		switch (fix.kind) {
 			case "pull": {
 				const download = new AbortController();
+				this.failed = null;
 				const cancel = btn.parentElement?.createEl("button", { text: t("setup.cancel") });
 				cancel?.addEventListener("click", () => download.abort());
 				try {
 					await this.actions.pull(fix.model, (f, status, bytes) => detail.setText(t("setup.pulling", { model: fix.model, pct: formatProgress(f, status, bytes) })), download.signal);
 				} catch (err) {
-					if (!download.signal.aborted) throw err;
-					throw new Error(t("setup.cancelled"));
+					if (download.signal.aborted) throw new Error(t("setup.cancelled"));
+					this.failed = { model: fix.model, role: fix.role, error: (err as Error).message };
+					throw err;
 				} finally {
 					cancel?.remove();
 				}
 				// The role comes from the step that offered the download, never from the model's name (bge-m3 has no "embed" in it).
 				await this.actions.use(fix.model, fix.role);
 				// The download goes on when the dialog is closed; whoever closed it is told when it is there.
-				if (this.closed && fix.role === "chat") new Notice(t("setup.ready", { model: fix.model }), 10000);
+				if (this.closed && fix.role === "chat") this.actions.tell(t("setup.ready", { model: fix.model }));
 				return true;
 			}
 			case "use":

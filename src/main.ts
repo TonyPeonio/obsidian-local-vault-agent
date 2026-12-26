@@ -1770,7 +1770,20 @@ export default class LocalVaultAgentPlugin extends Plugin {
 				setting?.openTabById(this.manifest.id);
 			},
 			trySample: () => this.trySample(),
+			tell: (text) => this.tellAboutSetup(text),
 		}).open();
+	}
+
+	/** How a download ended, for whoever closed the checklist and may be away for hours: the notice stays until it is clicked. */
+	private tellAboutSetup(text: string): void {
+		const frag = createFragment();
+		frag.createSpan({ text: `${text} ` });
+		const setup = frag.createEl("a", { text: t("cmd.setup"), href: "#" });
+		setup.addEventListener("click", (e) => {
+			e.preventDefault();
+			this.openSetup();
+		});
+		new Notice(frag, 0);
 	}
 
 	/**

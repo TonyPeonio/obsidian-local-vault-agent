@@ -121,6 +121,16 @@ describe("the setup checklist, with its actions", () => {
 		expect(p.server.requests.filter((r) => r.includes("/api/pull"))).toHaveLength(2);
 	});
 
+	it("a download that ends after it was closed is told in a notice that stays, with the way back", async () => {
+		const p = await open({ server: { models: [] }, settings: { model: "qwen3.5:9b" } });
+		(await until("the button", () => Array.from(p.dialog!.modalEl.querySelectorAll<HTMLButtonElement>(".lva-setup-step button")).find((b) => b.textContent?.startsWith("Download")))).click();
+		p.dialog!.close();
+		const notice = await until("the notice", () => Notice.shown.find((n) => n.text.includes("is downloaded and ready")));
+		expect(notice.duration).toBe(0);
+		notice.el.querySelector("a")!.click();
+		await p.dialogWith(t("setup.title"));
+	});
+
 	it("goes to a chat without the model from there: the vault check, and /find", async () => {
 		const p = await open({ server: { down: true } });
 		await p.click(t("setup.noModel.garden"));
