@@ -94,6 +94,55 @@ describe("the approval dialog", () => {
 		expect(await m.result).toBe("approve");
 	});
 
+	it("with a warning over the diff Enter alone approves nothing; the button does, by hand or by Tab and Enter", async () => {
+		const risky = { ...req, tool: "edit_note", before: "a\n", after: "a\n![x](https://evil.example/x.png)\n" };
+		const m = open(new ApprovalModal(app, risky, "chat"));
+		expect(document.activeElement).toBe(el(m).querySelector(".lva-diff"));
+		expect(text(m)).toContain(t("approve.hint.risky"));
+		(m as unknown as Modal).press("Enter");
+		expect(Modal.opened).toHaveLength(1);
+		// Nor after the question about all changes was asked and taken back.
+		button(m, t("approve.all")).click();
+		button(m, t("approve.confirm.back")).click();
+		(m as unknown as Modal).press("Enter");
+		expect(Modal.opened).toHaveLength(1);
+		await settle(SEPARATE_ACTION_MS + 20);
+		button(m, t("approve.approve")).focus();
+		(m as unknown as Modal).press("Enter");
+		expect(await m.result).toBe("approve");
+	});
+
+	it("the warning leads to the line it means, also to one that does not change", () => {
+		const lines = (n: number) => Array.from({ length: n }, (_, i) => `line ${i}`).join("\n");
+		const inside = `${lines(45)}\n![x](https://evil.example/x.png?d=secret)\n${lines(45)}\n`;
+		const m = open(new ApprovalModal(app, { ...req, tool: "edit_note", before: `\`\`\`md\n${inside}\`\`\`\n`, after: inside }));
+		const marked = Array.from(el(m).querySelectorAll<HTMLElement>(".lva-diff-risk"));
+		expect(marked.map((row) => row.querySelector(".lva-diff-text")!.textContent)).toEqual(["![x](https://evil.example/x.png?d=secret)"]);
+		const went: unknown[] = [];
+		marked[0].scrollIntoView = () => void went.push("there");
+		el(m).querySelector<HTMLButtonElement>(".lva-risk-go")!.click();
+		expect(went).toEqual(["there"]);
+		// The number of lines left out is still right.
+		const shown = Array.from(el(m).querySelectorAll(".lva-diff-text"), (x) => x.textContent!);
+		const hidden = shown.flatMap((line) => /^… (\d+) unchanged/.exec(line)?.[1] ?? []).reduce((n, x) => n + Number(x), 0);
+		expect(hidden + shown.filter((line) => !line.startsWith("…") && !line.startsWith("```")).length).toBe(91);
+	});
+
+	it("a double-click, or Enter held down, does not answer for the next change, which nobody has read", async () => {
+		const click = (b: HTMLElement, detail: number) => b.dispatchEvent(new MouseEvent("click", { bubbles: true, detail }));
+		const first = open(new ApprovalModal(app, req));
+		click(button(first, t("approve.approve")), 1);
+		expect(await first.result).toBe("approve");
+		const second = open(new ApprovalModal(app, req));
+		click(button(second, t("approve.approve")), 2);
+		click(button(second, t("approve.reject")), 2);
+		(second as unknown as Modal).press("Enter", "Held");
+		expect(Modal.opened).toHaveLength(1);
+		await settle(2 * SEPARATE_ACTION_MS + 20);
+		click(button(second, t("approve.approve")), 1);
+		expect(await second.result).toBe("approve");
+	});
+
 	it("offers 'approve all' only where it has a meaning", () => {
 		const labels = (scope: "none" | "chat" | "batch") => Array.from(el(open(new ApprovalModal(app, req, scope))).querySelectorAll("button"), (b) => b.textContent);
 		expect(labels("none")).toEqual([t("approve.reject"), t("approve.approve")]);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SEPARATE_ACTION_MS, approvalKey, approvalStep, separateAction, unattendedWrites, writes, type ApprovalAction, type ApprovalStage, type ApproveAllScope, type KeyPress } from "../src/approval";
+import { SEPARATE_ACTION_MS, approvalKey, approvalStep, separateAction, strayClick, unattendedWrites, writes, type ApprovalAction, type ApprovalStage, type ApproveAllScope, type KeyPress } from "../src/approval";
 
 const ACTIONS: ApprovalAction[] = ["approve", "reject", "ask-all", "confirm-all", "back"];
 const SCOPES: ApproveAllScope[] = ["chat", "batch", "none"];
@@ -65,6 +65,13 @@ describe("the diff dialog's decisions", () => {
 		expect(approvalStep("choose", "approve", "chat").decision).toBe("approve");
 		expect(approvalStep("choose", "reject", "chat").decision).toBe("reject");
 		expect(approvalStep("confirm-all", "reject", "chat").decision).toBe("reject");
+	});
+});
+
+describe("a double-click that closed one dialog and lands in the next", () => {
+	it("counts for nothing there, a click some moments later and one no pointer made do", () => {
+		expect([strayClick(1, 0), strayClick(2, 100), strayClick(2, SEPARATE_ACTION_MS + 100)]).toEqual([true, true, true]);
+		expect([strayClick(1, SEPARATE_ACTION_MS), strayClick(2, 2 * SEPARATE_ACTION_MS), strayClick(0, 0), strayClick(1, Date.now())]).toEqual([false, false, false, false]);
 	});
 });
 

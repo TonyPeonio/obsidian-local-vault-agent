@@ -1,12 +1,14 @@
 import type {
 	ApprovalRequest,
 	OllamaToolSpec,
+	TakenParts,
 	ToolContext,
 	ToolDefinition,
 	VaultAccess,
 } from "../types";
 import { tableStart } from "../chunker";
 import { applyTextEdit } from "../diff";
+import { partlyWritten } from "../diff-parts";
 import { imageEmbeds } from "../embeds";
 import { queryTerms, tokenize } from "../search";
 import { CodeFences, headingIn, localDate } from "../note-lines";
@@ -448,8 +450,16 @@ function statedRows(lines: string[], at: number, query: string): string[] {
 	return stated;
 }
 
-async function requestApproval(ctx: ToolContext, req: ApprovalRequest): Promise<void> {
-	const decision = await ctx.approve(req);
+/** What was approved: `text` is what may be written, and `partly` the tool's result when the user left parts of the change out. */
+interface Approved {
+	text: string;
+	partly?: string;
+}
+
+async function requestApproval(ctx: ToolContext, req: ApprovalRequest): Promise<Approved> {
+	const answer: { taken?: TakenParts } = {};
+	const inParts = CONTENT_TOOLS.has(req.tool) && req.tool !== "create_note";
+	const decision = await ctx.approve(inParts ? { ...req, onParts: (taken) => void (answer.taken = taken) } : req);
 	if (decision === "reject") {
 		throw new ToolError("REJECTED: the user declined this change in the approval dialog, so nothing was written. Do not retry it or a variant of it. Tell the user which change was rejected and ask what they would like instead, then stop.");
 	}
@@ -465,6 +475,7 @@ async function requestApproval(ctx: ToolContext, req: ApprovalRequest): Promise<
 			throw new ToolError(`${req.path} ${expected === null ? "was created" : "changed"} while the change was waiting for approval, so nothing was written. Read it again and redo the edit on the current text.`);
 		}
 	}
+	return answer.taken ? { text: answer.taken.text, partly: partlyWritten(req.path, answer.taken) } : { text: req.after };
 }
 
 /** Tools whose approval request carries the note's full text before and after. */
@@ -1573,16 +1584,16 @@ export const editNote: ToolDefinition = {
 			throw new ToolError(hint ? `${result.error}\n${hint}` : result.error);
 		}
 		if (result.content === before) return "The edit would not change anything; nothing written.";
-		await requestApproval(ctx, {
+		const approved = await requestApproval(ctx, {
 			tool: "edit_note",
 			path,
 			before,
 			after: result.content,
 			summary: `Edit ${path} (${result.count} replacement${result.count === 1 ? "" : "s"})`,
 		});
-		await ctx.vault.modify(path, result.content);
-		ctx.recordChange?.({ tool: "edit_note", path, before, after: result.content });
-		return `Edited ${path}: ${result.count} replacement${result.count === 1 ? "" : "s"} applied.`;
+		await ctx.vault.modify(path, approved.text);
+		ctx.recordChange?.({ tool: "edit_note", path, before, after: approved.text });
+		return approved.partly ?? `Edited ${path}: ${result.count} replacement${result.count === 1 ? "" : "s"} applied.`;
 	},
 };
 
@@ -1646,6 +1657,7 @@ export const editNotes: ToolDefinition = {
 			groups.set(path, list);
 		});
 		let applied = 0;
+		let inPart = 0;
 		for (const [path, edits] of groups) {
 			const before = await ctx.vault.read(path);
 			let content = before;
@@ -1671,8 +1683,9 @@ export const editNotes: ToolDefinition = {
 				okIdx.push(e.index + 1);
 			}
 			if (content === before) continue;
+			let approved: Approved;
 			try {
-				await requestApproval(ctx, {
+				approved = await requestApproval(ctx, {
 					tool: "edit_notes",
 					path,
 					before,
@@ -1690,17 +1703,24 @@ export const editNotes: ToolDefinition = {
 				continue;
 			}
 			try {
-				await ctx.vault.modify(path, content);
+				await ctx.vault.modify(path, approved.text);
 			} catch (err) {
 				// Each note is written whole or not at all; a failed write leaves that note as it was.
 				report.push(`${path}: the write failed (${(err as Error).message}); the note is unchanged.`);
 				continue;
 			}
-			ctx.recordChange?.({ tool: "edit_note", path, before, after: content });
+			ctx.recordChange?.({ tool: "edit_note", path, before, after: approved.text });
+			const which = `edit${okIdx.length === 1 ? "" : "s"} ${okIdx.map((i) => `#${i}`).join(", ")}`;
+			if (approved.partly) {
+				// Edits that touch are one part, and one edit can be several: which of them are in the note is said by its lines.
+				inPart += okIdx.length;
+				report.push(`${path}: ${which} in part. ${approved.partly}`);
+				continue;
+			}
 			applied += okIdx.length;
-			report.push(`${path}: applied edit${okIdx.length === 1 ? "" : "s"} ${okIdx.map((i) => `#${i}`).join(", ")}.`);
+			report.push(`${path}: applied ${which}.`);
 		}
-		return `${applied} of ${raw.length} edit${raw.length === 1 ? "" : "s"} applied.\n${report.join("\n")}`;
+		return `${applied} of ${raw.length} edit${raw.length === 1 ? "" : "s"} applied${inPart ? `, ${inPart} more in part` : ""}.\n${report.join("\n")}`;
 	},
 };
 
@@ -1755,10 +1775,10 @@ export const appendToNote: ToolDefinition = {
 		const before = await ctx.vault.read(path);
 		const sep = before.length === 0 ? "" : before.endsWith("\n\n") ? "" : before.endsWith("\n") ? "\n" : "\n\n";
 		const after = before + sep + content.trimEnd() + "\n";
-		await requestApproval(ctx, { tool: "append_to_note", path, before, after, summary: `Append to ${path}` });
-		await ctx.vault.modify(path, after);
-		ctx.recordChange?.({ tool: "append_to_note", path, before, after });
-		return `Appended ${content.length} characters to ${path}.`;
+		const approved = await requestApproval(ctx, { tool: "append_to_note", path, before, after, summary: `Append to ${path}` });
+		await ctx.vault.modify(path, approved.text);
+		ctx.recordChange?.({ tool: "append_to_note", path, before, after: approved.text });
+		return approved.partly ?? `Appended ${content.length} characters to ${path}.`;
 	},
 };
 
@@ -1804,10 +1824,10 @@ export const replaceSection: ToolDefinition = {
 			throw new ToolError(`No heading matching "${heading}" in ${path}.${available.length ? ` Headings in this note:\n${available.join("\n")}` : " The note has no headings; use edit_note or replace_note."}`);
 		}
 		if (after === before) return `The section "${heading}" in ${path} already has that content; nothing written.`;
-		await requestApproval(ctx, { tool: "replace_section", path, before, after, summary: `Replace section "${heading}" in ${path}` });
-		await ctx.vault.modify(path, after);
-		ctx.recordChange?.({ tool: "replace_section", path, before, after });
-		return `Replaced the "${heading}" section of ${path} (${body.length} characters).`;
+		const approved = await requestApproval(ctx, { tool: "replace_section", path, before, after, summary: `Replace section "${heading}" in ${path}` });
+		await ctx.vault.modify(path, approved.text);
+		ctx.recordChange?.({ tool: "replace_section", path, before, after: approved.text });
+		return approved.partly ?? `Replaced the "${heading}" section of ${path} (${body.length} characters).`;
 	},
 };
 
@@ -1841,10 +1861,10 @@ export const replaceNote: ToolDefinition = {
 				`The new content (${content.length} chars) is less than 30% of the current note (${before.length} chars). If you really mean to shorten it this much, say so to the user and ask them to confirm first; otherwise use edit_note for a targeted change.`,
 			);
 		}
-		await requestApproval(ctx, { tool: "replace_note", path, before, after: content, summary: `Rewrite ${path}` });
-		await ctx.vault.modify(path, content);
-		ctx.recordChange?.({ tool: "replace_note", path, before, after: content });
-		return `Rewrote ${path} (${before.length} → ${content.length} characters).`;
+		const approved = await requestApproval(ctx, { tool: "replace_note", path, before, after: content, summary: `Rewrite ${path}` });
+		await ctx.vault.modify(path, approved.text);
+		ctx.recordChange?.({ tool: "replace_note", path, before, after: approved.text });
+		return approved.partly ?? `Rewrote ${path} (${before.length} → ${content.length} characters).`;
 	},
 };
 

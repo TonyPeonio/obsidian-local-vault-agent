@@ -247,6 +247,23 @@ export interface ApprovalRequest {
 	/** Proposed content. */
 	after: string;
 	summary: string;
+	/**
+	 * Set by who can write some parts of the change without the others: only then does the dialog let
+	 * the user leave parts out. When they did, it is called before the decision is given, and what was
+	 * approved is `taken.text`, not `after`. (A function, so that it still reaches the one who asked
+	 * when the request was copied on its way to the dialog.)
+	 */
+	onParts?: (taken: TakenParts) => void;
+}
+
+/** What the user approved of a change after leaving some of its parts out. */
+export interface TakenParts {
+	/** The note with only the parts that were left ticked: this is written, and nothing else. */
+	text: string;
+	/** How many parts the change had. */
+	count: number;
+	/** The parts that were left out: what stays in the note, and what does not come into it. */
+	leftOut: { before: string; after: string }[];
 }
 
 export type ApprovalDecision = "approve" | "reject" | "approve-all";

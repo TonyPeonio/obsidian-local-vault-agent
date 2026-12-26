@@ -105,7 +105,9 @@ export class Modal extends ShimModal {
 	}
 	/** Presses a key while the dialog is open, as Obsidian's scope hands it on. */
 	press(key: string, ...modifiers: string[]): void {
-		const e = new KeyboardEvent("keydown", { key, cancelable: true });
+		// ("Held": the key was down already.)
+		const e = new KeyboardEvent("keydown", { key, cancelable: true, repeat: modifiers.includes("Held") });
+		modifiers = modifiers.filter((m) => m !== "Held");
 		for (const k of this.keys) if (k.key === key && k.modifiers.join() === modifiers.join()) k.run(e);
 	}
 }
