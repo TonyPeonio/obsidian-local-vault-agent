@@ -3,7 +3,9 @@
  * without a model:
  *
  *   npm run make-vault     (once: the generated example vault in test-vault-large/)
- *   npm run pictures       (about 30 seconds)
+ *   npm run pictures       (about a minute)
+ *
+ * docs/images/store/ gets those of the page in Obsidian's store, in the size it asks for (docs/store-listing.md).
  *
  * demo.gif needs ffmpeg on the PATH; without it the stills are made and the recording is skipped.
  * What is on the pictures, and what was recorded, is said in pictures.ts.
@@ -56,6 +58,13 @@ pre { font-family: "Cascadia Mono", Consolas, ui-monospace, monospace; }
 .setting-item { display: flex; align-items: center; gap: 16px; padding: 8px 0; } .setting-item-info { flex: 1; }
 .setting-item-description { color: var(--text-muted); font-size: 12px; } .setting-item-control { display: flex; gap: 8px; }
 ::-webkit-scrollbar { width: 0; }
+.poster { position: fixed; inset: 0; width: 1200px; height: 800px; z-index: 9; display: flex; align-items: center; gap: 48px; padding: 0 48px; overflow: hidden; background: linear-gradient(135deg, #2b2340, #17151d 65%); }
+.poster-words { flex: 1; min-width: 0; }
+.poster-name { font-size: 18px; color: var(--text-accent); }
+.poster-title { font-size: 46px; line-height: 1.12; font-weight: 700; margin: 14px 0 18px; color: #fff; }
+.poster-text { font-size: 22px; line-height: 1.45; color: var(--text-muted); }
+.poster-scene .modal { width: 640px; }
+.poster-scene { flex: none; max-height: 760px; overflow: hidden; border-radius: 10px; border: 1px solid var(--background-modifier-border); box-shadow: 0 18px 50px rgba(0,0,0,.55); background: var(--background-primary); }
 `;
 
 /** The example vault as { notes: path → text, others: path → size }. */
@@ -104,7 +113,7 @@ async function main() {
 	if (!browser) throw new Error("no Chrome or Edge found (set CHROME_PATH)");
 	rmSync(work, { recursive: true, force: true });
 	mkdirSync(work, { recursive: true });
-	mkdirSync(images, { recursive: true });
+	mkdirSync(join(images, "store"), { recursive: true });
 	const page = await build();
 	const port = 10300 + Math.floor(Math.random() * 400);
 	const child = spawn(browser, ["--headless=new", `--remote-debugging-port=${port}`, `--user-data-dir=${join(work, "profile")}`, "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--disable-gpu", "--disable-renderer-backgrounding", "--force-color-profile=srgb", pathToFileURL(page).href], { stdio: "ignore" });
@@ -138,6 +147,15 @@ async function main() {
 			const file = join(images, `${name}.png`);
 			writeFileSync(file, Buffer.from(shot.data, "base64"));
 			console.log(`${relative(root, file)}: ${Math.round(clip.width)} x ${Math.round(clip.height)}, ${Math.round(statSync(file).size / 1024)} KB`);
+		}
+
+		await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1200, height: 800, deviceScaleFactor: 1, mobile: false });
+		for (const [i, name] of ["answer", "diff", "garden", "setup"].entries()) {
+			await evaluate(`window.__poster(${JSON.stringify(name)})`);
+			const shot = await cdp.send("Page.captureScreenshot", { format: "png", clip: { x: 0, y: 0, width: 1200, height: 800, scale: 1 } });
+			const file = join(images, "store", `${i + 1}-${name}.png`);
+			writeFileSync(file, Buffer.from(shot.data, "base64"));
+			console.log(`${relative(root, file)}: 1200 x 800, ${Math.round(statSync(file).size / 1024)} KB`);
 		}
 
 		if (spawnSync("ffmpeg", ["-version"], { stdio: "ignore" }).status !== 0) {

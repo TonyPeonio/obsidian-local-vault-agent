@@ -15,8 +15,8 @@ stand here, and a change of `manifest.json` or of what the plugin can do is copi
 > Ask your notes a question and get an answer that links to the passages it came from, written by a model that runs on
 > your own computer. No account, no API key, no telemetry.
 >
-> The agent can also change notes: compile one from many, tidy the open one, rewrite what you selected. Each change is
-> shown as a diff first and can be undone later.
+> The agent can also change notes: compile one from many, tidy the open one, rewrite what you selected. A change is
+> shown as a diff first, unless you switch that off, and can be undone later.
 >
 > A good part works before you have downloaded any model: a check of the whole vault for broken links, unlinked mentions,
 > duplicates and orphans, with buttons that fix them; a search for passages; related notes beside the one you have open.
@@ -30,7 +30,8 @@ stand here, and a change of `manifest.json` or of what the plugin can do is copi
 
 ## Pictures
 
-Up to five, 1200 × 800. `npm run pictures` draws them into `docs/images/store/` beside those of the README.
+Up to five, 1200 × 800. `npm run pictures` draws four into `docs/images/store/`, in the order in which they should stand,
+from the plugin's own code, beside those of the README.
 
 ## What the store finds out by itself
 

@@ -2,7 +2,9 @@
 
 ## Settings worth knowing
 
-- **Context window (`num_ctx`)** — default 32768, and leave it there on a 12 GB card. (The
+- **Chat model** — the model that reads and answers. Which one fits your computer, and how to get it, is in
+  [Models](models.md).
+- **Context window (num_ctx)** — default 32768, and leave it there on a 12 GB card. (The
   settings page suggests 16384 on an 8 GB card. That size was not measured for 0.9.0: the
   benchmark's `qwen3.5:4b` runs used 32768 on the 12 GB card.) Ollama's own default of
   4096 is far too small for reading notes; if answers seem to ignore what the tools returned, this
@@ -89,7 +91,7 @@
   0.5.1 and not again since: `qwen3.5:9b` passed 112 checks in 444 s with thinking and 114 in
   202 s without (see the earlier versions under Benchmarks). The agent loop
   already gives the model a step at a time to reason about. "Auto" uses the model default;
-  "On" forces it.
+  "On" forces it. **Show thinking in chat** only decides whether you see it.
 - **Auto-approve edits** — off by default. Leave it off; use "Approve all in this chat" in the
   dialog when you trust a particular task. With either of them on, a change the model wants
   after a message that only asked a question still opens the diff dialog, with a line saying
@@ -100,6 +102,10 @@
 - **Max tool calls per message** — default 60 (3 to 150). What it limits is the model's steps
   in one message; a step can hold up to eight tool calls. A clean-up across many notes needs
   two or three calls per note; raise it if the agent reports it ran out.
+- **Max characters per tool result** — how much of a long note or a long list one step hands to the model; it asks
+  for the rest when it needs it.
+- **Daily notes inbox heading** and **Topic notes folder** — the section *Process my daily notes* reads, and where
+  its compiled notes go.
 - **Excluded folders** — folders the agent never searches, indexes or edits (templates, etc.).
   A command run on an open note in one of them (reformat, summarize, edit or ask about the
   selection, concept links) does nothing and shows a notice. Lectures recorded by Lecture
@@ -111,6 +117,7 @@
 - **Vision model** — empty: the chat model when it can see; or e.g. `qwen2.5vl:7b`. *Check* says
   which model will read images.
 - **Concept folders**, **Quiz questions** (5), **Quiz review folder** (`Quiz reviews`).
-- **Scheduled jobs** — nightly daily-notes processing (02:00), weekly digest (Sunday 18:00, into
-  `Digests/`), both off by default; *Review now* when changes are waiting.
+- **Scheduled jobs** — both off by default. **Nightly: process my daily notes** at the **Nightly time** (02:00);
+  **Weekly digest** on the **Digest day** at the **Digest time** (Sunday 18:00), into the **Digest folder**
+  (`Digests/`). Nothing is written before you saw it: **Waiting for review** counts the changes, with *Review now*.
 - **Use Lecture Companion's Ollama settings** — shown when Lecture Companion is installed.

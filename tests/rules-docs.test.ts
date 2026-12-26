@@ -17,7 +17,7 @@ const en: Record<string, string> = Object.fromEntries(englishKeys().map((k) => [
 const read = (p: string) => readFileSync(p, "utf8").replace(/\r\n/g, "\n");
 const json = (p: string) => JSON.parse(read(p));
 const flat = (p: string) => read(p).replace(/\s+/g, " ");
-const DOCS = ["README.md", "SECURITY.md", "CONTRIBUTING.md", ...readdirSync("docs").filter((f) => f.endsWith(".md")).map((f) => `docs/${f}`)];
+const DOCS = ["README.md", "SECURITY.md", "CONTRIBUTING.md", "AGENTS.md", ...readdirSync("docs").filter((f) => f.endsWith(".md")).map((f) => `docs/${f}`)];
 
 interface Versions {
 	manifest: { version: string; minAppVersion: string };
@@ -118,12 +118,49 @@ describe("links and pictures in the documents", () => {
 	});
 });
 
+describe("what whoever changes the code is told", () => {
+	const both = ["AGENTS.md", "docs/development.md"];
+	const words = (doc: string) => Array.from(read(doc).replace(/```[\s\S]*?```/g, "").matchAll(/`([^`\n]+)`/g), (m) => m[1]);
+
+	it("every command there is one", () => {
+		const scripts = Object.keys(json("package.json").scripts);
+		const named = both.flatMap((doc) => Array.from(read(doc).matchAll(/npm run ([a-z][\w-]*(?::[\w-]+)*)/g), (m) => m[1]));
+		expect(named.length).toBeGreaterThan(15);
+		// ("npm run bench:*" stands for all of them.)
+		expect(named.filter((s) => !scripts.some((x) => x === s || x.startsWith(`${s}:`)))).toEqual([]);
+		// The quick ones leave something out, so neither may take the place of the whole.
+		expect(json("package.json").scripts.test).toBe("vitest run");
+		expect(json("package.json").scripts.build).toContain("eslint . --max-warnings 0");
+	});
+
+	it("every file named there exists", () => {
+		const paths = both.flatMap((doc) => words(doc).filter((w) => /^(?:src|tests|docs|scripts|e2e-tests|release-notes|\.github)\/[\w./-]*$/.test(w)).map((w) => ({ doc, w })));
+		expect(paths.length).toBeGreaterThan(40);
+		expect(paths.filter(({ w }) => !existsSync(w))).toEqual([]);
+	});
+
+	it("every name of the code in AGENTS.md is in the code", () => {
+		const all = (dir: string): string => readdirSync(dir, { withFileTypes: true }).map((e) => (e.isDirectory() ? all(`${dir}/${e.name}`) : e.name.endsWith(".ts") ? read(`${dir}/${e.name}`) : "")).join("\n");
+		const code = all("src") + all("tests");
+		const names = words("AGENTS.md").map((w) => w.replace(/\(.*\)$/, "")).filter((w) => /^[a-z]+[A-Z]\w*$|^[A-Z][A-Za-z]*[a-z][A-Z]\w*$|^[A-Z]{2,}(?:_[A-Z]+)+$/.test(w));
+		expect(names.length).toBeGreaterThan(30);
+		expect(names.filter((n) => !new RegExp(`\\b${n}\\b`).test(code))).toEqual([]);
+	});
+});
+
 describe("what the guide describes is what there is", () => {
 	const guide = flat("docs/guide.md");
 	const everything = DOCS.map(flat).join(" ");
 
 	it("every command of the chat", () => {
 		expect(SLASH_COMMANDS.filter((c) => !new RegExp(`\`${c.name}[\` ]`).test(everything)).map((c) => c.name)).toEqual([]);
+	});
+
+	it("every setting, by the name it has on the settings page", () => {
+		// (The seven checks of the vault report are told of together.)
+		const names = Object.entries(en).filter(([k]) => /^set\..*\.name$/.test(k) && !k.startsWith("set.gardenCheck.")).map(([, name]) => name);
+		expect(names.length).toBeGreaterThan(40);
+		expect(names.filter((name) => !everything.includes(name))).toEqual([]);
 	});
 
 	it("every tool the model has, and how many", () => {
@@ -142,7 +179,7 @@ describe("what the guide describes is what there is", () => {
 describe("the numbers the documents give are the defaults", () => {
 	const settings = flat("docs/settings.md");
 	it.each([
-		["**Context window (`num_ctx`)** — default 32768", DEFAULT_SETTINGS.numCtx, 32768],
+		["**Context window (num_ctx)** — default 32768", DEFAULT_SETTINGS.numCtx, 32768],
 		["**Temperature** — default 0.6", DEFAULT_SETTINGS.temperature, 0.6],
 		["**Note gists** — off by default", DEFAULT_SETTINGS.gists, false],
 		["**Search before the first reply** — on by default", DEFAULT_SETTINGS.preSearch, true],

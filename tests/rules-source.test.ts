@@ -129,6 +129,19 @@ describe("a note is changed only where a diff was approved first", () => {
 	});
 });
 
+describe("the words of the interface", () => {
+	it("stand in i18n.ts: the number of older ones written in place only goes down", () => {
+		expect(counted(WORDS_IN_PLACE)).toEqual({
+			"src/feature-modals.ts": 15,
+			"src/help-modals.ts": 2,
+			"src/main.ts": 24,
+			"src/prompt-modals.ts": 19,
+			"src/settings-tab.ts": 3,
+			"src/view.ts": 18,
+		});
+	});
+});
+
 describe("runs wherever Obsidian runs", () => {
 	it("nothing of Node or Electron is used: the plugin is offered on phones too", () => {
 		expect(found(NODE)).toEqual([]);

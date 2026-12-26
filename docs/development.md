@@ -3,7 +3,8 @@
 ```bash
 npm install
 npm run dev     # watch build → main.js
-npm test        # all tests (vitest), no Ollama and no Obsidian needed; a minute or two
+npm run check   # the types and the rules, after each change
+npm test        # all tests (vitest), no Ollama and no Obsidian needed; a minute or two (npm run test:quick: all but the slowest file)
 npm run e2e     # runs the real agent loop against a live Ollama over ./test-vault
 npm run make-vault && npm run e2e:large   # the scored benchmark (see benchmarks.md)
 npm run build   # type-check + Obsidian review lint (0 warnings) + production bundle
@@ -213,7 +214,8 @@ A third (`streaming.e2e.ts`) uses a stand-in that streams slowly, like a
 model: a reply drawn block by block ends as exactly one render of the finished text by Obsidian's
 own renderer, a message sent meanwhile waits in the queue, Stop hands the queue back, the list
 stays where the reader scrolled, a pasted picture is saved as an attachment, read and sent, and the
-markdown rendered while streaming is measured against redrawing everything every 120 ms. It has its
+markdown rendered while streaming is measured against redrawing everything every 120 ms. The fourth
+(`blocks.e2e.ts`) draws a growing reply in pieces and compares each piece with Obsidian's own drawing. The folder has its
 own `package.json`, so the plugin's lockfile and release build do not carry the test runner. It runs in GitHub Actions under a virtual display
 (`.github/workflows/e2e-obsidian.yml`) on a push to `main` or to a branch named `e2e/**` that touches the plugin; the workflow fails
 unless the report says that every spec of the first file passed and none failed. Locally it opens an
@@ -238,10 +240,15 @@ In a run limited with `ONLY=`, the result file's list of failed checks also name
 scenarios that did not run, under the name of one that did; the pass counts are right.
 `VAULT_DIR=` points it at a
 vault generated with `SCALE=3 OUT=test-vault-x3 node scripts/make-vault.mjs` (the same
-notes plus 660 filler notes in their own folders, facts in `scripts/large-facts-test-vault-x3.json`). `npm run bench-matrix` runs
+notes plus 660 filler notes in their own folders, facts in `large-facts-test-vault-x3.json` beside the script). `npm run bench-matrix` runs
 several configurations back to back (`RUNS=2` for variance) and prints one table;
 `npm run bench-table a.json b.json` renders a before/after comparison. Add a scenario whenever a
 real-vault failure is reproduced; the results in `bench/` are the release gate.
+
+The packages in `devDependencies` build and test the plugin; none is part of it. `npm audit fix` is fine, `npm audit fix --force` is
+not: it goes back to `eslint-plugin-obsidianmd` 0.0.2, and with it Obsidian's review rules are gone. After raising `esbuild`
+compare `main.js` before and after. The actions of the workflows and the packages get one pull request a month each from Dependabot;
+it is merged when *CI* is green, and for the actions *E2E in Obsidian* too.
 
 To release: `npm version <version> --no-git-tag-version` writes the number into all five files that have it
 (`package.json`, `package-lock.json`, `manifest.json`, `manifest-beta.json`, `versions.json`); `tests/rules-docs.test.ts`
@@ -249,7 +256,10 @@ names one that was forgotten. Write `release-notes/<version>.md`, run `npm test`
 until *CI* and *E2E in Obsidian* are green for that commit, then push a tag named exactly `<version>`. The release
 workflow tests, builds, attests and publishes the GitHub release; a tag that was pushed too early leaves a failed one. A
 beta is made with the same command (`0.18.0-beta.1`), which then leaves `manifest.json` and `versions.json` alone: the
-community store reads those (see *Beta channel* in the [guide](guide.md#beta-channel)).
+community store reads those (see *Beta channel* in the [guide](guide.md#beta-channel)). Before a release: *Review branch* and *Run
+preview scan* on the plugin's page in the store show what its visitors will read under *Scorecard*; what stands in
+[store-listing.md](store-listing.md) is copied there by hand when it changed; and the comparison in the README is read again beside
+the other plugins' pages, with its month.
 
 `test-vault/` is a small sample vault. To try the plugin in Obsidian, open that folder as a
 vault and copy `main.js`, `manifest.json` and `styles.css` into

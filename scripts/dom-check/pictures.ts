@@ -187,6 +187,39 @@ const scenes: Record<string, () => Promise<HTMLElement>> = {
 	},
 };
 
+/** The pictures of the store's page (docs/store-listing.md): what stands beside each scene, and how much the scene is enlarged. */
+const POSTERS: Record<string, { scene: string; title: string; text: string; zoom: number }> = {
+	answer: { scene: "demo", title: "Ask your notes", text: "The answer links to the passages it came from. The model that writes it runs on your own computer.", zoom: 1.05 },
+	diff: { scene: "diff", title: "Every edit is a diff first", text: "Approve it or not. What was written can be undone later, one change or a whole message at a time.", zoom: 0.9 },
+	garden: { scene: "garden", title: "Tidy the whole vault", text: "Broken links, unlinked mentions, duplicates, orphans: found without any model, with buttons that repair many of them.", zoom: 1 },
+	setup: { scene: "setup", title: "Set up in one click", text: "A checklist finds the model that fits your computer. No account, no API key, no telemetry.", zoom: 0.98 },
+};
+
+W.__poster = async (name: string) => {
+	const p = POSTERS[name];
+	vault = exampleVault();
+	const gallery = document.getElementById("gallery") as any;
+	gallery.empty();
+	const el = await scenes[p.scene]();
+	if (p.scene === "demo") {
+		demoChat.box.classList.add("tall");
+		await demoChat.type(recorded.question);
+		await until("the turn to end", () => !!demoChat.box.querySelector(".lva-stats"), 20000);
+		demoChat.messages.scrollTop = 0;
+		await sleep(100);
+		demoChat.box.querySelector(".lva-jump")?.remove();
+	}
+	const poster = gallery.createDiv({ cls: "poster" }) as any;
+	const words = poster.createDiv({ cls: "poster-words" });
+	words.createDiv({ cls: "poster-name", text: "Local Vault Agent" });
+	words.createDiv({ cls: "poster-title", text: p.title });
+	words.createDiv({ cls: "poster-text", text: p.text });
+	const scene = poster.createDiv({ cls: "poster-scene" });
+	scene.style.setProperty("zoom", String(p.zoom));
+	scene.appendChild(el);
+	await sleep(200);
+};
+
 /** Draws one scene, alone on the page, and says where it is. */
 W.__scene = async (name: string) => {
 	vault = exampleVault();
