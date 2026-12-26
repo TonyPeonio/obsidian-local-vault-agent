@@ -131,6 +131,57 @@ describe("the setup checklist, with its actions", () => {
 		await p.dialogWith(t("setup.title"));
 	});
 
+	describe("the chat behind it shows the model that is used from then on", () => {
+		const picker = (p: Started) => p.panel.querySelector<HTMLSelectElement>(".lva-model-select")!;
+		const picked = (p: Started) => picker(p).selectedOptions[0]?.textContent ?? "";
+
+		it("after 'Set everything up', on the first opening", async () => {
+			const p = await startPlugin({ notes: { [NOTE]: "alpha\n" }, server: { models: [] }, settings: { model: "qwen3.5:9b", semanticSearch: true, setupShown: false } });
+			await p.chat();
+			await until("the first look", () => picked(p).includes("not installed"));
+			const all = await until("the button", () => p.dialog?.modalEl.querySelector<HTMLButtonElement>(".lva-setup-all button"));
+			all.click();
+			await p.dialogWith(t("setup.done"));
+			await until("the model", () => picker(p).value === "qwen3.5:4b");
+			expect(picked(p)).not.toContain("not installed");
+		});
+
+		it("when the download was of the very model that was set", async () => {
+			const p = await startPlugin({ server: { models: [] }, settings: { model: "qwen3.5:9b" } });
+			await p.chat();
+			await until("the first look", () => picked(p).includes("not installed"));
+			await p.plugin.setupRun.run([{ kind: "pull", model: "qwen3.5:9b", role: "chat" }]);
+			await until("the model", () => picker(p).value === "qwen3.5:9b" && !picked(p).includes("not installed"));
+		});
+
+		it("after another server is used, and when the server is started only now", async () => {
+			const p = await startPlugin({ settings: { model: "gone" } });
+			p.server.down = true;
+			await p.chat();
+			await until("the picker without a server", () => picked(p) === "gone");
+			p.run("setup-checklist");
+			await p.dialogWith(t("setup.noModel"));
+			p.server.down = false;
+			await p.click(t("setup.recheck"));
+			await until("the list", () => Array.from(picker(p).options).some((o) => o.value === "test-model"));
+			p.dialog!.close();
+			p.server.models = [{ name: "lm-model" }];
+			await p.plugin.useServer({ provider: "openai", name: "LM Studio", url: "http://localhost:1234/v1", models: ["lm-model"] } as never);
+			await until("its model", () => picker(p).value === "lm-model" && !picked(p).includes("not installed"));
+		});
+
+		it("after it was changed in the settings, once they are closed, or by a sync", async () => {
+			const p = await startPlugin({ server: { models: [{ name: "test-model", capabilities: ["completion", "tools"] }, { name: "other", capabilities: ["completion", "tools"] }] } });
+			await p.chat();
+			await until("the picker", () => picker(p).options.length === 2);
+			p.plugin.settings.model = "other";
+			(p.plugin as unknown as { settingTabs: { hide(): void }[] }).settingTabs[0].hide();
+			await until("the other", () => picker(p).value === "other");
+			await p.settingsReplaced({ ...p.saved, model: "test-model" });
+			await until("the synced one", () => picker(p).value === "test-model");
+		});
+	});
+
 	it("a download goes on when it is closed: the chat shows how far it is, says so to whoever asks meanwhile, and asks for no second one", async () => {
 		const p = await startPlugin({ notes: { [NOTE]: "alpha\n" }, server: { models: [] }, settings: { model: "qwen3.5:9b" } });
 		let go: () => void = () => undefined;

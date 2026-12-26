@@ -1724,6 +1724,11 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		void this.saveSettings();
 	}
 
+	/** The model pickers of the open chats are filled again: which model is chosen, the server, or what it has is not what it was. */
+	modelsChanged(): void {
+		for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) if (leaf.view instanceof AgentView) leaf.view.refreshModels();
+	}
+
 	/** The downloads the setup checklist begins. They belong to the plugin, so they are still there when the checklist is opened again. */
 	readonly setupRun = new SetupRun({
 		pull: async (model, onProgress, signal) => {
@@ -1736,6 +1741,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			else this.settings.embeddingModel = model;
 			await this.saveSettings();
 			void this.refreshVision();
+			if (role === "chat") this.modelsChanged();
 			if (role === "embed" && this.settings.semanticSearch) void this.index.syncAll();
 		},
 		// Not waited for: it can take an hour, the checklist shows how far it is, and a model can be downloaded meanwhile.
@@ -1758,6 +1764,9 @@ export default class LocalVaultAgentPlugin extends Plugin {
 				let found: FoundServer[] = [];
 				try {
 					models = await this.client.listModels();
+					// The server was started while the checklist was open: the chat behind it has no list yet.
+					if (lastError) this.modelsChanged();
+					lastError = "";
 				} catch (err) {
 					serverError = (err as Error).message;
 					// The open checklist asks every few seconds: the same answer is written down once.
@@ -1822,6 +1831,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		log.info(`Now using ${server.name} at ${server.url} with ${usable ? s.model : "no model yet"}`);
 		new Notice(usable ? t("notice.server.used", { name: server.name, model: s.model }) : t("notice.server.usedNoModel", { name: server.name }), 8000);
 		void this.refreshVision();
+		this.modelsChanged();
 		if (embed && s.semanticSearch) void this.index.syncAll();
 	}
 
@@ -2776,7 +2786,10 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		this.sayUnreadableFolders(data);
 		log.info("The settings were changed outside Obsidian and read again");
 		this.promptsMayHaveChanged();
-		if (s.provider !== before.provider || s.ollamaUrl !== before.ollamaUrl || s.openaiUrl !== before.openaiUrl || s.model !== before.model || s.visionModel !== before.visionModel) void this.refreshVision();
+		if (s.provider !== before.provider || s.ollamaUrl !== before.ollamaUrl || s.openaiUrl !== before.openaiUrl || s.model !== before.model || s.visionModel !== before.visionModel) {
+			void this.refreshVision();
+			this.modelsChanged();
+		}
 		const scope = s.excludedFolders.join("\n") !== before.excludedFolders.join("\n");
 		if (scope) this.index.scopeChanged();
 		if (!s.semanticSearch) this.index.cancel();

@@ -417,10 +417,16 @@ export class AgentView extends ItemView {
 
 	private modelListRequest = 0;
 
+	/** Another model was chosen or installed outside this panel (the setup checklist, the settings): the picker shows it. */
+	refreshModels(): void {
+		void this.populateModels();
+	}
+
 	/**
 	 * Fills the model picker: the models the agent can use, each with its size and whether it is in
 	 * memory now (one request for the list, one for what is loaded). Called when the panel opens, by
-	 * the refresh button and after each reply, when the chosen model has just been loaded.
+	 * the refresh button, after each reply, when the chosen model has just been loaded, and when
+	 * something outside the panel changed it (`refreshModels`).
 	 */
 	private async populateModels(notify = false): Promise<void> {
 		const request = ++this.modelListRequest;

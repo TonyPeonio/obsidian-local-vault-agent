@@ -244,6 +244,7 @@ describe("switching to a server that was found", () => {
 				},
 			},
 			machineSeen: guessMachine({ renderer: null, ramGb: null }),
+			app: { workspace: { getLeavesOfType: () => [] } },
 			saved: 0,
 			synced: 0,
 			refreshVision: async () => undefined,
