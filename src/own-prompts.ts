@@ -98,45 +98,69 @@ const body = (content: string) => {
 	return text.slice(propertiesLength(text)).trim();
 };
 
+/**
+ * Whether the answer to a prompt is to take the place of the selected text, after a diff, instead of
+ * being shown in the chat: its note has the property "result: replace selection". Obsidian may write
+ * it with capitals, in quotes or as a list. Any other value, and none, is an answer in the chat.
+ */
+export function replacesSelection(content: string): boolean {
+	const text = content.replace(/^\uFEFF/, "");
+	const value = /^result[ \t]*:[ \t]*(?:\r?\n[ \t]*-[ \t]+)?([^\r\n]*)/im.exec(text.slice(0, propertiesLength(text)))?.[1] ?? "";
+	return /^(["']?)replace[ \t]+selection\1[ \t]*(?:#|$)/i.test(value);
+}
+
+/** The value of "result" that the plugin does not know ("replace note"), to be told about it: it would be answered in the chat without a word. Null when there is none. */
+export function unknownResult(content: string): string | null {
+	if (replacesSelection(content)) return null;
+	const text = content.replace(/^\uFEFF/, "");
+	const value = /^result[ \t]*:[ \t]*(?:\r?\n[ \t]*-[ \t]+)?([^\r\n]*)/im.exec(text.slice(0, propertiesLength(text)))?.[1].trim() ?? "";
+	return /\b(?:replace|selection|insert|append|note)\b/i.test(value) ? value.slice(0, 60) : null;
+}
+
 /** Which placeholders a prompt has. */
 export function promptUses(content: string): Set<string> {
 	return new Set(Array.from(body(content).matchAll(PLACEHOLDER), (m) => m[1].toLowerCase()));
 }
 
 /**
- * The message a prompt makes, or what it needs and does not have. Words typed after a prompt that
- * has no place for them follow its text. What is filled in is not searched for placeholders again.
+ * The prompt's text with the note and the typed words filled in, in the pieces between which the
+ * selected text belongs; one piece when the prompt has no place for it. Words typed after a prompt
+ * that has no place for them follow its text. What is filled in is not searched for placeholders again.
  */
-export function fillPrompt(content: string, given: PromptContext): { text: string } | { missing: Missing } {
-	const text = body(content);
-	if (!text) return { missing: "empty" };
-	const uses = promptUses(content);
-	if (uses.has("selection") && !given.selection.trim()) return { missing: "selection" };
-	if (uses.has("note") && !given.note) return { missing: "note" };
-	if (uses.has("input") && !given.input) return { missing: "input" };
-	const values: Record<string, string> = {
-		selection: given.selection.trim(),
-		note: given.note ? `[[${given.note.replace(/\.md$/i, "")}]]` : "",
-		input: given.input,
-	};
-	const filled = text.replace(PLACEHOLDER, (_, name: string) => values[name.toLowerCase()]);
-	return { text: given.input && !uses.has("input") ? `${filled}\n\n${given.input}` : filled };
+export function promptPieces(content: string, given: Pick<PromptContext, "note" | "input">): string[] {
+	const values: Record<string, string> = { note: given.note ? `[[${given.note.replace(/\.md$/i, "")}]]` : "", input: given.input };
+	const pieces = body(content)
+		.split(/\{\{\s*selection\s*\}\}/i)
+		.map((piece) => piece.replace(PLACEHOLDER, (_, name: string) => values[name.toLowerCase()]));
+	if (given.input && !promptUses(content).has("input")) pieces[pieces.length - 1] += `\n\n${given.input}`;
+	return pieces;
 }
 
-/** Three to begin with, one for each placeholder. */
+/** The message a prompt makes, or what it needs and does not have. */
+export function fillPrompt(content: string, given: PromptContext): { text: string } | { missing: Missing } {
+	if (!body(content)) return { missing: "empty" };
+	const uses = promptUses(content);
+	if ((uses.has("selection") || replacesSelection(content)) && !given.selection.trim()) return { missing: "selection" };
+	if (uses.has("note") && !given.note) return { missing: "note" };
+	if (uses.has("input") && !given.input) return { missing: "input" };
+	return { text: promptPieces(content, given).join(given.selection.trim()) };
+}
+
+/** Four to begin with: one for each placeholder, and one whose answer goes into the note. */
 export function examplePrompts(folder: string): { path: string; content: string }[] {
 	const at = (name: string) => `${tidy(folder)}/${name}.md`;
 	return [
 		{ path: at("Translate"), content: 'Translate the text below into {{input}}. Keep the markdown and the links as they are, and reply with the translation only.\n\n"""\n{{selection}}\n"""\n' },
 		{ path: at("Explain simply"), content: 'Explain the text below to somebody who has never heard of it: five sentences at most, and one example from everyday life.\n\n"""\n{{selection}}\n"""\n' },
 		{ path: at("Open questions"), content: "Read {{note}} and list the questions it leaves open, each with the line it comes from. Do not change the note.\n" },
+		{ path: at("Fix spelling and grammar"), content: "---\nresult: replace selection\n---\nCorrect the spelling and the grammar of the text below. Change nothing else: not the choice of words, not the tone, not the links.\n\n{{selection}}\n" },
 	];
 }
 
 /** What `/prompts` answers. */
 export function promptsReply(prompts: readonly OwnPrompt[], folder: string): string {
 	const how =
-		"A prompt is a note with the text you would otherwise type. In it, `{{selection}}` stands for the text selected in a note, `{{note}}` for the open note and `{{input}}` for the words you type after the command.";
+		"A prompt is a note with the text you would otherwise type. In it, `{{selection}}` stands for the text selected in a note, `{{note}}` for the open note and `{{input}}` for the words you type after the command. With the property `result: replace selection` the answer is not shown in the chat: it takes the place of the selected text, after a diff.";
 	const f = tidy(folder);
 	if (!f) return `**Your own prompts** are switched off: no folder is set for them (Settings → Folder of your prompts). ${how}`;
 	if (prompts.length === 0) return `**You have no prompts of your own yet.** Every note in the folder \`${f}\` becomes a command of this chat, and of Obsidian's command palette, where it can have a hotkey. ${how}`;

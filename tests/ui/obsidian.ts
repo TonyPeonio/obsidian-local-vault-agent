@@ -345,6 +345,11 @@ export class FakeEditor {
 		this.from = at;
 		this.to = at + text.length;
 	}
+	/** Selects what stands at a place: one of two equal lines. */
+	selectAt(from: number, length: number): void {
+		this.from = from;
+		this.to = from + length;
+	}
 	getSelection(): string {
 		return this.readText().slice(this.from, this.to);
 	}
@@ -371,10 +376,18 @@ export class FakeEditor {
 }
 export class MarkdownView {
 	mode: "source" | "preview" = "source";
+	/** The whole text with what was typed a moment ago, which Obsidian has not put into the file yet. */
+	typed: string | null = null;
 	constructor(
 		public file: TFile | null,
 		public editor: FakeEditor,
+		private write: (text: string) => void = () => undefined,
 	) {}
+	async save(): Promise<void> {
+		const text = this.typed;
+		this.typed = null;
+		if (text !== null) this.write(text);
+	}
 	getMode(): string {
 		return this.mode;
 	}

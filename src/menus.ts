@@ -1,4 +1,4 @@
-import { TFile, TFolder, type Menu, type MenuItem, type Plugin, type TAbstractFile } from "obsidian";
+import { TFile, TFolder, type Editor, type Menu, type MenuItem, type Plugin, type TAbstractFile } from "obsidian";
 import { t } from "./i18n";
 
 /**
@@ -23,7 +23,8 @@ export interface MenuActions {
 	summarize(path: string): void;
 	checkFolder(path: string): void;
 	askSelection(selection: string, path: string | undefined): void;
-	editSelection(selection: string, path: string | undefined): void;
+	/** `editor`: the one that was clicked in, which knows where the selected text stands. */
+	editSelection(selection: string, path: string | undefined, editor?: Editor): void;
 }
 
 export interface MenuEntry {
@@ -56,11 +57,11 @@ export function isNotePath(path: string | undefined): path is string {
  * sends the model to that file, so it is offered only where the file is a note: not in an editor
  * that shows no file, and not in one that belongs to another kind of file (a card on a canvas).
  */
-export function editorMenuEntries(selection: string, path: string | undefined, actions: MenuActions): MenuEntry[] {
+export function editorMenuEntries(selection: string, path: string | undefined, actions: MenuActions, editor?: Editor): MenuEntry[] {
 	if (!selection.trim()) return [];
 	const ask: MenuEntry = { title: t("menu.askSelection"), run: () => actions.askSelection(selection, path) };
 	if (!isNotePath(path)) return [ask];
-	return [ask, { title: t("menu.editSelection"), run: () => actions.editSelection(selection, path) }];
+	return [ask, { title: t("menu.editSelection"), run: () => actions.editSelection(selection, path, editor) }];
 }
 
 /** The item's submenu, or null where this Obsidian has none. */
@@ -100,6 +101,6 @@ export function addEntries(menu: Menu, name: string, entries: MenuEntry[], subme
 export function registerMenus(plugin: Pick<Plugin, "app" | "registerEvent">, name: string, actions: MenuActions, submenus: boolean): void {
 	plugin.registerEvent(plugin.app.workspace.on("file-menu", (menu, file) => addEntries(menu, name, fileMenuEntries(file, actions), submenus)));
 	plugin.registerEvent(
-		plugin.app.workspace.on("editor-menu", (menu, editor, info) => addEntries(menu, name, editorMenuEntries(editor.getSelection(), info.file?.path, actions), submenus)),
+		plugin.app.workspace.on("editor-menu", (menu, editor, info) => addEntries(menu, name, editorMenuEntries(editor.getSelection(), info.file?.path, actions, editor), submenus)),
 	);
 }

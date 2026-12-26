@@ -1,4 +1,4 @@
-import { FileSystemAdapter, MarkdownView, Notice, Platform, Plugin, TFile, WorkspaceLeaf, apiVersion, getLinkpath, loadPdfJs, moment, normalizePath, requestUrl } from "obsidian";
+import { FileSystemAdapter, MarkdownView, Notice, Platform, Plugin, TFile, WorkspaceLeaf, apiVersion, getLinkpath, loadPdfJs, moment, normalizePath, requestUrl, type Editor } from "obsidian";
 import { Agent, type AgentConfig } from "./agent";
 import { ApprovalModal } from "./approval-modal";
 import { BusyGate } from "./busy";
@@ -42,7 +42,11 @@ import { effectiveContext } from "./openai";
 import { InstructionModal, ProcessDailyModal } from "./prompt-modals";
 import { applyConceptLinks, conceptNames, isConceptNote, suggestConcepts } from "./concepts";
 import { ConceptModal, HistoryModal, QuizModal } from "./feature-modals";
-import { DEFAULT_PROMPTS_FOLDER, examplePrompts, fillPrompt, ownPrompts, promptUses, type Missing, type OwnPrompt } from "./own-prompts";
+import { runEdit, type EditOutcome, type EditProgress } from "./edit-run";
+import { findMentions } from "./mentions";
+import { selectedText, type SelectionEdit } from "./edit-selection";
+import { DEFAULT_PROMPTS_FOLDER, examplePrompts, fillPrompt, ownPrompts, promptPieces, promptUses, replacesSelection, unknownResult, type Missing, type OwnPrompt } from "./own-prompts";
+import { queuePreview } from "./message-queue";
 import { PastChats, parseChat, slimMessages, type SavedChat } from "./past-chats";
 import { PastChatsModal } from "./past-chats-modal";
 import { answerNoteName, answerNoteText, freePath } from "./answer-note";
@@ -329,10 +333,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 				await this.loadDailyNoteSettings();
 				return this.dailyNoteForAgent();
 			},
-			readConventions: async () => {
-				const path = this.vault.resolve(this.settings.conventionsNote);
-				return path ? this.vault.read(path) : null;
-			},
+			readConventions: () => this.readConventions(),
 		});
 
 		this.registerView(VIEW_TYPE, (leaf) => new AgentView(leaf, this));
@@ -546,7 +547,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 				summarize: (path) => void this.summarizeNote(path),
 				checkFolder: (path) => void this.checkFolder(path),
 				askSelection: (selection, path) => void this.askAboutSelection(selection, path),
-				editSelection: (selection, path) => void this.editSelection(null, { selection, path }),
+				editSelection: (selection, path, editor) => void this.editSelection(null, { selection, path, editor }),
 			},
 			!Platform.isMobile,
 		);
@@ -794,30 +795,45 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		if (!prompt) return;
 		// Before the panel takes the focus: which note was worked in is known now.
 		const filled = await this.fillOwnPrompt(prompt, "");
-		if ("text" in filled) await (await this.activateView())?.send(filled.text);
+		if ("text" in filled) await (await this.activateView())?.send(filled.text, true, filled.edit);
 		else if (filled.missing === "input") (await this.activateView())?.prefill(`/${id} `, true);
 		else this.sayMissing(prompt, filled.missing);
 	}
 
-	/** The message a prompt makes of the selection, the open note and the words after it. */
-	async fillOwnPrompt(prompt: OwnPrompt, input: string): Promise<{ text: string } | { missing: Missing | "excluded" }> {
+	/**
+	 * The message a prompt makes of the selection, the open note and the words after it; with `edit`
+	 * when its answer is to take the place of the selection. "told": a notice has said why there is none.
+	 */
+	async fillOwnPrompt(prompt: OwnPrompt, input: string): Promise<{ text: string; edit?: SelectionEdit } | { missing: Missing | "told" }> {
 		const content = await this.vault.read(prompt.path);
 		const editor = this.activeEditorView();
 		const note = this.activeNote()?.path ?? null;
-		const filled = fillPrompt(content, { input, selection: editor?.editor.getSelection() ?? "", note });
+		const replaces = replacesSelection(content);
+		const unknown = unknownResult(content);
+		if (unknown !== null) new Notice(t("prompt.result.unknown", { title: prompt.title, value: unknown }), 8000);
+		if (replaces && editor && this.readingView(editor)) return { missing: "told" };
+		const selection = editor?.editor.getSelection() ?? "";
+		const filled = fillPrompt(content, { input, selection, note });
 		if ("missing" in filled) return filled;
 		// The rule of every command: text or a name out of an excluded folder is not sent.
 		const uses = promptUses(content);
-		if (uses.has("selection") && editor?.file && this.stopsOnExcluded(editor.file.path)) return { missing: "excluded" };
-		if (uses.has("note") && note && this.stopsOnExcluded(note)) return { missing: "excluded" };
-		return filled;
+		if ((replaces || uses.has("selection")) && editor?.file && this.stopsOnExcluded(editor.file.path)) return { missing: "told" };
+		if (uses.has("note") && note && this.stopsOnExcluded(note)) return { missing: "told" };
+		if (!replaces || !editor?.file) return filled;
+		const pieces = promptPieces(content, { input, note });
+		const place = selectedText(editor.editor, editor.file.path);
+		return {
+			// (What the whole assistant is asked, when one short request is not enough.)
+			text: editSelectionPrompt(editor.file.path, selection, `follows this instruction: ${pieces.join("(the selected passage)")}`),
+			...(place && !this.namesNote(pieces.join("\n")) ? { edit: { ...place, instruction: input ? `${prompt.title}: ${queuePreview(input, 80)}` : prompt.title, prompt: pieces } } : {}),
+		};
 	}
 
-	sayMissing(prompt: OwnPrompt, missing: Missing | "excluded"): void {
-		if (missing !== "excluded") new Notice(t(`prompt.missing.${missing}`, { title: prompt.title, id: prompt.id }), 6000);
+	sayMissing(prompt: OwnPrompt, missing: Missing | "told"): void {
+		if (missing !== "told") new Notice(t(`prompt.missing.${missing}`, { title: prompt.title, id: prompt.id }), 6000);
 	}
 
-	/** The button "Make three examples": notes in the prompts folder, none of them written over. */
+	/** The button "Make four examples": notes in the prompts folder, none of them written over. */
 	async makeExamplePrompts(): Promise<void> {
 		const folder = normalizePath(this.settings.promptsFolder.trim() || DEFAULT_PROMPTS_FOLDER);
 		if (this.stopsOnExcluded(`${folder}/`)) return;
@@ -1042,14 +1058,16 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	}
 
 	/**
-	 * Asks for an instruction and has the agent rewrite the selected text (command and /edit).
+	 * Asks for an instruction and has the model rewrite the selected text (command and /edit).
 	 * `from` is the selection and its note when they are known already: the editor's right-click
 	 * menu acts on the editor that was clicked in.
 	 */
-	async editSelection(view?: AgentView | null, from?: { selection: string; path: string | undefined }): Promise<void> {
+	async editSelection(view?: AgentView | null, from?: { selection: string; path: string | undefined; editor?: Editor }): Promise<void> {
 		const editorView = from ? null : this.activeEditorView();
-		const selection = from ? from.selection : (editorView?.editor.getSelection() ?? "");
+		const editor = from ? from.editor : editorView?.editor;
+		const selection = from ? from.selection : (editor?.getSelection() ?? "");
 		const file = from ? (from.path === undefined ? null : { path: from.path }) : editorView?.file;
+		if (file && isNotePath(file.path) && editorView && this.readingView(editorView)) return;
 		// Only a note is edited this way: the model's edit goes to a markdown file, and an editor that
 		// is not a note's (a card on a canvas) has none.
 		if (!file || !isNotePath(file.path) || !selection.trim()) {
@@ -1057,12 +1075,52 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			return;
 		}
 		if (this.stopsOnExcluded(file.path)) return;
+		// Where it stands is known now: while the instruction is typed and the model writes, the note may change.
+		const place = editor ? selectedText(editor, file.path, selection) : null;
 		const modal = new InstructionModal(this.app, selection);
 		modal.open();
 		const instruction = await modal.result;
 		if (!instruction) return;
 		const target = view ?? (await this.activateView());
-		await target?.send(editSelectionPrompt(file.path, selection, instruction));
+		await target?.send(editSelectionPrompt(file.path, selection, instruction), true, place && !this.namesNote(instruction) ? { ...place, instruction } : undefined);
+	}
+
+	/** Whether an instruction names a note that is there ("in the style of [[Style guide]]"). That note has to be read for it, which the short request of an edit does not do. */
+	private namesNote(instruction: string): boolean {
+		return findMentions(instruction, this.vault).length > 0;
+	}
+
+	/** In reading view the editor behind the page still has what was selected in it before, which is not what is seen. True when a notice said so. */
+	private readingView(view: MarkdownView): boolean {
+		if (view.getMode() !== "preview") return false;
+		new Notice(t("edit.reading"), 8000);
+		return true;
+	}
+
+	/** One edit of the selected text, for the chat that shows it: one short request, then the diff (see edit-run.ts). The caller holds the gate. */
+	async editPassage(edit: SelectionEdit, signal: AbortSignal, on: EditProgress, chat: string, turn: number): Promise<EditOutcome> {
+		await this.agent.makeWay();
+		return runEdit(
+			{
+				client: this.client,
+				getConfig: () => this.agentConfig(),
+				readConventions: () => this.readConventions(),
+				readNote: async (path) => {
+					if (!this.vault.exists(path)) return null;
+					await this.saveTyped(path);
+					return this.vault.read(path);
+				},
+				write: (path, before, after) => this.writeWithApproval({ tool: "edit_note", path, before, after, summary: t("edit.summary", { path }) }, chat, turn),
+			},
+			edit,
+			signal,
+			on,
+		);
+	}
+
+	/** Has Obsidian save what was typed into an open note a moment ago, which it does by itself only after a pause: the file would not have it yet. */
+	private async saveTyped(path: string): Promise<void> {
+		for (const { view } of this.app.workspace.getLeavesOfType("markdown")) if (view instanceof MarkdownView && view.file?.path === path) await view.save();
 	}
 
 	/** Asks for options and runs the daily-notes distillation (command and /daily). */
@@ -2532,6 +2590,11 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	 */
 	numCtx(): number {
 		return effectiveContext(this.settings.numCtx, this.client.knownContext(this.settings.model));
+	}
+
+	private async readConventions(): Promise<string | null> {
+		const path = this.vault.resolve(this.settings.conventionsNote);
+		return path ? this.vault.read(path) : null;
 	}
 
 	agentConfig(): AgentConfig {

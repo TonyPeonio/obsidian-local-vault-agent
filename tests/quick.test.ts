@@ -300,6 +300,35 @@ describe("with the warm-up", () => {
 		expect(ollama.requests[3].tools).toHaveLength(ALL_TOOLS.length);
 	});
 
+	it("makes way for an edit: its long part is ended once the model is loaded, and is not counted on afterwards", async () => {
+		const { agent, ollama } = setup([{ content: "24V." }]);
+		ollama.holdLongWarmUp = true;
+		const warming = agent.warm().catch(() => "ended");
+		await agent.makeWay();
+		expect(await warming).toBeUndefined();
+		// (Ended before it was sent.)
+		expect(ollama.requests.map((r) => r.tools !== undefined)).toEqual([false]);
+		// Read to its end, it is gone from the server's memory all the same once the edit was asked.
+		ollama.holdLongWarmUp = false;
+		await agent.warm();
+		await agent.makeWay();
+		await agent.run(newConversation(), QUESTION, {});
+		expect(ollama.requests.at(-1)?.tools).toBeUndefined();
+	});
+
+	it("is not cut short for an edit where it loads the model itself", async () => {
+		const { agent, ollama } = setup([], { speed: 4500 });
+		ollama.holdLongWarmUp = true;
+		const warming = agent.warm();
+		let free = false;
+		const way = agent.makeWay().then(() => (free = true));
+		await new Promise((r) => setTimeout(r, 5));
+		expect(free).toBe(false);
+		ollama.release();
+		await Promise.all([warming, way]);
+		expect(ollama.ended).toEqual([]);
+	});
+
 	it("a model that has left the memory has everything to read again", async () => {
 		const { agent, ollama } = setup([{ content: "24V." }], { cfg: { keepAlive: "5ms" } });
 		await agent.warm();
