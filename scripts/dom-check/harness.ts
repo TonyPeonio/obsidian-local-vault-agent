@@ -12,6 +12,8 @@ import { ALL_TOOLS } from "../../src/tools";
 import { FakeOllama, FakeVault } from "../../tests/fakes";
 import { sampleAnswer, standInRender } from "../bench-render";
 import { quietPage } from "../../src/drawn-page";
+import { ApprovalModal } from "../../src/approval-modal";
+import { t } from "../../src/i18n";
 import { KNOWN_SERVERS } from "../../src/find-servers";
 import { SetupModal, type SetupActions } from "../../src/help-modals";
 import { SetupRun } from "../../src/model-download";
@@ -128,7 +130,7 @@ export async function mount(title: string): Promise<Mounted> {
 	const vault = new FakeVault({ "Ideas/Plan.md": "# Plan\nThree steps." });
 	const saved = new Map<string, ArrayBuffer>();
 	const plugin: any = {
-		settings: { model: "qwen3.5:9b", autoApproveEdits: false, maxToolResultChars: 12000, setupShown: true, showThinking: true, quizQuestions: 5, quizReviewFolder: "Review" },
+		settings: { provider: "ollama", numCtx: 32768, model: "qwen3.5:9b", autoApproveEdits: false, maxToolResultChars: 12000, setupShown: true, showThinking: true, quizQuestions: 5, quizReviewFolder: "Review" },
 		busy: new BusyGate(),
 		agent,
 		vault,
@@ -519,6 +521,7 @@ async function firstScreen(): Promise<void> {
 	const m = await mount("First screen: questions from the vault, and what needs no model");
 	const welcome = () => m.box.querySelector(".lva-welcome") as HTMLElement;
 	check("before Obsidian has read the vault it shows the four templates", welcome().querySelectorAll(".lva-suggestions")[0].children.length === 4 && !welcome().querySelector(".lva-starter"));
+	m.plugin.startsSlowly = () => true;
 	m.plugin.starters = [
 		{ kind: "topic", name: "Chess Robot", path: "Projects/Chess Robot.md" },
 		{ kind: "recent", name: "A rather long note name about greenhouse heating", path: "Ideas/A rather long note name about greenhouse heating.md" },
@@ -527,6 +530,7 @@ async function firstScreen(): Promise<void> {
 	m.view.refreshWelcome();
 	const starters = Array.from(welcome().querySelectorAll(".lva-starter")).map((b) => b.textContent);
 	check("then three questions about the user's own notes", starters.join("|") === "What do my notes say about Chess Robot?|Summarize “A rather long note name about greenhouse heating”|Which tasks are still open in my notes?", starters);
+	check("on a slow computer the two that make the model read much say so", Array.from(welcome().querySelectorAll(".lva-welcome-hint")).filter((h) => h.textContent === t("slow.starter")).length === 2);
 	check("one first screen, not two", m.box.querySelectorAll(".lva-welcome").length === 1);
 	const first = welcome();
 	m.view.refreshWelcome();
@@ -549,6 +553,12 @@ async function firstScreen(): Promise<void> {
 	await until("the second failed turn to end", () => m.box.querySelectorAll(".lva-error").length === 2 && !m.send.classList.contains("lva-stop"));
 	check("another failure does not", button(m.box.querySelectorAll(".lva-error")[1], "Setup checklist") === null && button(m.box.querySelectorAll(".lva-error")[1], "Report this problem") !== null);
 	(m.view as any).resetConversation();
+
+	const full = await mount("The model does not fit into the memory");
+	full.agent.turns.push([{ error: "model requires more system memory (7.4 GiB) than is available (3.1 GiB)" }]);
+	await full.type("What did I decide about the gantry?");
+	await until("the turn to end", () => !!full.box.querySelector(".lva-error") && !full.send.classList.contains("lva-stop"));
+	check("a model that does not fit is said in plain words, with a button that makes room and asks again", button(full.box, t("memory.askAgain")) !== null && /not enough free memory/.test(full.box.querySelector(".lva-error")!.textContent ?? ""));
 }
 
 /** 7. A slow computer: the plugin's own agent answers from the passages alone, and goes on when they do not hold the answer. */
@@ -641,8 +651,8 @@ async function promptsOfOnesOwn(): Promise<void> {
 
 	await m.type("/prompts");
 	await until("the answer to /prompts", () => /no prompts of your own yet/.test(m.messages.textContent ?? ""));
-	const make = Array.from(m.messages.querySelectorAll("button")).find((b) => b.textContent === "Make three examples") as HTMLButtonElement;
-	check("without any, a button makes three", !!make);
+	const make = Array.from(m.messages.querySelectorAll("button")).find((b) => b.textContent === t("prompt.examples")) as HTMLButtonElement;
+	check("without any, a button makes some", !!make);
 	make.click();
 	await until("the list of them", () => /\/translate/.test(m.messages.textContent ?? ""));
 	check("and then lists them", /\/explain-simply[\s\S]*\/open-questions[\s\S]*\/translate/.test(m.messages.textContent ?? ""));
@@ -1178,12 +1188,51 @@ async function loadsNothing(): Promise<void> {
 	box.remove();
 }
 
+/** 13. The diff dialog of a change with several parts, one of which would load a picture: as wide as on a computer, and as narrow as on a phone. */
+async function diffDialog(): Promise<void> {
+	const filler = (what: string) => Array.from({ length: 12 }, (_, i) => `${what}, line ${i + 1}: the frame is sanded, primed and painted twice before the wheels go on.`).join("\n\n");
+	const before = `# Bicycle\n\nThe chain is worn.\n\n${filler("Frame")}\n\nThe brakes squeal.\n\n${filler("Wheels")}\n\nThe light flickers.\n`;
+	const after = before.replace("The chain is worn.", "The chain is new since May and has 116 links.").replace("The brakes squeal.", "The brakes are quiet again.\nPads: resin.").replace("The light flickers.", "The light is fine.\n\n![map](https://pictures.example/a-rather-long-address/that-does-not-fit-into-one-line-of-a-phone.png?id=0123456789)");
+	for (const width of [640, 340]) {
+		scenario = `diff dialog, ${width} pixels wide`;
+		const cell = (document.getElementById("gallery") as any).createDiv({ cls: "cell" });
+		cell.createDiv({ cls: "cell-title", text: scenario });
+		const panel: HTMLElement = cell.createDiv({ cls: "panel lva-dialog-panel" });
+		panel.style.width = `${width}px`;
+		Modal.host = panel;
+		const modal = new ApprovalModal({} as any, { tool: "replace_note", path: "Projects/Bicycle.md", before, after, summary: "Bring Projects/Bicycle.md up to date", onParts: () => undefined }, "chat");
+		modal.open();
+		Modal.host = null;
+		const el = (sel: string) => panel.querySelector(sel) as HTMLElement;
+		const diff = el(".lva-diff");
+		// Obsidian's window gives both; this page is much larger than a phone.
+		modal.modalEl.style.width = "auto";
+		diff.style.maxHeight = "300px";
+		const boxes = Array.from(diff.querySelectorAll<HTMLInputElement>("input[type=checkbox]"));
+		check("each of the three parts has a box", boxes.length === 3 && boxes.every((b) => b.checked && b.offsetWidth > 0));
+		check("the picture is named over the diff", /pictures\.example/.test(el(".lva-approval-risks").textContent ?? ""), el(".lva-approval-risks").textContent);
+		check("nothing is wider than the dialog", panel.scrollWidth <= panel.clientWidth + 1, [panel.scrollWidth, panel.clientWidth]);
+		const line = el(".lva-diff-risk");
+		const inSight = () => line.getBoundingClientRect().bottom <= diff.getBoundingClientRect().bottom + 1 && line.getBoundingClientRect().top >= diff.getBoundingClientRect().top - 1;
+		check("its line is out of sight at first", !inSight());
+		el(".lva-risk-go").click();
+		await until("the line to be in sight", inSight);
+		check("a click on it shows its line", true);
+		boxes[2].click();
+		check("without that part there is no warning, and the button says how much is written", !el(".lva-approval-risks") && el("button.mod-cta").textContent === t("approve.some", { taken: 2, count: 3 }), el("button.mod-cta").textContent);
+		boxes[2].click();
+		boxes[1].click();
+		diff.scrollTop = 0;
+		check("the part left out is still there to be read", !!el(".lva-diff-part.lva-left-out") && Number(getComputedStyle(el(".lva-diff-part.lva-left-out")).opacity) > 0.3);
+	}
+}
+
 async function run(): Promise<{ results: Result[]; numbers: Record<string, number | string>; error?: string }> {
 	try {
 		// run.mjs opens one page per part, so that the two run side by side.
 		const only = new URLSearchParams(location.search).get("part");
 		if (only !== "setup") for (const s of [streaming, scrolling, progress, queueing, pictures, firstScreen, quickAnswers, relatedNotes, pastChats, editQuestion, promptsOfOnesOwn, loadsNothing]) await s();
-		if (only !== "chat") await setup();
+		if (only !== "chat") for (const s of [setup, diffDialog]) await s();
 	} catch (err) {
 		return { results, numbers, error: `${scenario}: ${(err as Error).stack ?? String(err)}` };
 	}
