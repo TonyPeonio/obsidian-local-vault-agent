@@ -2,7 +2,7 @@ import { chatModelOptions } from "./model-picker";
 import { sameModel } from "./ollama";
 import { ItemView, MarkdownRenderer, Notice, WorkspaceLeaf, normalizePath, setIcon } from "obsidian";
 import type LocalVaultAgentPlugin from "./main";
-import { GROUNDING_PREFIX, QUESTION_CONTINUE_TEXT, QUESTION_FOLLOW_THROUGH_TEXT, isAgentLine, newConversation, ownWords, type Conversation } from "./agent";
+import { GROUNDING_PREFIX, QUESTION_CONTINUE_TEXT, QUESTION_FOLLOW_THROUGH_TEXT, asksAboutOpenNote, isAgentLine, newConversation, ownWords, type Conversation } from "./agent";
 import { unattendedWrites } from "./approval";
 import { recordOutcomes, restoredCards, type ToolOutcome } from "./chat-restore";
 import type { Lease } from "./busy";
@@ -14,7 +14,7 @@ import { checkLabel, parseCheckRequest, type GardenCheck } from "./garden-checks
 import type { GardenFix, GardenReport } from "./gardener";
 import { addLinksLabel, type OrphanHome, type OrphanProposal } from "./orphan-homes";
 import { addRelatedLabel, addableRelated, type RelatedProposal } from "./related";
-import { HELP_TEXT, attachMentions, correctedCommand, matchNotes, namesInVault, parseSlash, unknownSlash, unknownSlashReply, unusedWords, unusedWordsReply, wordsAfter, type UnknownSlash } from "./mentions";
+import { HELP_TEXT, attachMentions, correctedCommand, hasAttachedNotes, matchNotes, namesInVault, parseSlash, unknownSlash, unknownSlashReply, unusedWords, unusedWordsReply, wordsAfter, type UnknownSlash } from "./mentions";
 import { MessageQueue, queuePreview, restoredDraft, withDraft, type QueuedMessage } from "./message-queue";
 import { conversationToMarkdown } from "./transcript";
 import { localDate } from "./note-lines";
@@ -550,7 +550,7 @@ export class AgentView extends ItemView {
 					// Only a reply of the model, as during the session: one the plugin wrote itself (a quiz step, `/help`, `/garden`) never had playable times.
 					if (modelTurn(messages, i)) this.playableTimestamps([bubble], this.turnNotes(messages, i));
 					addAnswerActions(this, root, m.content, askedBefore(messages, i));
-					if (m.quick) addLookFurther(this, root, askedBefore(messages, i));
+					if (m.quick) addLookFurther(this, root, askedBefore(messages, i), hasAttachedNotes(questionBefore(messages, i)));
 				}
 				// Each card as it ended: failed calls red, a call the turn never finished marked as stopped,
 				// and the Undo button of every write that is still in the change history.
@@ -677,19 +677,26 @@ export class AgentView extends ItemView {
 	/** Takes a message: sends it now, or queues it (visibly) while the model is busy. */
 	private async accept(text: string, attach: boolean, images: string[] = [], thorough = false): Promise<void> {
 		if (!text) return;
+		// (With a picture, "this page" is what the picture shows.)
+		const openNote = attach && images.length === 0 && asksAboutOpenNote(text) ? this.plugin.vault.getActiveNotePath() : undefined;
 		// After the saved chat is in place: a message that overtook it lost that chat (see `whenRestored`).
 		if (this.restored) await this.restored;
 		if (this.mustWait(text, images.length)) {
-			this.queue.add(text, attach, images, thorough);
+			this.queue.add(text, attach, images, thorough, openNote);
 			this.renderQueue();
 			return;
 		}
-		await this.deliver({ text, attach, images, thorough });
+		await this.deliver({ text, attach, images, thorough, openNote });
 	}
 
 	/** The question a reply of this chat answers. */
 	questionOf(reply: ChatMessage): string {
 		return askedBefore(this.conversation.messages, this.conversation.messages.indexOf(reply));
+	}
+
+	/** Whether notes were attached to that question. */
+	hadNotes(reply: ChatMessage): boolean {
+		return hasAttachedNotes(questionBefore(this.conversation.messages, this.conversation.messages.indexOf(reply)));
 	}
 
 	/** "Look further" under a quick answer: the question again, for the whole assistant. */
@@ -1465,7 +1472,7 @@ export class AgentView extends ItemView {
 	}
 
 	/** Sends one message now: a command, a quiz answer, a quiz request, or a turn of the agent. */
-	private async deliver(item: Pick<QueuedMessage, "text" | "attach" | "images" | "thorough">): Promise<void> {
+	private async deliver(item: Pick<QueuedMessage, "text" | "attach" | "images" | "thorough" | "openNote">): Promise<void> {
 		const { text, attach, images } = item;
 		/** Back to the front of the queue: something took the model between the check and now. */
 		const requeue = () => {
@@ -1606,7 +1613,7 @@ export class AgentView extends ItemView {
 			asked = this.conversation;
 			ticker = window.setInterval(progress, 1000);
 			const user = this.userBubble(text);
-			const noted = attach ? await attachMentions(text, this.plugin.vault, this.plugin.settings.maxToolResultChars * 2) : { message: text, attached: [] as string[] };
+			const noted = attach ? await attachMentions(text, this.plugin.vault, this.plugin.settings.maxToolResultChars * 2, item.openNote) : { message: text, attached: [] as string[] };
 			const attached = noted.attached;
 			let message = noted.message;
 			if (images.length) {
@@ -1619,6 +1626,9 @@ export class AgentView extends ItemView {
 			}
 			if (attached.length) {
 				user.createDiv({ cls: "lva-attached", text: `Attached: ${attached.map((p) => p.replace(/\.md$/i, "")).join(", ")}` });
+			} else if (item.openNote !== undefined && this.conversation.messages.every((m) => m.aside || m.about)) {
+				// Later in a chat "this note" may be one it was about.
+				user.createDiv({ cls: "lva-attached", text: t("view.openNote.none") });
 			}
 			// The reader's own message: always shown, wherever they had scrolled to.
 			this.scrollToBottom(true);
@@ -1659,7 +1669,7 @@ export class AgentView extends ItemView {
 						progress();
 					},
 					onLookFurther: () => {
-						this.messagesEl.createDiv({ cls: "lva-msg lva-note", text: t("view.quick.missed") });
+						this.messagesEl.createDiv({ cls: "lva-msg lva-note", text: t(attached.length ? "view.quick.missed.attached" : "view.quick.missed") });
 						this.scrollToBottom();
 					},
 					onAssistantStart: () => {
@@ -2385,7 +2395,7 @@ class TurnRenderer {
 			const text = this.content;
 			await this.enqueue(() => this.stream.finish(text));
 			addAnswerActions(this.view, this.root, this.content, this.view.questionOf(message));
-			if (message.quick) addLookFurther(this.view, this.root, this.view.questionOf(message));
+			if (message.quick) addLookFurther(this.view, this.root, this.view.questionOf(message), this.view.hadNotes(message));
 			// innerText, not textContent: one block per line, as it is read on screen.
 			this.view.announce(this.contentEl.innerText);
 		} else {
@@ -2447,16 +2457,21 @@ class TurnRenderer {
 	}
 }
 
-/** The user's question that the message at `at` answers, without the notes and pictures attached to it. */
-function askedBefore(messages: ChatMessage[], at: number): string {
-	for (let i = at - 1; i >= 0; i--) if (messages[i].role === "user" && !messages[i].nudge && !messages[i].aside) return ownWords(messages[i].content).trim();
+/** The user's question that the message at `at` answers, with the notes and pictures attached to it. */
+function questionBefore(messages: ChatMessage[], at: number): string {
+	for (let i = at - 1; i >= 0; i--) if (messages[i].role === "user" && !messages[i].nudge && !messages[i].aside) return messages[i].content;
 	return "";
 }
 
-/** Under a quick answer: what it was made from, and the way to the whole assistant. */
-function addLookFurther(view: AgentView, root: HTMLElement, question: string): void {
+/** The same without them. */
+function askedBefore(messages: ChatMessage[], at: number): string {
+	return ownWords(questionBefore(messages, at)).trim();
+}
+
+/** Under a quick answer: what it was made from (the notes attached to the question, or the passages found for it), and the way to the whole assistant. */
+function addLookFurther(view: AgentView, root: HTMLElement, question: string, attached: boolean): void {
 	const el = root.createDiv({ cls: "lva-quick" });
-	el.createSpan({ text: t("view.quick.note") });
+	el.createSpan({ text: t(attached ? "view.quick.note.attached" : "view.quick.note") });
 	if (!question) return;
 	const btn = el.createEl("button", { cls: "lva-found-enough", text: t("view.quick.further"), attr: { "aria-label": t("view.quick.further.hint") } });
 	btn.addEventListener("click", () => {

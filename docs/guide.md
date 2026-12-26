@@ -298,11 +298,13 @@ model when it is spilling into RAM, and a warning if the chosen model cannot cal
 **Quick answers.** On a computer without a strong graphics card most of the wait for an answer is
 reading: the plugin's instructions, its tools and the outline of your vault come before your
 question. So where reading is slow, a question gets a shorter request: the passages the plugin's own
-search found, your question, the one before it, and your own instructions and conventions. The line
-under the message box says about how long the reading takes. The answer says *Answered from the
-passages above*, with a button **Look further**, which asks the whole assistant: it can search with
-other words and read whole notes, and takes longer. When the passages do not hold the answer, that
-happens by itself, and the chat says so.
+search found, your question, the one before it, and your own instructions and conventions. When notes
+are attached to the question, by you or because it asks about *this note*, their text takes the place
+of the passages, unless a note was too long to be attached whole. The line under the message box says
+about how long the reading takes. The answer says *Answered from the passages above* (or *from what is
+attached to your question*), with a button **Look further**, which asks the whole assistant: it can
+search with other words and read whole notes, and takes longer. When the passages do not hold the
+answer, that happens by itself, and the chat says so.
 
 It is decided by the wait. The plugin learns from Ollama's own figures how many tokens a second your
 model reads on this computer, and gives a quick answer only when that saves ten seconds or more.
@@ -534,7 +536,12 @@ alone, and the saved chat is not changed. If the recording cannot be played, a s
 so.
 
 **Composer.** `@` picks a note to attach to your message (its content is included, so no tool call
-is needed); `/` lists the commands, those whose name begins with what you typed first, then those
+is needed). A short question about *this note*, *this page* or *the open note* ("What does this note
+say about the budget?") gets the note that is open attached in the same way, without the `@`: the
+line *Attached: …* under the question names it, and no other note is searched for the answer. When
+no note is open, or the open one is in an excluded folder, that line says so. A message that asks for
+a change ("Fix the typos in this note"), has a link in it or came with a picture is sent as it is.
+`/` lists the commands, those whose name begins with what you typed first, then those
 that only contain it. These work without the model, so there is no waiting for it: `/find` (and
 some words: shows the matching passages of your notes), `/said` (and some words: where they were
 said in your recorded lectures, with Lecture Companion), `/garden`,

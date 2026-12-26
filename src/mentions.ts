@@ -23,6 +23,9 @@ const LINK = /\[\[([^\]|#]{1,500})(?:[#|][^\]]{0,500})?\]\]/g;
  * `ownWords` in agent.ts).
  */
 export const ATTACHED_OPENING = "\n\n(The user attached";
+const ATTACHED_NOTES = `${ATTACHED_OPENING} the following note`;
+/** What stands at the end of an attached note that was too long to attach whole. */
+const CUT = "\n[… truncated; use read_note with an offset for the rest]";
 
 /** Wikilinks in the user's text that resolve to notes, deduplicated, in order of appearance. */
 export function findMentions(text: string, vault: VaultAccess): Mention[] {
@@ -37,12 +40,34 @@ export function findMentions(text: string, vault: VaultAccess): Mention[] {
 	return out;
 }
 
+/** Whether notes were attached to a message. */
+export function hasAttachedNotes(message: string): boolean {
+	const at = message.indexOf(ATTACHED_OPENING);
+	return at >= 0 && message.startsWith(ATTACHED_NOTES, at);
+}
+
+/**
+ * The text of the notes attached to a message, or null when none is attached or something the message
+ * names is not there in full: a note that was cut or left out for its length, a link to a note that
+ * does not exist, a picture. Then the text alone may not hold the answer.
+ */
+export function attachedInFull(message: string, vault: VaultAccess): string | null {
+	if (!hasAttachedNotes(message)) return null;
+	const end = message.indexOf(ATTACHED_OPENING);
+	const text = message.slice(message.indexOf("--- Attached note: ", end));
+	if (text.includes(CUT) || text.includes(ATTACHED_OPENING)) return null;
+	const links = Array.from(message.slice(0, end).matchAll(LINK), (m) => vault.resolve(m[1].trim()));
+	return links.every((path) => path !== null && text.includes(`--- Attached note: ${path} ---\n`)) ? text : null;
+}
+
 /**
  * Appends the contents of mentioned notes to the message so the model has them without a
- * tool call. `maxTotalChars` bounds the whole attachment block.
+ * tool call. `maxTotalChars` bounds the whole attachment block. `also` is a note the text means
+ * without a link to it ("this note").
  */
-export async function attachMentions(text: string, vault: VaultAccess, maxTotalChars: number): Promise<{ message: string; attached: string[] }> {
+export async function attachMentions(text: string, vault: VaultAccess, maxTotalChars: number, also?: string | null): Promise<{ message: string; attached: string[] }> {
 	const mentions = findMentions(text, vault);
+	if (also && vault.exists(also) && !mentions.some((m) => m.path === also)) mentions.push({ raw: "", path: also });
 	if (mentions.length === 0) return { message: text, attached: [] };
 	let budget = maxTotalChars;
 	const parts: string[] = [];
@@ -50,16 +75,18 @@ export async function attachMentions(text: string, vault: VaultAccess, maxTotalC
 	for (const m of mentions) {
 		if (budget <= 200) break;
 		const content = await vault.read(m.path);
-		const body = content.length > budget ? content.slice(0, budget) + "\n[… truncated; use read_note with an offset for the rest]" : content;
+		const body = content.length > budget ? content.slice(0, budget) + CUT : content;
 		budget -= body.length;
 		parts.push(`--- Attached note: ${m.path} ---\n${body}`);
 		attached.push(m.path);
 	}
 	// What the question asks for and the attached notes do not say is often one link away ("the
-	// net is described in [[NNUE Training]]"): bring those passages along.
-	const linked = await linkedPassages(text, attached, vault, Math.min(budget, LINKED_BUDGET));
+	// net is described in [[NNUE Training]]"): bring those passages along. Not for the open note: what
+	// "this note" says is asked of it alone, and another note's budget would stand beside its own.
+	const named = attached.filter((path) => mentions.some((m) => m.raw && m.path === path));
+	const linked = await linkedPassages(text, named, vault, Math.min(budget, LINKED_BUDGET));
 	for (const p of linked) parts.push(`--- From ${p.path}${p.crumb ? ` › ${p.crumb}` : ""}, which the attached note links to ---\n${p.text}`);
-	const message = `${text}${ATTACHED_OPENING} the following note${attached.length === 1 ? "" : "s"} to this message. They are already read; do not read them again. If they do not fully answer the question, find the rest in the vault with search_passages or by following their wikilinks before saying it is not recorded.)\n\n${parts.join("\n\n")}`;
+	const message = `${text}${ATTACHED_NOTES}${attached.length === 1 ? "" : "s"} to this message. They are already read; do not read them again. If they do not fully answer the question, find the rest in the vault with search_passages or by following their wikilinks before saying it is not recorded.)\n\n${parts.join("\n\n")}`;
 	return { message, attached };
 }
 

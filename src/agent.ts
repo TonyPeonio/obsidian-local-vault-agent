@@ -5,13 +5,14 @@ import { effectiveContext } from "./openai";
 import { blockIdEdits, linkedTargets, planCitations, plainText, quotable, withPassages, type CitationMode } from "./citations";
 import { foundBlock } from "./found";
 import { buildOutline, outlineBudget, type OutlineSize } from "./outline";
-import { fitsQuickAnswer, keepAliveMs, lastExchange, mayBecomeNotInPassages, quickMessages, quickPaysOff, quickSystemPrompt, readingSpeed, saysNotInPassages } from "./quick";
+import { fitsQuickAnswer, keepAliveMs, lastExchange, mayBecomeNotInPassages, quickMessages, quickNoteMessages, quickPaysOff, quickSystemPrompt, readingSpeed, saysNotInPassages } from "./quick";
 import { weakMatch } from "./retrieval";
 import { localDate } from "./note-lines";
 import { RISKY_WRITE_CAUTION, mayPassUnseen } from "./note-risks";
 import { ToolError, pathHasWords, toOllamaTools } from "./tools";
 import { INVALID_ARGUMENTS } from "./types";
-import { ATTACHED_OPENING } from "./mentions";
+import { ATTACHED_OPENING, attachedInFull } from "./mentions";
+import { namesOpenNote, withoutNoteNames } from "./open-note";
 import { safeMarkdown } from "./safe-markdown";
 import type { UndoStack } from "./undo";
 import type {
@@ -149,6 +150,8 @@ function standaloneQuestion(text: string, firstTurn: boolean): boolean {
 	if (t.length < 8 || t.length > 400 || t.includes("\n") || t.startsWith("/")) return false;
 	if (/\[\[[^\]]{1,1000}\]\]|!\[/.test(t)) return false;
 	if (EDIT_REQUEST.test(t)) return false;
+	// About one note, and not one that a search could tell from the others.
+	if (namesOpenNote(t)) return false;
 	if (!firstTurn && POINTS_BACK.test(t)) return false;
 	return /\?\s*$/.test(t) || QUESTION_WORD.test(t);
 }
@@ -162,6 +165,23 @@ function standaloneQuestion(text: string, firstTurn: boolean): boolean {
 export function ownWords(message: string): string {
 	const at = message.indexOf(ATTACHED_OPENING);
 	return at < 0 ? message : message.slice(0, at);
+}
+
+/**
+ * A short message about the note that is open ("What does this note say about the budget?"), which is
+ * then attached to it. Not a request to change something, which the tools do from the note as it is
+ * then, and not a message with a link: the note it is about may be that one.
+ */
+export function asksAboutOpenNote(message: string): boolean {
+	const text = typedWords(message).replace(/"[^"\n]*"|“[^”\n]*”/g, " ").trim();
+	return text.length <= 400 && !text.startsWith("/") && !ownWords(message).includes("[[") && namesOpenNote(text) && !asksForChange(message);
+}
+
+/** A question that the notes attached to it may answer alone: of the kind a quick answer is given to, and about no more than what they say. */
+function asksOfAttached(message: string, firstTurn: boolean): boolean {
+	const question = withoutNoteNames(ownWords(message)).trim();
+	// "About [[Plan]]: what does it cost?" (the right-click menu begins it so) says itself what "it" is.
+	return looksLikeVaultQuestion(question, firstTurn || /^about the note:/i.test(question)) && !asksForChange(message);
 }
 
 /** How a message that asks to be told something begins. Wider than `QUESTION_WORD`: "list", "compare" and "read" ask for an answer too. */
@@ -1131,7 +1151,7 @@ export class Agent {
 	): Promise<void> {
 		// A warm-up still reading the prompt: let it finish, then start from what it read. A question
 		// that may get a quick answer does not wait: that is decided once its passages are found.
-		const quickAllowed = this.deps.readSpeed !== undefined && !opts.thorough && (this.deps.getConfig().quickAnswers ?? true) && fitsQuickAnswer(userText);
+		const quickAllowed = this.deps.readSpeed !== undefined && !opts.thorough && (this.deps.getConfig().quickAnswers ?? true) && fitsQuickAnswer(withoutNoteNames(ownWords(userText)));
 		if (this.warming) await (quickAllowed ? this.warmLoaded : this.warming.catch(() => undefined));
 		const readSpeed = this.deps.readSpeed?.();
 		const mayBeQuick = quickAllowed && readSpeed !== undefined;
@@ -1347,6 +1367,13 @@ export class Agent {
 				}
 			}
 		}
+		// The notes attached to a question are what a search would have to find: they take its place in the short request.
+		// (What was said in a lecture is in its transcript, not in the note. "What does the note say" asks the note.)
+		const attached = !handed && mayBeQuick && (cfg.preSearch ?? true) && asksOfAttached(userText, firstTurn) ? attachedInFull(userText, vault) : null;
+		if (attached !== null && !(toolByName.has("lecture_transcript") && LECTURE_QUESTION.test(withoutNoteNames(ownWords(userText)).replace(/\bthe note says?\b/gi, "")))) {
+			const prompt = quickSystemPrompt({ language: cfg.answerLanguage ?? "", extra: cfg.extraSystemPrompt, conventions });
+			quick = { messages: quickNoteMessages(prompt, earlier, attached, ownWords(userText), context), systemChars: prompt.length };
+		}
 		if (quick) {
 			const tokens = (chars: number) => chars / this.charsPerToken;
 			const quickTokens = tokens(quick.messages.reduce((n, m) => n + m.content.length, 0));
@@ -1503,8 +1530,9 @@ export class Agent {
 						emptyNudges++;
 						nudge = "Your reply was empty. Answer now with what you have found so far; if a step is still missing, do it.";
 					}
-				} else if (groundingNudges < 1 && toolsUsed === 0 && !conversation.messages.some((m) => m.role === "tool") && claimsUnmadeSearch(assistant.content) && !looksLikePermissionQuestion(assistant.content)) {
-					// "I found this by searching…" when nothing was searched: send it back once. (A reply that
+				} else if (groundingNudges < 1 && toolsUsed === 0 && !conversation.messages.some((m) => m.role === "tool") && claimsUnmadeSearch(assistant.content) && (readPaths.length === 0 || /\bsearch/i.test(assistant.content)) && !looksLikePermissionQuestion(assistant.content)) {
+					// "I found this by searching…" when nothing was searched: send it back once. (Of a note attached
+					// to the message the model may well say that it read it. A reply that
 					// stops to ask "shall I proceed?" is answered below, and has to use the tools then.)
 					groundingNudges++;
 					nudge = UNMADE_SEARCH_NUDGE;
