@@ -206,7 +206,9 @@ name, with no request to the model); the
 settings page; and
 *Report a problem* (the report has the versions, has no note text, chat text or vault path, and
 no request is made). Another spec (`drawn.e2e.ts`) gives everything that was ever found to load or run something to Obsidian,
-with and without the plugin's check, and asks whether Obsidian still reads code as the plugin thinks it does.
+with and without the plugin's check, and asks whether Obsidian still reads code as the plugin thinks it does. The job `older` of the workflow gives the same to
+Obsidian 1.7.4, close to `minAppVersion`, and 1.12.7, which has an older browser and draws with Mermaid itself. What
+they load is not the same: only there is the picture before a video asked for while the element is made.
 A third (`streaming.e2e.ts`) uses a stand-in that streams slowly, like a
 model: a reply drawn block by block ends as exactly one render of the finished text by Obsidian's
 own renderer, a message sent meanwhile waits in the queue, Stop hands the queue back, the list
@@ -221,7 +223,7 @@ Obsidian window, which is why it is not part of `npm test`. The window is drawn 
 (2026-11-17). The local run was not repeated on the final code of 0.9.0, and the tenth spec (vault
 suggestions, 0.10.0), the eleventh (turning a check off in the chat, 0.11.0) and the twelfth (links
 for orphans, 0.11.0) have not been run locally at all; the workflow in GitHub Actions is the run to rely on.
-The specs added from 0.12.0 on have not been run locally either. All of them, up to those of 0.17.0 (the related notes in the sidebar), pass in the workflow.
+The specs added from 0.12.0 on have not been run locally either. All of them, up to those of 0.17.1 (what an answer may show), pass in the workflow.
 
 The benchmark (`scripts/e2e-large.ts`) runs 30 scenarios on a generated 336-note vault
 (`scripts/make-vault.mjs`, with `scripts/large-facts.json` recording the facts the checks look
