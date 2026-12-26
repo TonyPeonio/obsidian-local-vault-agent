@@ -83,6 +83,7 @@ const NO_CONTROL: Partial<Record<Key, string>> = {
 	slowMachine: "what 'Put it back' restores",
 	speedTest: "the last measurement",
 	readSpeed: "how fast this computer reads, learned from replies",
+	processorNoticeShown: "remembers that the notice about running without a graphics card was shown",
 };
 
 describe("the settings page", () => {

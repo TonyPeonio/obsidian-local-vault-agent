@@ -471,6 +471,19 @@ const en = {
 	"survey.dismiss": "Don't ask again",
 	"survey.thanks": "Thank you. The link opens GitHub; nothing was sent.",
 
+	// How the chat model is loaded: partly on the graphics card, or without one
+	"placement.partly": "{model} is only partly on the GPU ({onGpu} of {size} GB{context}); the rest runs from system RAM, several times slower.",
+	"placement.context": "at a {k}k context",
+	"placement.window.either": "Lower the context window in settings (32768, or 16384 on an 8 GB card)",
+	"placement.window": "Lower the context window in settings to {n}",
+	"placement.windowOrModel": "{window} or pick a smaller model such as {model}.",
+	"placement.model": "Pick a smaller model such as {model}.",
+	"placement.others": "Close other programs that use the graphics card: it has more room for the model the next time that is loaded.",
+	"placement.processor": "Local Vault Agent: {model} runs without a graphics card, so answers take a while. “Test connection and speed” in settings measures how fast it is and, when it is slow, offers a set-up that gives the model less to read.",
+	"tune.processor": "Ollama has no graphics card it can use, so the processor does the work.",
+	"tune.processor.memory": "The model and its context take {size} of memory.",
+	"tune.spill.small": "Too slow for agent turns: part of the model is in system RAM, although the context is already small. Use a smaller model.",
+
 	// Errors a turn ends on
 	"error.contextTooSmall":
 		"The server has {model} loaded with a context window of {have} tokens. The plugin's instructions and tool list need at least {need} to leave room for a conversation, so nothing was sent: the server would have dropped the start of the prompt, which is the instructions. Load the model with more. LM Studio: the context length slider when loading the model. llama.cpp: start llama-server with -c {suggest} or more.",

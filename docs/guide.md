@@ -293,7 +293,9 @@ Agent:*.
 **Test connection and speed.** The settings button runs a short generation at your context size
 and asks Ollama how much of the model is on the GPU. You get a verdict in plain words and a
 button for what to do: a larger context when there is room, a smaller one or a smaller installed
-model when it is spilling into RAM, and a warning if the chosen model cannot call tools.
+model when it is spilling into RAM, and a warning if the chosen model cannot call tools. When Ollama
+has no graphics card it can use, the verdict says that, and what is offered is the set-up for a slow
+machine (below).
 
 **Quick answers.** On a computer without a strong graphics card most of the wait for an answer is
 reading: the plugin's instructions, its tools and the outline of your vault come before your

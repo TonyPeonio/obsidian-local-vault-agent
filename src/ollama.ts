@@ -1,4 +1,5 @@
 import { BrokenStreamError, ThinkSplitter, ToolCallAccumulator, embeddingVectors, modelContext, fromOpenAIChoice, modelIds, openAIOptions, readPiece, reasoningIn, sse, streamedObject, toOpenAIMessages, type Provider } from "./openai";
+import { t } from "./i18n";
 import { INVALID_ARGUMENTS, type ChatMessage, type OllamaToolSpec, type ToolCall } from "./types";
 
 export interface ModelInfo {
@@ -783,15 +784,30 @@ export function sameModel(a: string, b: string): boolean {
 	return canonicalModelName(a) === canonicalModelName(b);
 }
 
+/** The smallest chat model the plugin is measured on, and the size of its file in bytes. */
+const SMALLEST_MEASURED = { name: "qwen3.5:4b", size: 3.3e9 };
+
 /**
- * A one-line warning when the chat model is not fully on the GPU (Ollama's /api/ps reports how much
- * of it is in VRAM), or undefined when it is. A model that spills into system RAM runs several
- * times slower, and the usual cause is a context window too large for the card.
+ * A one-line warning when the chat model is only partly on the GPU (Ollama's /api/ps reports how
+ * much of it is in VRAM), or undefined when all of it is, or none. A model that spills into system
+ * RAM runs several times slower, and the usual cause is a context window too large for the card.
+ * With nothing of it on a card there is no card to make it fit on: see `runsOnProcessor`.
  */
 export function placementWarning(running: RunningModel[], model: string): string | undefined {
 	const m = running.find((r) => sameModel(r.name, model));
-	if (!m || m.size <= 0 || m.sizeVram >= m.size * 0.98) return undefined;
+	if (!m || m.size <= 0 || m.sizeVram <= 0 || m.sizeVram >= m.size * 0.98) return undefined;
 	const gb = (n: number) => (n / 1e9).toFixed(1);
-	const ctx = m.contextLength ? ` at a ${Math.round(m.contextLength / 1024)}k context` : "";
-	return `${model} is only partly on the GPU (${gb(m.sizeVram)} of ${gb(m.size)} GB${ctx}); the rest runs from system RAM, several times slower. Lower the context window in settings (32768, or 16384 on an 8 GB card) or pick a smaller model such as qwen3.5:4b.`;
+	const now = m.contextLength;
+	// Only what would change something is advised: a window smaller than the one in use, a model smaller than the one in use.
+	const windows = [32768, 16384].filter((n) => !now || n < now);
+	const lower = windows.length === 2 ? t("placement.window.either") : windows.length === 1 ? t("placement.window", { n: windows[0] }) : "";
+	const smaller = !sameModel(model, SMALLEST_MEASURED.name) && m.size > SMALLEST_MEASURED.size;
+	const advice = smaller ? (lower ? t("placement.windowOrModel", { window: lower, model: SMALLEST_MEASURED.name }) : t("placement.model", { model: SMALLEST_MEASURED.name })) : lower ? `${lower}.` : t("placement.others");
+	return `${t("placement.partly", { model, onGpu: gb(m.sizeVram), size: gb(m.size), context: now ? ` ${t("placement.context", { k: Math.round(now / 1024) })}` : "" })} ${advice}`;
+}
+
+/** Whether the chat model is loaded with nothing of it on a graphics card: there is none, or Ollama cannot use it. */
+export function runsOnProcessor(running: RunningModel[], model: string): boolean {
+	const m = running.find((r) => sameModel(r.name, model));
+	return m !== undefined && m.size > 0 && m.sizeVram <= 0;
 }

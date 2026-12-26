@@ -247,7 +247,7 @@ describe("the settings", () => {
 			gardenLearning: true, gardenChecks: { moved: true, ghost: true, inboxes: true, mentions: true, duplicates: true, orphans: true, stubs: true },
 			dailyInboxHeading: "Capture", dailyTopicsFolder: "Topics", dailyMoveItems: true, conceptFolders: ["Concepts", "Topics"], quizQuestions: 5, quizReviewFolder: "Quiz reviews", promptsFolder: "Prompts",
 			nightlyDaily: false, nightlyTime: "02:00", weeklyDigest: false, digestDay: 0, digestTime: "18:00", digestFolder: "Digests", jobRuns: {},
-			setupShown: false, survey: "ask", answeredTurns: 0, slowMachine: [], speedTest: null, readSpeed: null, settingsVersion: 4,
+			setupShown: false, survey: "ask", answeredTurns: 0, slowMachine: [], speedTest: null, readSpeed: null, processorNoticeShown: false, settingsVersion: 4,
 		});
 	});
 

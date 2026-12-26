@@ -37,7 +37,7 @@ import { GistCache, type GistData, type GistStatus } from "./gists";
 import { SemanticIndex, weakMatchThreshold, type IndexData, type IndexManifest, type IndexStatus, type StoredFile } from "./index";
 import { isOutside } from "./excluded";
 import { ObsidianVault, excludedMessage, findEditorView, vaultFile } from "./obsidian-vault";
-import { OllamaClient, placementWarning, sameModel, type ModelInfo } from "./ollama";
+import { OllamaClient, placementWarning, runsOnProcessor, sameModel, type ModelInfo } from "./ollama";
 import { effectiveContext } from "./openai";
 import { InstructionModal, ProcessDailyModal } from "./prompt-modals";
 import { applyConceptLinks, conceptNames, isConceptNote, suggestConcepts } from "./concepts";
@@ -925,12 +925,23 @@ export default class LocalVaultAgentPlugin extends Plugin {
 
 	/**
 	 * One Notice per session, after a turn, when the chat model is only partly on the GPU: the usual
-	 * reason the agent feels slow, and one the user cannot see from inside Obsidian.
+	 * reason the agent feels slow, and one the user cannot see from inside Obsidian. A model that runs
+	 * without a graphics card is said once per installation: nothing about that can be put right, and
+	 * whoever has pressed "Set up for a slow machine" knows it.
 	 */
 	async checkPlacementOnce(): Promise<void> {
 		if (this.placementChecked) return;
 		try {
-			const warning = placementWarning(await this.client.ps(), this.settings.model);
+			const s = this.settings;
+			const running = await this.client.ps();
+			if (runsOnProcessor(running, s.model)) {
+				if (s.processorNoticeShown || s.slowMachine.length > 0) return;
+				s.processorNoticeShown = true;
+				new Notice(t("placement.processor", { model: s.model }), 15000);
+				await this.saveSettings();
+				return;
+			}
+			const warning = placementWarning(running, s.model);
 			if (!warning) return;
 			this.placementChecked = true;
 			new Notice(`Local Vault Agent: ${warning}`, 15000);

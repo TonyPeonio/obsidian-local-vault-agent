@@ -97,6 +97,8 @@ export interface LocalVaultAgentSettings {
 	promptsFolder: string;
 	/** How fast the chat model reads, learned from its replies; null before the first. */
 	readSpeed: ReadSpeed | null;
+	/** Said once that the model runs without a graphics card: that does not change from one session to the next. */
+	processorNoticeShown: boolean;
 }
 
 /** The current settings schema; `migrateSettings` brings older saved data up to it. */
@@ -170,6 +172,7 @@ export const DEFAULT_SETTINGS: LocalVaultAgentSettings = {
 	pastChats: DEFAULT_PAST_CHATS,
 	promptsFolder: DEFAULT_PROMPTS_FOLDER,
 	readSpeed: null,
+	processorNoticeShown: false,
 };
 
 /**

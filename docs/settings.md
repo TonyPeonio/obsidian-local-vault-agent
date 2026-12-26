@@ -15,7 +15,8 @@
   `OLLAMA_KV_CACHE_TYPE=q8_0` on the Ollama server halve the KV cache with no visible quality
   loss. `qwen3:14b` needs ~9.3 GB for weights alone and tops out around 32k.
 - **If it feels slow** — in order of likelihood: the model is partly in system RAM (the plugin
-  now says so after a turn, with the fix: a smaller window or `qwen3.5:4b`); thinking is on (off
+  says so after a turn, with what would help: a smaller window than the one in use, or
+  `qwen3.5:4b` when a larger model is chosen); thinking is on (off
   by default since 0.5.0, as fast and as accurate on the benchmark); the gist pass is running
   (off by default since 0.5.3; it is the chat model once per note); or Ollama was started with
   another app's model still loaded. On a 12 GB RTX 5070 one run of the 30-scenario benchmark
@@ -30,7 +31,10 @@
   read and a new message starts in about a second, as long as the model stays loaded. So set **Keep
   model loaded** well above the pauses between your messages (30m): an integrated GPU draws nothing
   for a loaded, idle model, while every unload costs that minute again. Writing speed is the floor;
-  only a smaller model or a discrete GPU moves it.
+  only a smaller model or a discrete GPU moves it. When Ollama uses no graphics card at all, the
+  plugin says so once, after the first reply, and names *Test connection and speed*: on a slow
+  machine its result offers [Set up for a slow machine](guide.md#how-it-works). A smaller window
+  is not advised as a way onto the card then, because there is none.
 - **Temperature** — default 0.6, with top_p 0.9, top_k 20 and a small presence penalty always
   sent. That follows the Qwen3 model card, which warns that near-greedy decoding "can lead to
   performance degradation and endless repetitions": at 0.3 we watched a 9B model repeat the same
