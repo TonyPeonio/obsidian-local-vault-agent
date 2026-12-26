@@ -1196,16 +1196,20 @@ export class SemanticIndex {
 		this.dirtyShards.clear();
 		try {
 			if (this.sharded) {
-				// Only the shards that changed are written; each is built and released in turn.
-				const want = new Set(shards);
-				const buckets = new Map<number, Record<string, StoredFile>>(shards.map((i) => [i, {}]));
-				for (const path of this.savedPaths()) {
-					const i = shardOf(path);
-					if (want.has(i)) buckets.get(i)![path] = this.stored(path);
-				}
+				// Only the shards that changed are written, and each is built when its turn comes: during a
+				// first build that is all of them, and together they are larger than the index itself.
+				// While one is written the window has time for other things.
+				const model = this.model;
+				const paths = new Map<number, string[]>(shards.map((i) => [i, []]));
+				for (const path of this.savedPaths()) paths.get(shardOf(path))?.push(path);
 				for (const i of shards) {
-					await this.store.saveShard!(i, buckets.get(i)!);
-					buckets.delete(i);
+					const files: Record<string, StoredFile> = {};
+					// (One that is gone since, like every note that changes from here on, has marked its shard again: the next save has it.)
+					for (const path of paths.get(i)!) if (this.files.has(path) || this.refused.has(path)) files[path] = this.stored(path);
+					await this.store.saveShard!(i, files);
+					// Begun again with another model meanwhile, and all shards marked with that: the ones
+					// written here are of the earlier model, and must not be called the new one's.
+					if (this.model !== model) return;
 				}
 				// The manifest almost never changes; not rewriting it leaves no moment at which a crash can cut it short.
 				const key = `${this.model}|${this.dims}|${SHARDS}`;
