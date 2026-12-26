@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { EXHAUSTIVE_PAIRS, gardenVault } from "../src/gardener";
 import { SHARDS, SemanticIndex, shardOf, type IndexData, type IndexManifest, type IndexStore, type StoredFile } from "../src/index";
 import { buildOutline } from "../src/outline";
@@ -14,6 +14,9 @@ class ShardStore implements IndexStore {
 	failShard = -1;
 	/** Holds the next shard write open until it resolves. */
 	gate: Promise<void> | null = null;
+	/** Runs when a shard is about to be written; an error makes the write fail. */
+	before: ((i: number, nth: number) => unknown) | undefined;
+	private nth = 0;
 	async load() {
 		return this.manifest;
 	}
@@ -28,6 +31,7 @@ class ShardStore implements IndexStore {
 		const gate = this.gate;
 		this.gate = null;
 		if (gate) await gate;
+		await this.before?.(i, this.nth++);
 		this.shards.set(i, JSON.parse(JSON.stringify(files)) as Record<string, StoredFile>);
 		this.writes.push(i);
 	}
@@ -179,6 +183,89 @@ describe("sharded index storage", () => {
 		await Promise.all([first, second]);
 		expect(Object.keys(store.shards.get(shard)!)).not.toContain(a);
 		expect(Object.keys(store.shards.get(shard)!)).not.toContain(b);
+	});
+
+	it("builds a shard only when its turn comes to be written", async () => {
+		const store = new ShardStore();
+		const index = new SemanticIndex(new FakeOllama([]).asClient(), vaultOf(320), store, opts);
+		const built = vi.spyOn(index as unknown as { stored(path: string): StoredFile }, "stored");
+		const held: number[] = [];
+		store.before = () => void held.push(built.mock.calls.length);
+		await index.syncAll();
+		expect(new Set(store.writes).size).toBe(SHARDS);
+		let sum = 0;
+		expect(held).toEqual(store.writes.map((i) => (sum += Object.keys(store.shards.get(i)!).length)));
+		expect(sum).toBe(320);
+	});
+
+	it("notes edited, made, renamed and deleted between two writes are in the files after the next save", async () => {
+		const vault = vaultOf(320);
+		const store = new ShardStore();
+		const errors = new Set<string | undefined>();
+		const index = new SemanticIndex(new FakeOllama([]).asClient(), vault, store, { ...opts, onStatus: (s) => errors.add(s.lastError) });
+		const change = async (nth: number) => {
+			const n = (k: number) => `Notes/Note ${nth * 10 + k}.md`;
+			await vault.modify(n(0), `Edited while shard ${nth} was written.`);
+			index.enqueue(n(0));
+			await vault.trash(n(1));
+			index.remove(n(1));
+			await vault.rename(n(2), `Moved/${nth}.md`);
+			index.rename(n(2), `Moved/${nth}.md`);
+			vault.seed(`New/${nth}.md`, `Made while shard ${nth} was written.`);
+			index.enqueue(`New/${nth}.md`);
+		};
+		store.before = (_i, nth) => (nth < 30 ? change(nth) : undefined);
+		await index.syncAll();
+		await index.idle();
+		await index.flush();
+		expect(Array.from(errors)).toEqual([undefined]);
+		const files = Object.assign({}, ...Array.from(store.shards.values())) as Record<string, StoredFile>;
+		expect(Object.keys(files).sort()).toEqual(vault.listNotes().map((n) => n.path).sort());
+		expect(files["Notes/Note 170.md"].chunks[0].text).toBe("Edited while shard 17 was written.");
+		expect(files["New/29.md"].chunks[0].text).toBe("Made while shard 29 was written.");
+		for (const [i, shard] of store.shards) for (const path of Object.keys(shard)) expect(shardOf(path)).toBe(i);
+		// And read again they are the vault: nothing is left to embed.
+		const ollama = new FakeOllama([]);
+		await new SemanticIndex(ollama.asClient(), vault, store, opts).syncAll();
+		expect(ollama.embedCalls).toEqual([]);
+	});
+
+	it("a write that fails in the middle leaves nothing out: the next save has the rest", async () => {
+		const vault = vaultOf(320);
+		const store = new ShardStore();
+		const index = new SemanticIndex(new FakeOllama([]).asClient(), vault, store, opts);
+		store.before = (_i, nth) => {
+			if (nth === 5) throw new Error("ENOSPC: no space left on device");
+		};
+		await index.syncAll();
+		expect(index.status().lastError).toBe("Could not save index: ENOSPC: no space left on device");
+		expect([store.writes.length, store.manifest]).toEqual([5, null]);
+		await index.flush();
+		expect(index.status().lastError).toBeUndefined();
+		expect(Array.from(store.shards.values()).reduce((n, s) => n + Object.keys(s).length, 0)).toBe(320);
+	});
+
+	it("another embedding model that is set between two writes: the files never call the earlier vectors its own", async () => {
+		const vault = vaultOf(320);
+		const store = new ShardStore();
+		let model = "fake";
+		const index = new SemanticIndex(new FakeOllama([]).asClient(), vault, store, { ...opts, getModel: () => model });
+		let again: Promise<void> | undefined;
+		const named: (string | undefined)[] = [];
+		store.before = (_i, nth) => {
+			named.push(store.manifest?.model);
+			if (nth !== 5) return;
+			model = "other";
+			again = index.syncAll();
+		};
+		await index.syncAll();
+		await again;
+		await index.flush();
+		// No manifest until every shard was written for the new model.
+		expect(named.slice(0, 6 + SHARDS)).toEqual(Array.from({ length: 6 + SHARDS }, () => undefined));
+		expect(store.manifest).toMatchObject({ model: "other" });
+		expect(store.manifestWrites).toBe(1);
+		expect(Array.from(store.shards.values()).reduce((n, s) => n + Object.keys(s).length, 0)).toBe(320);
 	});
 
 	it("keeps counts right through removals and renames, and serves note text to keyword search", async () => {

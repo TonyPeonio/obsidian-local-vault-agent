@@ -1,6 +1,7 @@
 // Minimal stand-in for the `obsidian` module so core modules that import types from it
 // can be loaded under vitest. Only what the tested code touches is defined.
 export class Plugin {}
+export const Platform = { isMobile: false };
 export class ItemView {}
 export class Modal {
 	/** Every dialog opened, so a test can see that one was and answer it. */

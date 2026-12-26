@@ -187,3 +187,6 @@ your Wi-Fi can ask your models questions, and download and delete models. Your n
 there, but your questions and the passages sent with them go through the network unencrypted. So do
 this in a network you trust, not on a laptop you take to other networks, and never open the port to
 the internet in your router. To undo it, remove the variable and start Ollama again.
+
+A phone or tablet does not load the search index until you switch on *Use the search index on this
+device* in the settings there; without it your notes are found by their words.

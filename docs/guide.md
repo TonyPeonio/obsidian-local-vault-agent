@@ -527,7 +527,8 @@ another tab or its sidebar is folded, it does nothing.
 **Scheduled jobs.** In settings, a nightly *Process my daily notes* and a weekly digest note
 (the notes you created or changed that week, summarised by theme with links, plus the full list).
 Obsidian has no background service, so a job runs when Obsidian is open at or after its time,
-checked at start-up and every minute. A job never writes: it runs against an in-memory overlay of
+checked at start-up and every minute (on a phone or tablet only while *Use the search index on this
+device* is on there). A job never writes: it runs against an in-memory overlay of
 the vault, and what it would have written waits in `pending.json` until you are back at the
 keyboard, when a notice and a status-bar badge (*🤖 3 to review*) offer the review. Each change is
 then an ordinary diff; one whose note you edited in the meantime is carried over when the edits do
@@ -697,7 +698,8 @@ the whole vault (the first three say *by words only*). The same holds when the b
 cancelled or the embedding model stopped answering before the end, from the start of Obsidian
 until the stored index has been compared with the vault, and after the excluded folders were
 edited, until the index has been compared with the vault again (about two seconds after the last
-key) and has embedded the notes that came into view. Only notes created since in an index that was complete are allowed for: while they are no
+key) and has embedded the notes that came into view. Only notes created since in an index that was complete, and notes
+that cannot be indexed at all (see below), are allowed for: while they are no
 more than about one note in twenty, the search stays by meaning. By meaning there is always a nearest passage, so `/find` shows
 passages found by meaning only when one is a close match (the same test as under *Found in your
 notes*, measured for `nomic-embed-text` only); otherwise the words decide, and when no note has
@@ -726,6 +728,20 @@ one with a hyphen by its parts too (*robot* finds *chess-robot*); where a note h
 with only a part of it are left out. With another embedding model the
 stored vectors say nothing: until the index is built again (`/index`, or the button in the settings)
 the search goes by words alone, and the settings say so.
+
+A note that cannot be read (another program holds it, or it is in a cloud and not on this
+computer), or that the model server refuses, is left out, and the others are indexed without it.
+*Settings → Index* names such notes and says why; they are tried again when they change, when
+Obsidian starts and with *Update*. A text that is only too long for the server is indexed by its
+beginning, and its words are found to the end. Search by meaning goes on while at most one note in
+twenty is left out; with more, notes are found by their words.
+
+**The search index on each device.** While it is used, the whole index is in memory: tens to
+hundreds of megabytes, depending on your vault. *Settings → Use the search index on this device* is
+on for a computer and off for a phone or tablet, and a sync does not carry this choice to your other
+devices. Where it is off, the index is neither read nor changed, and notes are found by their words.
+On a phone or tablet scheduled jobs then do not run either. Switched on later, there or with
+*Semantic search*, the saved index is read, and only notes that changed since are embedded.
 
 **Settings on several computers.** When a sync brings settings that were changed elsewhere, they are
 used at once, without a restart. A settings file that cannot be read (a sync that broke off) is kept
@@ -762,7 +778,9 @@ stay English until they are.
   ([Ollama from a different machine or on mobile](models.md#ollama-from-a-different-machine-or-on-mobile)
   has the steps, and says who can use the server then). Buttons are sized for touch. Model download and streaming need the server to
   accept requests from Obsidian's origin, as on desktop. Voice input needs Lecture Companion,
-  which is desktop-only, and scanned-PDF reading uses the desktop PDF viewer.
+  which is desktop-only, and scanned-PDF reading uses the desktop PDF viewer. A phone or tablet
+  finds notes by their words, and runs no scheduled job, until you switch on *Use the search index
+  on this device* there.
 
 This was reviewed in the code and covered by the end-to-end tests for the dialogs' structure; it
 was not checked with a screen reader or on a phone for this release. If something is unreachable

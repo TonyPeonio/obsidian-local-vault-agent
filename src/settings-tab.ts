@@ -1,8 +1,9 @@
 import { chatModelOptions } from "./model-picker";
 import { sameModel } from "./ollama";
-import { App, Notice, PluginSettingTab, Setting, normalizePath, requireApiVersion, type SettingDefinitionItem } from "obsidian";
+import { App, Notice, Platform, PluginSettingTab, Setting, normalizePath, requireApiVersion, type SettingDefinitionItem } from "obsidian";
 import { GARDEN_CHECKS, normalizeChecks } from "./garden-checks";
 import { hasKey, t, type I18nKey } from "./i18n";
+import { leftOutText } from "./left-out";
 import type LocalVaultAgentPlugin from "./main";
 import { TuneModal, type SlowMachineUi } from "./prompt-modals";
 import { conventionsTemplate } from "./prompts";
@@ -315,11 +316,22 @@ export class LocalVaultAgentSettingTab extends PluginSettingTab {
 							tg.setValue(s.semanticSearch).onChange(async (v) => {
 								s.semanticSearch = v;
 								await save();
-								if (v) void p.index.syncAll();
-								else p.index.cancel();
+								await p.indexSwitched();
 								this.refresh();
 							}),
 						),
+					),
+					// Not in the settings file (see this-device.ts). On a phone it also says whether scheduled jobs run there.
+					this.row(
+						"set.indexHere",
+						(st) =>
+							st.setDesc(t(Platform.isMobile ? "set.indexHere.phone" : "set.indexHere.computer")).addToggle((tg) =>
+								tg.setValue(p.indexHere).onChange(async (v) => {
+									await p.setIndexHere(v);
+									this.refresh();
+								}),
+							),
+						{ visible: () => p.settings.semanticSearch || Platform.isMobile, aliases: ["phone", "mobile", "memory"] },
 					),
 					this.row(
 						"set.embed",
@@ -336,18 +348,18 @@ export class LocalVaultAgentSettingTab extends PluginSettingTab {
 					),
 					{
 						name: t("set.index.name"),
-						visible: () => p.settings.semanticSearch,
+						visible: () => p.usesIndex,
 						render: (st) => {
 							const status = p.index.status();
-							st.setDesc(
-								status.building
-									? t("set.index.building", { done: status.indexedFiles, pending: status.pending })
-									: status.lastError
-										? t("set.index.error", { error: status.lastError })
-										: p.index.outdated
-											? t("set.index.outdated", { model: s.embeddingModel })
-										: t("set.index.ready", { notes: status.indexedFiles, chunks: status.totalChunks }),
-							);
+							const state = status.building
+								? t("set.index.building", { done: status.indexedFiles, pending: status.pending })
+								: status.lastError
+									? t("set.index.error", { error: status.lastError })
+									: p.index.outdated
+										? t("set.index.outdated", { model: s.embeddingModel })
+										: t("set.index.ready", { notes: status.indexedFiles, chunks: status.totalChunks });
+							const leftOut = leftOutText(status.leftOut ?? [], p.index.lacksTooMany);
+							st.setDesc(leftOut ? `${state.replace(/[^.]$/, "$&.")} ${leftOut}` : state);
 							st.addButton((b) =>
 								b.setButtonText(t("set.index.update")).onClick(async () => {
 									await p.index.syncAll();
@@ -624,7 +636,7 @@ export class LocalVaultAgentSettingTab extends PluginSettingTab {
 			},
 			{
 				heading: t("set.h.schedule"),
-				about: t("set.schedule.about"),
+				about: [t("set.schedule.about"), ...(Platform.isMobile ? [t("set.schedule.phone")] : [])].join(" "),
 				rows: [
 					this.row("set.nightly", (st) =>
 						st.addToggle((tg) =>
@@ -736,7 +748,7 @@ export class LocalVaultAgentSettingTab extends PluginSettingTab {
 			connection =
 				`Connected to ${s.provider === "ollama" ? `Ollama ${version}` : version} (${models.length} models).` +
 				(hasChat ? "" : ` Chat model "${s.model}" is not available${s.provider === "ollama" ? `: run \`ollama pull ${s.model}\`` : ""}.`) +
-				(s.semanticSearch && !hasEmbed ? ` Embedding model "${s.embeddingModel}" is not available.` : "");
+				(p.usesIndex && !hasEmbed ? ` Embedding model "${s.embeddingModel}" is not available.` : "");
 			if (!hasChat || s.provider !== "ollama") {
 				new Notice(connection, 10000);
 				return;
