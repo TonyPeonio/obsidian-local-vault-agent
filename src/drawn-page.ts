@@ -56,6 +56,8 @@ const LOADS = ["src", "srcset", "poster", "data", "background", "xlink:href"];
  */
 function silence(el: Element): void {
 	for (const e of [el, ...Array.from(el.querySelectorAll("*"))]) {
+		// (For the picture before a video the browser of an older Obsidian, 1.12 and before, does not look again when the address is only taken away: another one it does.)
+		if (e.hasAttribute("poster")) e.setAttribute("poster", "data:,");
 		for (const name of LOADS) e.removeAttribute(name);
 		if (!/^(?:a|area)$/i.test(e.tagName)) e.removeAttribute("href");
 	}
