@@ -1427,7 +1427,7 @@ export class AgentView extends ItemView {
 	 * What is sent for one of the user's prompts: its text, filled in; null when it cannot be sent
 	 * yet, which a notice has said (the message box is left as it is).
 	 */
-	private async fillOwn(prompt: OwnPrompt, input: string): Promise<string | null> {
+	private async fillOwn(prompt: OwnPrompt, input: string): Promise<{ text: string; edit?: SelectionEdit } | null> {
 		if (this.filling) return null;
 		if (this.quiz) {
 			new Notice(t("prompt.quiz"));
@@ -1436,7 +1436,7 @@ export class AgentView extends ItemView {
 		this.filling = true;
 		try {
 			const filled = await this.plugin.fillOwnPrompt(prompt, input);
-			if ("text" in filled) return filled.text;
+			if ("text" in filled) return filled;
 			this.plugin.sayMissing(prompt, filled.missing);
 		} catch (err) {
 			new Notice(err instanceof Error ? err.message : String(err));
@@ -1455,12 +1455,18 @@ export class AgentView extends ItemView {
 		// (No prompt has the name of a command of the plugin.)
 		const own = typed.startsWith("/") && !parseSlash(typed) ? parseOwnPrompt(typed, this.ownPrompts()) : null;
 		// Only a prompt has to be read first: every other message and command is sent in the same moment as ever.
-		const text = own ? await this.fillOwn(own.prompt, own.input) : typed;
-		if (!text) return;
+		const message: { text: string; edit?: SelectionEdit } | null = own ? await this.fillOwn(own.prompt, own.input) : { text: typed };
+		if (!message) return;
+		const { text, edit } = message;
 		const editing = this.editing;
 		// What was being typed before the question was edited is there again.
 		this.inputEl.value = this.endEdit() ?? "";
 		this.autoGrow();
+		// A prompt that changes the selected text is no question, and pictures stay for the next one.
+		if (edit) {
+			await this.accept(text, true, [], false, edit);
+			return;
+		}
 		// A command typed instead is a command: the question stays.
 		if (editing && !parseSlash(text)) this.takeBack(editing.message);
 		if (images.length) {

@@ -24,6 +24,8 @@ export interface SelectedText {
 export interface SelectionEdit extends SelectedText {
 	/** What is to become of the text, in the user's words. */
 	instruction: string;
+	/** From one of the user's prompts: what is sent, in the pieces between which the text belongs. `instruction` is then its name, for the chat. */
+	prompt?: string[];
 }
 
 /** What is needed of Obsidian's editor to know what is selected in it, and where. */
@@ -135,7 +137,7 @@ export function editRequest(edit: SelectionEdit, user: { extra: string; conventi
 	// (Half of a sign that takes two is no text.)
 	const before = edit.note.slice(Math.max(0, edit.from - CONTEXT_CHARS), edit.from).replace(/^[\uDC00-\uDFFF]/, "");
 	const after = edit.note.slice(to, to + CONTEXT_CHARS).replace(/[\uD800-\uDBFF]$/, "");
-	const tag = tagFor(edit.text, before, after, edit.instruction);
+	const tag = tagFor(edit.text, before, after, edit.instruction, ...(edit.prompt ?? []));
 	const rules = [
 		"You rewrite one passage of a note in Obsidian as the user asks. You run fully on the user's computer.",
 		"",
@@ -151,7 +153,9 @@ export function editRequest(edit: SelectionEdit, user: { extra: string; conventi
 	const parts = [`From the note "${edit.path}".`];
 	if (before.trim()) parts.push(`Text before the passage:\n"""\n${before.trim()}\n"""`);
 	if (after.trim()) parts.push(`Text after the passage:\n"""\n${after.trim()}\n"""`);
-	parts.push(`The passage:\n<${tag}>\n${edit.text}\n</${tag}>`, `Instruction ("is a table" means: rewrite the passage so that it is a table): ${edit.instruction.trim()}`);
+	const passage = `<${tag}>\n${edit.text}\n</${tag}>`;
+	if (edit.prompt && edit.prompt.length > 1) parts.push(`Instruction:\n${edit.prompt.join(passage)}`);
+	else parts.push(`The passage:\n${passage}`, edit.prompt ? `Instruction:\n${edit.prompt[0]}` : `Instruction ("is a table" means: rewrite the passage so that it is a table): ${edit.instruction.trim()}`);
 	return { messages: [{ role: "system", content: rules.join("\n") }, { role: "user", content: parts.join("\n\n") }], tag };
 }
 

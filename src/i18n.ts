@@ -120,7 +120,7 @@ const en = {
 	"set.prompts.desc": "Every note in this folder becomes a command of the chat (type / to see them) and of the command palette, where it can have a hotkey. Leave it empty to have none.",
 	"set.prompts.button": "Make examples",
 	"cmd.prompt": "Your prompt: {title}",
-	"prompt.examples": "Make three examples",
+	"prompt.examples": "Make four examples",
 	"prompt.examples.made": "Made {n} example prompts in {folder}. They are notes: change them as you like.",
 	"prompt.examples.there": "The example prompts are already in {folder}.",
 	"prompt.missing.selection": "“{title}” works on selected text. Select some in a note first.",

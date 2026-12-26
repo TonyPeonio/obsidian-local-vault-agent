@@ -482,11 +482,11 @@ describe("your own prompts", () => {
 		expect(p.server.chats).toEqual([]);
 	});
 
-	it("'Make three examples' writes over nothing", async () => {
+	it("'Make four examples' writes over nothing", async () => {
 		const p = await startPlugin();
 		await p.ask("/prompts");
 		await p.click(t("prompt.examples"));
-		await until("the notes", () => p.app.paths().length === 3);
+		await until("the notes", () => p.app.paths().length === 4);
 		const [first] = p.app.paths();
 		p.app.edit(first, "mine");
 		await p.plugin.makeExamplePrompts();

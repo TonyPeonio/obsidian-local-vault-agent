@@ -100,6 +100,14 @@ describe("the request", () => {
 		expect(words(wanted("⟦| a | b |⟧\n"))[0]).toContain("same columns");
 	});
 
+	it("is the text of one of the user's prompts, with the passage where the prompt has it", () => {
+		const from = (prompt: string[]) => words({ ...wanted("one ⟦beta⟧ two", "Shorten"), prompt })[1];
+		expect(from(["Shorten this: ", "\nKeep the links."])).toMatch(/Instruction:\nShorten this: <passage>\nbeta\n<\/passage>\nKeep the links\.$/);
+		expect(from(["Shorten it."])).toMatch(/The passage:\n<passage>\nbeta\n<\/passage>\n\nInstruction:\nShorten it\.$/);
+		// Tags that a prompt has itself are not taken for these.
+		expect(from(["Reply in <passage> tags: ", ""])).toContain("<passage2>\nbeta\n</passage2>");
+	});
+
 	it("has the user's conventions and extra instructions", () => {
 		const [system] = words(wanted("⟦a⟧"), { extra: "Be formal.", conventions: "Tags are small letters." });
 		expect(system).toContain("Tags are small letters.");

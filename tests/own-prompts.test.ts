@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_PROMPTS, examplePrompts, fillPrompt, ownPrompts, parseOwnPrompt, promptId, promptsReply, slashItems, type OwnPrompt } from "../src/own-prompts";
+import { MAX_PROMPTS, examplePrompts, fillPrompt, ownPrompts, parseOwnPrompt, promptId, promptPieces, promptsReply, replacesSelection, slashItems, type OwnPrompt } from "../src/own-prompts";
 import type { NoteInfo } from "../src/types";
 
 const note = (path: string): NoteInfo => {
@@ -82,12 +82,41 @@ describe("what is sent", () => {
 	});
 });
 
+describe("a prompt whose answer takes the place of the selected text", () => {
+	const written = (property: string, text = "Shorten it.") => `---\ntags: [prompt]\n${property}\n---\n${text}\n`;
+
+	it("says so in a property, however Obsidian or a person writes it", () => {
+		for (const property of ["result: replace selection", "Result: Replace Selection", "RESULT:REPLACE SELECTION", 'result: "replace selection"', "result: 'replace  selection' ", "result: replace selection # in place", "result:\n  - replace selection"]) {
+			expect(replacesSelection(written(property)), property).toBe(true);
+			expect(replacesSelection(written(property).replace(/\n/g, "\r\n")), property).toBe(true);
+		}
+	});
+
+	it("is an answer in the chat for anything else, and for what only the text says", () => {
+		for (const property of ["result:", "result: replace", "result: replace selction", "result: replace selection and more", "results: replace selection", "my result: replace selection", "other:\n  result: replace selection"]) expect(replacesSelection(written(property)), property).toBe(false);
+		expect(replacesSelection("result: replace selection\n")).toBe(false);
+		expect(replacesSelection("Shorten it.\n\n---\nresult: replace selection\n---\n")).toBe(false);
+	});
+
+	it("needs a selection, also when its text has no place for one", () => {
+		expect(fillPrompt(written("result: replace selection"), none)).toEqual({ missing: "selection" });
+		expect(fillPrompt(written("result: replace selection", "Into {{input}}."), none)).toEqual({ missing: "selection" });
+		expect(fillPrompt(written("result: something"), none)).toEqual({ text: "Shorten it." });
+	});
+
+	it("is cut where the selected text belongs, and nowhere else", () => {
+		expect(promptPieces("Put\n{{Selection}}\ninto {{input}}, as in {{note}}.", { input: "{{selection}}", note: "A/B.md" })).toEqual(["Put\n", "\ninto {{selection}}, as in [[A/B]]."]);
+		expect(promptPieces("Shorten it.", { input: "a lot", note: null })).toEqual(["Shorten it.\n\na lot"]);
+	});
+});
+
 describe("the examples and /prompts", () => {
 	it("work as they are", () => {
 		const made = examplePrompts("My/Prompts/");
-		expect(made.map((m) => m.path)).toEqual(["My/Prompts/Translate.md", "My/Prompts/Explain simply.md", "My/Prompts/Open questions.md"]);
+		expect(made.map((m) => m.path)).toEqual(["My/Prompts/Translate.md", "My/Prompts/Explain simply.md", "My/Prompts/Open questions.md", "My/Prompts/Fix spelling and grammar.md"]);
+		expect(made.filter((m) => replacesSelection(m.content)).map((m) => m.path)).toEqual(["My/Prompts/Fix spelling and grammar.md"]);
 		for (const m of made) expect(fillPrompt(m.content, { input: "German", selection: "Hi", note: "A.md" })).toHaveProperty("text");
-		expect(ids(made.map((m) => m.path), "My/Prompts")).toEqual(["explain-simply", "open-questions", "translate"]);
+		expect(ids(made.map((m) => m.path), "My/Prompts")).toEqual(["explain-simply", "fix-spelling-and-grammar", "open-questions", "translate"]);
 	});
 
 	it("says which there are, how to make one, or that they are off", () => {

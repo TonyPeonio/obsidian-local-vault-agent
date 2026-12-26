@@ -139,7 +139,8 @@ read that line later. A few things to know:
   the new text comes, nothing is written, and the chat shows the new text to copy.
 - A new text that was cut off, because it was too long for the model, is not offered at all.
 - A passage too long for one short request is given to the whole assistant instead, as any other
-  message is. That takes longer and ends in a diff too.
+  message is. So is an instruction that names a note (*in the style of [[Style guide]]*), because
+  that note has to be read. This takes longer and ends in a diff too.
 - In reading view nothing can be edited: switch to editing first, and select the text there.
 - *Approve all in this chat* does not cover these edits: each one shows its diff, unless the setting
   that writes changes without asking is on.
@@ -382,7 +383,7 @@ not when a picture came with it or when a `/find` or another command was answere
 **Your own prompts.** Every note in the folder `Prompts` (*Settings → Folder of your prompts*), and
 in the folders in it, is a command. The note *Explain simply* is typed as `/explain-simply`, and is
 in Obsidian's command palette as *Your prompt: Explain simply*, where you can give it a hotkey. What
-is sent is the note's text without its properties, exactly as if you had typed it, so everything the
+is sent is the note's text without its properties, as if you had typed it, so everything the
 agent then changes still waits for your approval. Three words in double braces are filled in:
 
 | In the prompt | Stands for |
@@ -391,8 +392,18 @@ agent then changes still waits for your approval. Three words in double braces a
 | `{{note}}` | The open note, attached like a note picked with `@` |
 | `{{input}}` | What you type after the command: `German` in `/translate German` |
 
+| In the prompt note's properties | What becomes of the answer |
+|---|---|
+| `result: replace selection` | It takes the place of the selected text, as a diff you approve. The example *Fix spelling and grammar* has it: select a paragraph, press its hotkey, look at the diff |
+| no `result`, or anything else in it | It is shown in the chat |
+
+A prompt that replaces the selection works like **Edit the selected text** above: one short request
+without tools, and a line in the chat with an *Undo* button. The selected text is always sent with it,
+also when the prompt has no `{{selection}}`. One with `{{note}}` goes to the whole assistant, which
+reads that note first; you approve its diff as well.
+
 Words typed after a prompt without `{{input}}` are added at its end. When something a prompt needs is
-missing, a notice says what, and nothing is sent. `/prompts` lists yours and makes three examples when
+missing, a notice says what, and nothing is sent. `/prompts` lists yours and makes four examples when
 there are none. A prompt named like a command of the plugin gets `my-` before its name
 (`/my-summarize`); the first 100 by name are used. Notes in an excluded folder are never prompts.
 
