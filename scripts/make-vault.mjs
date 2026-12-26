@@ -360,13 +360,13 @@ const messyCaptures = {
 	},
 	"2026-08-25": {
 		topic: "possible quantum advisors",
-		phrase: "Rahul Nandkishore",
-		lines: ["Professors for quantum algorithms:", "- Andreas Becker: simulation of atoms, molecules and clusters", "- Josh Combes: electrical engineering, computation", "- Michael Hermele: quantum phases", "- Rahul Nandkishore: quantum many-body systems, tough grader", "- Ivan Smalyukh: materials, look up macroscopic time crystals", "NIST people can co-advise if there is someone on the bio side."],
+		phrase: "Renu Valdanik",
+		lines: ["Professors for quantum algorithms:", "- Alwin Traske: simulation of atoms, molecules and clusters", "- Joss Merrowby: electrical engineering, computation", "- Milo Harksen: quantum phases", "- Renu Valdanik: quantum many-body systems, tough grader", "- Iven Tarkovny: materials, look up macroscopic time crystals", "NIST people can co-advise if there is someone on the bio side."],
 	},
 	"2026-09-01": {
 		topic: "oil and gas companies",
-		phrase: "Bison Oil and Gas",
-		lines: ["Companies from the career fair:", "- Diamondback: pays the best, ask Clarita Hernandez", "- Bison Oil and Gas: private, Colorado and Wyoming", "- BP: Gulf of Mexico, offshore is very different", "- SM Energy: Denver basin, maybe private", "- Murphy: almost 100% retention, odd bonus structure"],
+		phrase: "Elkhorn Oil and Gas",
+		lines: ["Companies from the career fair:", "- Ridgeback: pays the best, ask Odalys Quintrell", "- Elkhorn Oil and Gas: private, two states", "- BP: Gulf of Mexico, offshore is very different", "- TQ Energy: western basin, maybe private", "- Marlow: almost 100% retention, odd bonus structure"],
 	},
 	"2026-09-14": {
 		topic: "immunology lecture",
@@ -376,11 +376,11 @@ const messyCaptures = {
 	"2026-09-21": {
 		topic: "fellowship applications",
 		phrase: "NDSEG",
-		lines: ["Fellowships from the grad-funding talk:", "- DoD SMART: due December 1, service commitment after", "- NDSEG: due October 30, align with a Broad Agency Announcement", "- GEM: due November 13, industry internships through the PhD", "- Hertz: private, wants societal impact", "> Submit essays to the Writing Center 48 business hours before the deadline.", "Use PivotRP (Mines has a subscription) and filter for first-generation opportunities."],
+		lines: ["Fellowships from the grad-funding talk:", "- DoD SMART: due December 1, service commitment after", "- NDSEG: due October 30, align with a Broad Agency Announcement", "- GEM: due November 13, industry internships through the PhD", "- Hertz: private, wants societal impact", "> Submit essays to the Writing Center 48 business hours before the deadline.", "Use PivotRP (the university has a subscription) and filter by year of study."],
 	},
 };
 const codeCaptures = {
-	"2026-06-12": { lang: "bash", key: "salloc -N 1 -t 02:00:00", lines: ["Cluster commands I keep forgetting:", "```bash", "salloc -N 1 -t 02:00:00 --gres=gpu:1", "module load cuda/12.4", "scp results.tar.gz tony@login.hpc.edu:~/runs/", "```"] },
+	"2026-06-12": { lang: "bash", key: "salloc -N 1 -t 02:00:00", lines: ["Cluster commands I keep forgetting:", "```bash", "salloc -N 1 -t 02:00:00 --gres=gpu:1", "module load cuda/12.4", "scp results.tar.gz me@login.example.edu:~/runs/", "```"] },
 	"2026-07-09": { lang: "python", key: "def rolling_mean(xs, k):", lines: ["Snippet from the ML homework:", "```python", "def rolling_mean(xs, k):", "    return [sum(xs[i:i + k]) / k for i in range(len(xs) - k + 1)]", "```"] },
 };
 const captureOneLiners = ["IC50 = half-maximal inhibitory concentration", "Ask about the thioether bond in the P_near metric", "Gilead has a summer internship, deadline in January", "Resolvin: look up allosteric proteins", "> A note is a question you have not asked yet"];

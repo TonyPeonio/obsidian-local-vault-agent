@@ -61,7 +61,7 @@ describe("what a nightly run may see and what it leaves behind", () => {
 		const daily = (path: string, to: string) => ({ path, tool: "edit_note" as const, before: "## Capture\n\n- stuff", after: `## Capture\n\n- Moved to [[${to}]]` });
 		const out = ensureSources(
 			[
-				{ path: "Topics/Career.md", tool: "create_note", before: "", after: "# Career\n\n- Bison Oil and Gas\n" },
+				{ path: "Topics/Career.md", tool: "create_note", before: "", after: "# Career\n\n- Elkhorn Oil and Gas\n" },
 				{ path: "Topics/Immunology.md", tool: "create_note", before: "", after: "# Immunology\n\n- receptors\n\n## Sources\n\n- [[Daily/2026-09-14]]\n" },
 				{ path: "Topics/Funding.md", tool: "edit_note", before: "# Funding\n\n## Sources\n\n- [[Daily/2026-08-01]]\n", after: "# Funding\n\n- NDSEG\n\n## Sources\n\n- [[Daily/2026-08-01]]\n" },
 				daily("Daily/2026-09-01.md", "Topics/Career"),
@@ -71,7 +71,7 @@ describe("what a nightly run may see and what it leaves behind", () => {
 			],
 			DAILY,
 		);
-		expect(out[0].after).toBe("# Career\n\n- Bison Oil and Gas\n\n## Sources\n\n- [[Daily/2026-09-01]]\n- [[Daily/2026-09-21]]\n");
+		expect(out[0].after).toBe("# Career\n\n- Elkhorn Oil and Gas\n\n## Sources\n\n- [[Daily/2026-09-01]]\n- [[Daily/2026-09-21]]\n");
 		// Already complete: untouched.
 		expect(out[1].after).toBe("# Immunology\n\n- receptors\n\n## Sources\n\n- [[Daily/2026-09-14]]\n");
 		// An existing Sources section gains the day that was missing.

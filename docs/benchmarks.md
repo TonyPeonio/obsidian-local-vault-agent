@@ -146,7 +146,8 @@ The result files are in `bench/`: `0.8.0-base-*.json` and `0.8.0-q4b-*.json` for
 `0.9.0-fin2q-*.json` for the quiet-machine timing, `ttft-0.9.0-fin3.json` for the first words. The 0.9.0 files hold the
 failed checks and the answers; the 0.8.0 files, written by the older harness, hold the counts
 but do not name the checks. `node scripts/bench-summary.mjs --scenarios "bench/0.9.0-fin3-*.json"`
-prints the medians, the ranges and the failed checks from them without starting a model.
+prints the medians, the ranges and the failed checks from them without starting a model. (In December 2026 the names of people
+and companies in two of the vault's daily notes were replaced by made-up ones, in the script and in the saved answers alike.)
 
 Search is measured on its own, without a chat model, by `npm run bench:retrieval`: 240
 questions whose answering passage is known, on the benchmark vault. These figures are from
