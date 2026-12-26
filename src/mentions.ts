@@ -1,5 +1,6 @@
 import { chunkMarkdown } from "./chunker";
-import { lexQueryTerms, lexTokens } from "./retrieval";
+import { linkedNotes } from "./linked-notes";
+import { hasTerm, lexQueryTerms, lexTokens } from "./retrieval";
 import type { NoteInfo, VaultAccess } from "./types";
 
 /**
@@ -13,7 +14,7 @@ export interface Mention {
 	path: string;
 }
 
-const LINK = /\[\[([^\]|#]+)(?:[#|][^\]]*)?\]\]/g;
+const LINK = /\[\[([^\]|#]{1,500})(?:[#|][^\]]{0,500})?\]\]/g;
 
 /**
  * How everything the composer adds to a message begins (the attached notes here, the attached
@@ -82,12 +83,9 @@ export async function linkedPassages(question: string, attached: string[], vault
 	const targets: string[] = [];
 	for (const path of attached) {
 		for (const t of lexTokens(await vault.read(path))) have.add(t);
-		for (const link of vault.getMetadata(path).links) {
-			const to = vault.resolve(link);
-			if (to && !attached.includes(to) && !targets.includes(to)) targets.push(to);
-		}
+		for (const to of linkedNotes(vault, path)) if (!attached.includes(to) && !targets.includes(to)) targets.push(to);
 	}
-	const missing = asked.filter((t) => !have.has(t));
+	const missing = asked.filter((t) => !hasTerm(have, t));
 	if (missing.length === 0 || targets.length === 0) return [];
 	const found: { path: string; crumb: string; text: string; score: number }[] = [];
 	for (const path of targets.slice(0, LINKED_NOTES)) {
@@ -99,9 +97,9 @@ export async function linkedPassages(question: string, attached: string[], vault
 		}
 		for (const chunk of chunkMarkdown(content)) {
 			const words = new Set(lexTokens(`${chunk.crumb} ${chunk.text}`));
-			const hit = missing.filter((t) => words.has(t)).length;
+			const hit = missing.filter((t) => hasTerm(words, t)).length;
 			// The words the question shares with the attached note break ties: the passage is about the same thing.
-			if (hit > 0) found.push({ path, crumb: chunk.crumb, text: chunk.text, score: hit * 10 + asked.filter((t) => words.has(t)).length });
+			if (hit > 0) found.push({ path, crumb: chunk.crumb, text: chunk.text, score: hit * 10 + asked.filter((t) => hasTerm(words, t)).length });
 		}
 	}
 	found.sort((a, b) => b.score - a.score);

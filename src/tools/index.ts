@@ -9,8 +9,10 @@ import { tableStart } from "../chunker";
 import { applyTextEdit } from "../diff";
 import { imageEmbeds } from "../embeds";
 import { queryTerms, tokenize } from "../search";
+import { CodeFences, headingIn, localDate } from "../note-lines";
 import { hasFrontmatter } from "../prompts";
 import { weakMatch } from "../retrieval";
+import { isExcluded, isOutside } from "../excluded";
 
 /**
  * The tools the model can call. Each tool returns plain text for the model; the
@@ -46,38 +48,49 @@ function bool(args: Record<string, unknown>, key: string, fallback = false): boo
 }
 
 /**
- * Normalize a model-supplied path: forward slashes, `.md` extension, no leading slash.
- * `configDir` is the vault's configuration folder (`Vault.configDir`), which is off limits.
+ * A model-supplied path as the vault writes it: forward slashes, none at the ends, no "[[ ]]", no "."
+ * steps. The ends are cleaned until nothing changes: "[[/.obsidian/x]]" still had its slash after one
+ * pass, and went past the test below. `configDir` is the vault's configuration folder
+ * (`Vault.configDir`), which is off limits. Keeps whatever extension the path has (attachments). For what is
+ * made or moved: a path that is read goes through `VaultAccess.resolve`.
  */
-/** Like normalizeNotePath but keeps whatever extension the path has (attachments). */
 export function normalizeFilePath(input: string, configDir?: string): string {
-	let p = input.trim().replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+$/, "");
-	p = p.replace(/^!?\[\[|\]\]$/g, "").replace(/\/{2,}/g, "/").replace(/^\.\//, "");
-	if (p.split("/").some((seg) => seg === "..")) throw new ToolError("Paths may not contain '..'.");
-	if (configDir) {
-		const cfg = configDir.replace(/^\/+|\/+$/g, "").toLowerCase();
-		if (cfg && p.toLowerCase().startsWith(cfg + "/")) throw new ToolError(`The ${configDir} folder is off limits.`);
+	let p = input.replace(/\\/g, "/");
+	for (let before = ""; before !== p; ) {
+		before = p;
+		p = p.trim().replace(/^!?\[\[|\]\]$/g, "").split("/").filter((s) => !/^\s*\.?\s*$/.test(s)).join("/");
 	}
+	if (p.split("/").some((s) => /^\.{2,}$/.test(s.trim()))) throw new ToolError("Paths may not contain '..'.");
+	if (isOutside(p)) throw new ToolError(`"${input}" is not in this vault.`);
+	if (configDir && isExcluded(p, [configDir])) throw new ToolError(`The ${configDir} folder is off limits.`);
+	// (".md" is a note without a name, of which is told elsewhere.)
+	if (p.split("/").some((s) => s.startsWith(".") && !/^\.md$/i.test(s))) throw new ToolError(`Obsidian does not show files and folders whose names begin with a dot: "${p}" would be gone from the vault. Choose another name.`);
 	return p;
 }
 
+/** The same for a note: with the `.md` extension. */
 export function normalizeNotePath(input: string, configDir?: string): string {
-	let p = input.trim().replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+$/, "");
-	p = p.replace(/^\[\[|\]\]$/g, "");
-	if (!/\.md$/i.test(p)) p += ".md";
-	// Collapse accidental double slashes and "./".
-	p = p.replace(/\/{2,}/g, "/").replace(/^\.\//, "");
-	if (p.split("/").some((seg) => seg === "..")) throw new ToolError("Paths may not contain '..'.");
-	if (configDir) {
-		const cfg = configDir.replace(/^\/+|\/+$/g, "").toLowerCase();
-		if (cfg && p.toLowerCase().startsWith(cfg + "/")) throw new ToolError(`The ${configDir} folder is off limits.`);
+	const p = normalizeFilePath(input, configDir);
+	// ("Work/" is a folder: it would become the note Work.md.)
+	if (/[\\/]\s*$/.test(input) || /(?:^|\/)(?:\.md)?$/i.test(p)) throw new ToolError(`"${input}" has no name for the note.`);
+	return /\.md$/i.test(p) ? p : `${p}.md`;
+}
+
+/** The folder of a path in the letters it has in the vault ("ideas/New.md" with a folder "Ideas" is "Ideas/New.md"): another case is no other folder on most disks, and making it fails there. */
+export function inKnownFolder(vault: VaultAccess, path: string): string {
+	const steps = path.split("/");
+	if (steps.length === 1) return path;
+	let at = "";
+	for (const step of steps.slice(0, -1)) {
+		const next = at ? `${at}/${step}` : step;
+		at = vault.folderAt(next) ?? next;
 	}
-	return p;
+	return `${at}/${steps[steps.length - 1]}`;
 }
 
 /** A model that copied an outline line ("Folder/Note.md — heading › heading #tag") still gets the note. */
 export function stripOutlineDecoration(input: string): string {
-	return input.replace(/\s+(—|›|\|)\s.*$/, "").replace(/\s+#\S.*$/, "").replace(/\s+\(.*\)$/, "").trim();
+	return input.replace(/\s(?:—|›|\|)\s.*$/, "").trimEnd().replace(/\s#\S.*$/, "").trimEnd().replace(/\s\(.*\)$/, "").trim();
 }
 
 /** Resolve a note or attachment path, tolerating outline decorations. */
@@ -444,7 +457,8 @@ async function requestApproval(ctx: ToolContext, req: ApprovalRequest): Promise<
 	if (ctx.signal?.aborted) throw new ToolError("Stopped before writing; nothing was written.");
 	// The diff shown was computed from the note as it was; if the user (or another plugin) changed
 	// it while the dialog was open, writing now would silently undo their edit.
-	if (CONTENT_TOOLS.has(req.tool)) {
+	// The same for a note to be deleted: its undo would bring back the older text.
+	if (CONTENT_TOOLS.has(req.tool) || (req.tool === "delete_file" && /\.md$/i.test(req.path))) {
 		const now = ctx.vault.exists(req.path) ? await ctx.vault.read(req.path) : null;
 		const expected = req.tool === "create_note" ? null : req.before;
 		if (now !== expected) {
@@ -589,15 +603,13 @@ export function sectionMatches(content: string, heading: string): SectionMatch[]
 	type Head = { line: number; level: number; text: string; above: string[]; crumb: string };
 	const heads: Head[] = [];
 	const stack: { level: number; text: string; raw: string }[] = [];
-	let inFence = false;
+	const fences = new CodeFences();
 	for (let i = 0; i < lines.length; i++) {
-		if (/^\s*(```|~~~)/.test(lines[i])) inFence = !inFence;
-		if (inFence) continue;
-		const m = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(lines[i]);
-		if (!m) continue;
-		const level = m[1].length;
+		if (fences.take(lines[i])) continue;
+		const h = headingIn(lines[i]);
+		if (!h?.text) continue;
+		const { level, text: rawText } = h;
 		while (stack.length && stack[stack.length - 1].level >= level) stack.pop();
-		const rawText = m[2].trim();
 		const text = rawText.toLowerCase();
 		heads.push({ line: i, level, text, above: stack.map((x) => x.text), crumb: [...stack.map((x) => x.raw), rawText].join(" › ") });
 		stack.push({ level, text, raw: rawText });
@@ -708,6 +720,8 @@ export const grepVault: ToolDefinition = {
 		 * time, never the whole vault at once. With `timed` (a regular expression) the search
 		 * stops once the matching itself has taken REGEX_BUDGET_MS: this runs on the UI thread.
 		 */
+		/** Notes that could not be read (locked by a sync, not on this disk): the others are still searched. */
+		const unread = new Set<string>();
 		const scan = async (find: (line: string) => number, timed: boolean) => {
 			/** One matching line with its context lines, for the first `limit` matches. */
 			const hits: { path: string; rows: string[] }[] = [];
@@ -721,19 +735,24 @@ export const grepVault: ToolDefinition = {
 			batches: for (let from = 0; from < notes.length; from += READ_BATCH) {
 				if (ctx.signal?.aborted) throw new ToolError("Stopped.");
 				const batch = notes.slice(from, from + READ_BATCH);
-				const texts = await Promise.all(batch.map((n) => ctx.vault.read(n.path)));
+				const texts = await Promise.all(batch.map((n) => readable(ctx.vault, n.path)));
 				for (let k = 0; k < batch.length; k++) {
 					if (timed && spent > REGEX_BUDGET_MS) break batches;
 					const started = performance.now();
 					const n = batch[k];
-					const lines = texts[k].split("\n");
+					searched++;
+					const text = texts[k];
+					if (text === null) {
+						unread.add(n.path);
+						continue;
+					}
+					const lines = text.split("\n");
 					let inNote = 0;
 					let heading = "";
-					let inFence = false;
+					const fences = new CodeFences();
 					for (let i = 0; i < lines.length; i++) {
-						if (/^\s*(```|~~~)/.test(lines[i])) inFence = !inFence;
-						const h = !inFence && /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(lines[i]);
-						if (h) heading = `${h[1]} ${h[2].trim()}`;
+						const h = !fences.take(lines[i]) && headingIn(lines[i]);
+						if (h && h.text) heading = `${"#".repeat(h.level)} ${h.text}`;
 						if (timed && lines[i].length > MAX_REGEX_LINE) capped++;
 						const at = find(lines[i]);
 						if (at < 0) continue;
@@ -745,7 +764,6 @@ export const grepVault: ToolDefinition = {
 						hits.push({ path: n.path, rows });
 					}
 					if (inNote) perNote.push({ path: n.path, count: inNote });
-					searched++;
 					spent += performance.now() - started;
 				}
 			}
@@ -793,6 +811,7 @@ export const grepVault: ToolDefinition = {
 				? `(This pattern is slow: the search was stopped after ${REGEX_BUDGET_MS / 1000} s with ${result.searched} of ${notes.length} notes searched, so the result is incomplete. Narrow with folder or use a simpler pattern.)\n`
 				: "";
 		note = partial + note;
+		if (unread.size) note += unreadRemark(Array.from(unread));
 		if (result.capped) note += `(${result.capped} line${result.capped === 1 ? "" : "s"} longer than ${MAX_REGEX_LINE} characters ${result.capped === 1 ? "was" : "were"} only searched up to there.)\n`;
 		if (result.total === 0) return partial ? `${note}No match in the notes searched so far.` : `${note}No note contains "${rawPattern}"${folder ? ` under ${folder}/` : ""}${among}.`;
 		const { hits, total, perNote } = result;
@@ -859,6 +878,12 @@ export const REGEX_BUDGET_MS = 3000;
 /** Notes read at a time by grep_vault. */
 const READ_BATCH = 32;
 
+/** The text of a note, or null when it cannot be read: locked by a sync, or not on this disk. One such note must not end a search of all the others. */
+const readable = (vault: VaultAccess, path: string): Promise<string | null> => vault.read(path).catch(() => null);
+
+/** What a search says about notes it could not read, so "no note contains it" is not taken for more than it is. */
+const unreadRemark = (paths: string[]): string => `(${paths.length === 1 ? "One note" : `${paths.length} notes`} could not be read and ${paths.length === 1 ? "was" : "were"} not searched: ${paths.slice(0, 5).join(", ")}${paths.length > 5 ? ", …" : ""}.)\n`;
+
 /** The quantifier at `i` (`*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}`): its length in the pattern and how many rounds it allows. */
 function quantifierAt(pattern: string, i: number): { length: number; min: number; max: number } | null {
 	const c = pattern[i];
@@ -869,6 +894,34 @@ function quantifierAt(pattern: string, i: number): { length: number; min: number
 	if (!m) return null;
 	const min = Number(m[1]);
 	return { length: m[0].length, min, max: m[2] ? (m[3] ? Number(m[3]) : Infinity) : min };
+}
+
+/** Signs to try two parts of an expression with: Latin letters, digits, all kinds of space, and some others. */
+const SAMPLE = [...Array.from({ length: 0x250 }, (_, i) => String.fromCharCode(i)), ..."\u03b1\u0436\u2013\u2014\u2026\u201c\u201d\u2022\u2003\u3000\u4e2d\u3042"];
+
+/** What an alternative takes, sign by sign; null when there is more in it than signs, classes and places. */
+function signsOf(alternative: string): RegExp[] | null {
+	const out: RegExp[] = [];
+	for (let rest = alternative; rest; ) {
+		const m = /^(?:\\[bB]|[$^]|(\\[^bBxuckpP\d]|\[\^?(?:\\.|[^\]\\])+\]|[^\\[\](){}*+?|]))/.exec(rest);
+		if (!m) return null;
+		if (m[1]) out.push(new RegExp(`^(?:${m[1]})$`, "i"));
+		rest = rest.slice(m[0].length);
+	}
+	return out;
+}
+
+/** Whether one alternative can take the beginning of what another takes, or the same: `a|ab`, `.|\s`, `\w|\d`. Then a repeated group splits one text in many ways. */
+function alternativesOverlap(alternatives: string[]): boolean {
+	const all = alternatives.map((a) => {
+		try {
+			return signsOf(a);
+		} catch {
+			return null;
+		}
+	});
+	const both = (a: RegExp, b: RegExp) => SAMPLE.some((c) => a.test(c) && b.test(c));
+	return all.some((a, k) => !a || all.some((b, j) => j !== k && !!b && a.length <= b.length && a.every((sign, i) => both(sign, b[i]))));
 }
 
 /** What is known about a group while its pattern is being read. */
@@ -893,8 +946,8 @@ interface RegexGroup {
  * `(a+)+`, `(\w+\s?)*`, `(.*,)+`, `(ab?)+` — which JavaScript's backtracking matcher can take
  * exponential time to fail on. One shape of that is safe and common enough to allow: a group
  * that ends in a literal character none of its variable parts can match (`(\d+\.)+`,
- * `([^,]*,)+`), since each round then ends at exactly one place. Repeated plain-text
- * alternatives where one begins another (`(a|ab)+`) are refused as well. This is a guard
+ * `([^,]*,)+`), since each round then ends at exactly one place. Repeated alternatives where one
+ * begins another (`(a|ab)+`, `(.|\s)+`) are refused as well, and three `.*` side by side. This is a guard
  * against accidents, not a proof: nothing can interrupt a match once it runs, and the line cap
  * and the time budget only bound patterns that are slow rather than explosive. An invalid
  * pattern is not this function's business: null.
@@ -902,6 +955,7 @@ interface RegexGroup {
 export function unsafeRegex(pattern: string): string | null {
 	if (pattern.length > MAX_REGEX_CHARS) return `it is ${pattern.length} characters long (the most is ${MAX_REGEX_CHARS})`;
 	const nested = "it repeats a group that has a repeat inside it, like (a+)+ or (\\w+\\s?)*, which can freeze on a long line; use one repeat, such as [\\w ]+";
+	if (/(?:^|[^\\])(?:\.(?:[*+]|\{\d*,\d*\})\??){3}/.test(pattern)) return "it has several .* side by side, which take long on a long line; one .* finds the same";
 	const matches = (atom: string, ch: string): boolean => {
 		try {
 			return new RegExp(`^(?:${atom})$`, "i").test(ch);
@@ -911,11 +965,9 @@ export function unsafeRegex(pattern: string): string | null {
 	};
 	const risky = (g: RegexGroup, end: number): boolean => {
 		if (g.repeats.length === 0) {
-			// Plain-text alternatives where one begins another, (a|ab)+, split the same text in many ways too.
+			// Alternatives where one begins another, (a|ab)+ or (.|\s)+, split the same text in many ways too.
 			if (!g.alt) return false;
-			const alts = [...g.bars, end].map((bar, k) => pattern.slice(k === 0 ? g.body : g.bars[k - 1] + 1, bar).toLowerCase());
-			if (alts.some((a) => /[\\()[\]{}.*+?^$]/.test(a))) return false;
-			return alts.some((a, k) => alts.some((b, j) => j !== k && b.startsWith(a)));
+			return alternativesOverlap([...g.bars, end].map((bar, k) => pattern.slice(k === 0 ? g.body : g.bars[k - 1] + 1, bar)));
 		}
 		if (g.deep || g.alt || !g.last || g.last.quantified || g.last.literal === null) return true;
 		const last = g.last.literal;
@@ -1101,16 +1153,21 @@ export const listSections: ToolDefinition = {
 		let briefCount = 0;
 		let emptyCount = 0;
 		const emptyPaths: string[] = [];
+		const unread: string[] = [];
 		for (const n of notes) {
-			const lines = (await ctx.vault.read(n.path)).split("\n");
+			const text = await readable(ctx.vault, n.path);
+			if (text === null) {
+				unread.push(n.path);
+				continue;
+			}
+			const lines = text.split("\n");
 			// A section runs to the next heading of the same or a higher level, so nested
 			// sub-headings (e.g. "### Summary" under "## 2026-09-02") count as part of it.
 			const heads: { heading: string; lvl: number; line: number }[] = [];
-			let inFence = false;
+			const fences = new CodeFences();
 			for (let i = 0; i < lines.length; i++) {
-				if (/^\s*(```|~~~)/.test(lines[i])) inFence = !inFence;
-				const h = !inFence && /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(lines[i]);
-				if (h) heads.push({ heading: h[2].trim(), lvl: h[1].length, line: i });
+				const h = !fences.take(lines[i]) && headingIn(lines[i]);
+				if (h && h.text) heads.push({ heading: h.text, lvl: h.level, line: i });
 			}
 			const rows: string[] = [];
 			/** With two or more texts the rows are grouped: every text vs only some. */
@@ -1181,15 +1238,16 @@ export const listSections: ToolDefinition = {
 			if (rows.length) blocks.push({ path: n.path, rows });
 			if (someRows.length) someBlocks.push({ path: n.path, rows: someRows });
 		}
+		const remark = unread.length ? `\n${unreadRemark(unread).trimEnd()}` : "";
 		if (total === 0) {
 			const where = folder ? ` under ${folder}/` : "";
 			const texts = needles.map((t) => `"${t}"`).join(", ");
 			if (onlyMatching && candidates > 0) {
 				// The sections exist; none has the text. Say both, or the model concludes the heading is missing.
-				return `${candidates} section${candidates === 1 ? "" : "s"}${wantHeading ? ` headed "${wantHeading}"` : ""}${where} exist, but none contains ${texts}. Call again without containing to survey them, or with other texts.`;
+				return `${candidates} section${candidates === 1 ? "" : "s"}${wantHeading ? ` headed "${wantHeading}"` : ""}${where} exist, but none contains ${texts}. Call again without containing to survey them, or with other texts.${remark}`;
 			}
 			const what = wantHeading ? `No section headed "${wantHeading}"` : "No section";
-			return `${what}${onlyMatching ? " contains any of " + texts : wantHeading ? "" : "s found"}${where}.`;
+			return `${what}${onlyMatching ? " contains any of " + texts : wantHeading ? "" : "s found"}${where}.${remark}`;
 		}
 		const legend = wantHeading ? "(non-empty lines, characters, first line)" : needles.length > 1 ? '(flags per text, in order; "→ all" marks a section that has every text)' : "(flags per text, in order)";
 		/** The result with at most `rowChars` characters of section rows and `markedChars` of the marked list. */
@@ -1224,7 +1282,7 @@ export const listSections: ToolDefinition = {
 					`Empty (${emptyCount})${empty}`,
 				].join("\n");
 			} else body = first.text;
-			return { text: `${total} section${total === 1 ? "" : "s"} ${legend}:\n${body}${more}${verdict}`, rowsUsed: first.chars };
+			return { text: `${total} section${total === 1 ? "" : "s"} ${legend}:\n${body}${more}${verdict}${remark}`, rowsUsed: first.chars };
 		};
 		const whole = render(Infinity, Infinity).text;
 		if (whole.length <= ctx.maxResultChars) return whole;
@@ -1473,10 +1531,11 @@ export const createNote: ToolDefinition = {
 	},
 	mutates: true,
 	async execute(args, ctx) {
-		const path = normalizeNotePath(str(args, "path"), ctx.configDir);
+		const path = inKnownFolder(ctx.vault, normalizeNotePath(str(args, "path"), ctx.configDir));
 		const content = str(args, "content");
-		if (ctx.vault.exists(path)) {
-			throw new ToolError(`"${path}" already exists. Use edit_note, append_to_note or replace_note instead, or choose another path.`);
+		const there = ctx.vault.fileAt(path);
+		if (there) {
+			throw new ToolError(`"${there}" already exists. Use edit_note, append_to_note or replace_note instead, or choose another path.`);
 		}
 		await requestApproval(ctx, { tool: "create_note", path, before: "", after: content, summary: `Create ${path}` });
 		await ctx.vault.create(path, content);
@@ -1695,7 +1754,7 @@ export const appendToNote: ToolDefinition = {
 		const content = str(args, "content");
 		const before = await ctx.vault.read(path);
 		const sep = before.length === 0 ? "" : before.endsWith("\n\n") ? "" : before.endsWith("\n") ? "\n" : "\n\n";
-		const after = before + sep + content.replace(/\s+$/, "") + "\n";
+		const after = before + sep + content.trimEnd() + "\n";
 		await requestApproval(ctx, { tool: "append_to_note", path, before, after, summary: `Append to ${path}` });
 		await ctx.vault.modify(path, after);
 		ctx.recordChange?.({ tool: "append_to_note", path, before, after });
@@ -1711,7 +1770,7 @@ export function replaceSectionBody(content: string, heading: string, body: strin
 	const start = section.startLine - 1;
 	const headingLine = lines[start];
 	const rest = lines.slice(section.endLine).join("\n");
-	const trimmed = body.replace(/^\s*\n|\s+$/g, "");
+	const trimmed = body.trimEnd().replace(/^\s*\n/, "");
 	let text = trimmed ? `${headingLine}\n\n${trimmed}\n` : `${headingLine}\n`;
 	if (rest.trim()) text += "\n";
 	const head = start > 0 ? lines.slice(0, start).join("\n") + "\n" : "";
@@ -1830,18 +1889,17 @@ export const findInNote: ToolDefinition = {
 		// "the decision about the belts" was found at once, and then the meeting it was made in was
 		// guessed at, section by section.
 		const stack: { level: number; text: string }[] = [];
-		let inFence = false;
+		const fences = new CodeFences();
 		for (let i = 0; i < lines.length; i++) {
 			// A slow expression on a very long note: stop and say so, as grep_vault does.
 			if (re && i % 200 === 199 && performance.now() - started > REGEX_BUDGET_MS) {
 				searched = i;
 				break;
 			}
-			if (/^\s*(```|~~~)/.test(lines[i])) inFence = !inFence;
-			const h = !inFence && /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(lines[i]);
-			if (h) {
-				while (stack.length && stack[stack.length - 1].level >= h[1].length) stack.pop();
-				stack.push({ level: h[1].length, text: h[2].trim() });
+			const h = !fences.take(lines[i]) && headingIn(lines[i]);
+			if (h && h.text) {
+				while (stack.length && stack[stack.length - 1].level >= h.level) stack.pop();
+				stack.push(h);
 			}
 			const at = find(lines[i]);
 			// A lone top-level title is the note's name again; the path starts below it.
@@ -1962,9 +2020,13 @@ export const moveNote: ToolDefinition = {
 		const path = resolveAny(ctx.vault, input);
 		if (!path) throw new ToolError(`No file found for "${input}". Use list_notes or list_files to find the exact path.`);
 		const isNote = /\.md$/i.test(path);
-		const newPath = isNote ? normalizeNotePath(str(args, "new_path"), ctx.configDir) : normalizeFilePath(str(args, "new_path"), ctx.configDir);
+		let wanted = str(args, "new_path");
+		// "Archive/" is a folder, and "/" the vault itself: the file keeps its name.
+		if (/[\\/]\s*$/.test(wanted)) wanted = wanted.trimEnd() + path.slice(path.lastIndexOf("/") + 1);
+		const newPath = inKnownFolder(ctx.vault, isNote ? normalizeNotePath(wanted, ctx.configDir) : normalizeFilePath(wanted, ctx.configDir));
 		if (newPath === path) return "The new path is the same as the current one; nothing moved.";
-		if (ctx.vault.resolveFile(newPath) || ctx.vault.exists(newPath)) throw new ToolError(`"${newPath}" already exists. Choose another path.`);
+		const there = ctx.vault.fileAt(newPath);
+		if (there && there !== path) throw new ToolError(`"${there}" already exists. Choose another path.`);
 		await requestApproval(ctx, { tool: "move_note", path, before: path, after: newPath, summary: `Move ${path} → ${newPath}` });
 		await ctx.vault.rename(path, newPath);
 		ctx.recordChange?.({ tool: "move_note", path: newPath, before: path, after: newPath });
@@ -2053,17 +2115,6 @@ export const readFile: ToolDefinition = {
 		return `${head}${page.text}${scanned}${page.marker}`;
 	},
 };
-
-/**
- * A moment as the user's calendar has it: YYYY-MM-DD in local time. The UTC date is tomorrow's
- * every evening west of Greenwich, and it disagrees with modified_after / modified_before
- * (read as local midnight) and with daily note names.
- */
-export function localDate(when: number | Date): string {
-	const d = typeof when === "number" ? new Date(when) : when;
-	const two = (n: number) => String(n).padStart(2, "0");
-	return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
-}
 
 // A model that wants "the Capture section of every daily note" often names the section in
 // `containing` (containing: ["### Capture"], or ["Capture"]) where `heading` is meant. A heading

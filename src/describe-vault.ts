@@ -1,3 +1,4 @@
+import { isExcluded } from "./excluded";
 import type { NoteInfo, VaultAccess } from "./types";
 
 /**
@@ -116,8 +117,7 @@ export function describeVault(vault: VaultAccess, opts: DescribeOptions = {}): s
 	const maxChars = opts.maxChars ?? 2200;
 	const excluded = (opts.excluded ?? []).map((f) => f.replace(/^\/+|\/+$/g, "")).filter(Boolean);
 	// Notes in an excluded folder are described only as "never touch", whether or not the vault lists them.
-	const isExcluded = (p: string) => excluded.some((f) => p.toLowerCase() === f.toLowerCase() || p.toLowerCase().startsWith(f.toLowerCase() + "/"));
-	const all = vault.listNotes().filter((n) => n.path !== opts.conventionsPath && !isExcluded(n.path));
+	const all = vault.listNotes().filter((n) => n.path !== opts.conventionsPath && !isExcluded(n.path, excluded));
 
 	// Folders by their first path segment; a folder whose notes sit one level down in several sub-folders is "one folder per thing".
 	const folders = new Map<string, FolderFacts>();
@@ -245,5 +245,5 @@ export function refreshDescription(existing: string | null, draft: string): stri
 	const a = existing.indexOf(DESCRIPTION_START);
 	const b = existing.indexOf(DESCRIPTION_END);
 	if (a >= 0 && b > a) return existing.slice(0, a) + block + existing.slice(b + DESCRIPTION_END.length);
-	return `${existing.replace(/\s+$/, "")}\n\n${block}\n`;
+	return `${existing.trimEnd()}\n\n${block}\n`;
 }

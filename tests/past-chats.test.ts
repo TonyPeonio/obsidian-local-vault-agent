@@ -6,6 +6,7 @@ import { DEFAULT_PAST_CHATS, PastChats, describeChat, matchPastChats, normalizeP
 import { DEFAULT_SETTINGS, migrateSettings } from "../src/settings";
 import type { ChatMessage } from "../src/types";
 import { Notice } from "./obsidian-mock";
+import { bare } from "./fakes";
 
 /** Files in memory; every call takes a moment, as a disk does, so calls can overtake each other. */
 class MemoryStorage implements ChatStorage {
@@ -240,7 +241,7 @@ describe("leaving a chat", () => {
 	});
 
 	function plugin(storage = new MemoryStorage()) {
-		const p = Object.assign(Object.create(LocalVaultAgentPlugin.prototype) as LocalVaultAgentPlugin, {
+		const p = bare(LocalVaultAgentPlugin, {
 			app: { vault: { adapter: storage } },
 			settings: { ...DEFAULT_SETTINGS },
 			chatPath: "plugin/chat.json",

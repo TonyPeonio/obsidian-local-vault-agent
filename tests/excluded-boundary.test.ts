@@ -9,9 +9,9 @@ import { isExcluded } from "../src/settings";
  * that a refused operation never reached the vault at all.
  */
 function fakeApp() {
-	const file = (path: string) => ({ path, basename: path.split("/").pop()!.replace(/\.[^.]+$/, ""), extension: path.split(".").pop()!, parent: { path: path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "/" }, stat: { mtime: 1, ctime: 1, size: 10 } });
+	const file = (path: string) => ({ path, name: path.split("/").pop()!, basename: path.split("/").pop()!.replace(/\.[^.]+$/, ""), extension: path.split(".").pop()!, parent: { path: path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "/" }, stat: { mtime: 1, ctime: 1, size: 10 } });
 	const files = new Map(
-		["Notes/Public.md", "Private/Diary.md", "Private/scan.png", "Private/Deep/Letter.md"].map((p) => [p, file(p)]),
+		["Notes/Public.md", "Notes/Second.md", "Private/Diary.md", "Private/scan.png", "Private/Deep/Letter.md"].map((p) => [p, file(p)]),
 	);
 	const log: string[] = [];
 	let active: string | null = null;
@@ -31,7 +31,7 @@ function fakeApp() {
 		metadataCache: {
 			getFirstLinkpathDest: (link: string) => Array.from(files.values()).find((f) => f.basename === link) ?? null,
 			getFileCache: () => ({ headings: [{ level: 2, heading: "Secret heading" }], links: [], embeds: [], frontmatter: { mood: "private" } }),
-			resolvedLinks: { "Private/Diary.md": { "Notes/Public.md": 1 }, "Notes/Public.md": { "Notes/Public.md": 1 } },
+			resolvedLinks: { "Private/Diary.md": { "Notes/Public.md": 1 }, "Notes/Second.md": { "Notes/Public.md": 1 }, "Notes/Public.md": { "Notes/Public.md": 1 } },
 		},
 		workspace: {
 			getActiveFile: () => (active ? files.get(active)! : null),
@@ -58,7 +58,7 @@ describe("excluded folders are a boundary, not a filter", () => {
 
 	it("does not list, resolve or admit to the existence of anything inside", () => {
 		const { vault } = make();
-		expect(vault.listNotes().map((n) => n.path)).toEqual(["Notes/Public.md"]);
+		expect(vault.listNotes().map((n) => n.path)).toEqual(["Notes/Public.md", "Notes/Second.md"]);
 		expect(vault.listAttachments()).toEqual([]);
 		for (const name of ["Private/Diary.md", "Private/Diary", "Diary", "[[Diary]]", "Private/Deep/Letter.md", "Letter"]) expect(vault.resolve(name), name).toBeNull();
 		expect(vault.resolveFile("Private/scan.png")).toBeNull();
@@ -93,7 +93,7 @@ describe("excluded folders are a boundary, not a filter", () => {
 		const { vault } = make();
 		expect(vault.getMetadata("Private/Diary.md")).toEqual({ tags: [], links: [], backlinks: [], headings: [], frontmatter: {} });
 		const pub = vault.getMetadata("Notes/Public.md");
-		expect(pub.backlinks).toEqual(["Notes/Public.md"]);
+		expect(pub.backlinks).toEqual(["Notes/Second.md"]);
 		expect(JSON.stringify(pub)).not.toContain("Private");
 	});
 

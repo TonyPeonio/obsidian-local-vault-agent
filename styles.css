@@ -82,6 +82,12 @@
 	overflow-wrap: anywhere;
 }
 
+/* Nothing in a reply reaches out of its bubble, whatever HTML the model writes. A formula or picture wider than the panel is scrolled to. */
+.lva-markdown {
+	contain: paint;
+	overflow-x: auto;
+	overflow-y: hidden;
+}
 .lva-markdown p:first-child {
 	margin-top: 0;
 }
@@ -442,6 +448,21 @@ button.lva-said-play:hover {
 }
 .lva-approval-stats {
 	font-family: var(--font-monospace);
+}
+
+/* Inline code is a <samp> in a reply, so that no plugin runs it (src/drawn-page.ts). It looks like code. */
+.lva-markdown samp {
+	font-family: var(--font-monospace);
+	font-size: var(--code-size);
+	color: var(--code-normal);
+	background: var(--code-background);
+	border-radius: var(--code-radius);
+	padding: 0.15em 0.3em;
+}
+.lva-markdown pre samp {
+	font-size: inherit;
+	background: none;
+	padding: 0;
 }
 
 .lva-diff {

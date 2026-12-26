@@ -15,7 +15,6 @@ import {
 	listFiles,
 	listNotes,
 	listSections,
-	localDate,
 	looksLikeRegex,
 	missingFolderHint,
 	missingNoteHint,
@@ -38,6 +37,7 @@ import {
 	tableRowsFor,
 	vaultOverview,
 } from "../src/tools";
+import { localDate } from "../src/note-lines";
 import type { ApprovalDecision, ApprovalRequest, ToolContext } from "../src/types";
 import { FakeVault } from "./fakes";
 
@@ -74,7 +74,11 @@ describe("normalizeNotePath", () => {
 		expect(() => normalizeNotePath("../x")).toThrow();
 		expect(() => normalizeNotePath(".obsidian/plugins/x", ".obsidian")).toThrow(/off limits/);
 		expect(() => normalizeNotePath("custom-config/plugins/x", "custom-config")).toThrow(/custom-config/);
-		expect(normalizeNotePath(".obsidian-notes/x", "custom-config")).toBe(".obsidian-notes/x.md");
+		expect(normalizeNotePath("custom-config-notes/x", "custom-config")).toBe("custom-config-notes/x.md");
+	});
+	it("rejects what Obsidian would not show: the note would be gone from the vault", () => {
+		for (const path of [".trash/Plan", ".archive/Plan.md", "Work/.hidden/x", "Work/.x", "[[.trash/Plan]]"]) expect(() => normalizeNotePath(path, ".obsidian"), path).toThrow(/begin with a dot/);
+		for (const path of ["v1.2/Plan", "Work/a.b", "...and so on"]) expect(normalizeNotePath(path === "...and so on" ? "x/and so on..." : path, ".obsidian")).toMatch(/\.md$/);
 	});
 });
 
@@ -762,6 +766,11 @@ describe("move_note", () => {
 		const vault = freshVault();
 		vault.seedFile("rec.webm", 10);
 		const { ctx } = makeCtx(vault);
+		for (const [i, folder] of ["Kept/", "Kept 2/ ", "Kept 3\\ "].entries()) {
+			await vault.create(`Loose ${i}.md`, "x");
+			await moveNote.execute({ path: `Loose ${i}.md`, new_path: folder }, ctx);
+			expect(vault.exists(`${folder.slice(0, i ? 6 : 4)}/Loose ${i}.md`), folder).toBe(true);
+		}
 		await moveNote.execute({ path: "rec.webm", new_path: "Recordings/rec.webm" }, ctx);
 		expect(vault.listAttachments()[0].path).toBe("Recordings/rec.webm");
 		await expect(moveNote.execute({ path: "Ideas/Sensors", new_path: "Projects/Chess Robot" }, ctx)).rejects.toThrow(/already exists/);

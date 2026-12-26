@@ -20,7 +20,7 @@ import {
 import type { NoteMetadata } from "../src/types";
 import { UndoStack } from "../src/undo";
 import { AgentView } from "../src/view";
-import { FakeOllama, FakeVault } from "./fakes";
+import { bare, FakeOllama, FakeVault } from "./fakes";
 import { Notice } from "./obsidian-mock";
 
 /**
@@ -445,6 +445,22 @@ describe("the diff", () => {
 		expect(plan.skipped).toEqual(["[[Courses/Wind Window]]: it is listed there already"]);
 	});
 
+	it("properties with empty lines and with a comment that looks like the heading are no part of the text", async () => {
+		const before = "---\n\n# Related\ntags: kite\n\n---\n\n# Kite\n\nText.\n";
+		const vault = new FakeVault({ [NOTE]: before, "Courses/Wind Window.md": body });
+		const plan = await planRelatedLinks(vault, NOTE, ["Courses/Wind Window.md"]);
+		expect(plan.changes[0].after).toBe(`${before}\n## Related\n\n- [[Courses/Wind Window]]\n`);
+	});
+
+	it("a contents page that names a thousand notes gets its list at once, with the names that are nowhere else", { timeout: 20_000 }, async () => {
+		const names = Array.from({ length: 1000 }, (_, i) => `Gantry Part ${String(i).padStart(4, "0")}`);
+		const vault = new FakeVault({ "Contents.md": `# Contents\n\n${names.map((n) => `- ${n} is described here`).join("\n")}\n`, ...Object.fromEntries(names.map((n) => [`Parts/${n}.md`, `${body}About a part.`])) });
+		// It read and searched the whole page again for every name: minutes for this one.
+		const p = await proposeRelated(vault, "Contents.md");
+		expect(p.related).toHaveLength(MAX_RELATED);
+		expect(p.related.every((r) => /^Parts\/Gantry Part 000\d\.md$/.test(r.path) && relatedReasons(r).length === 1)).toBe(true);
+	});
+
 	it("nothing is planned for a note that ends inside a code block, a name a link cannot carry, or a note that is gone", async () => {
 		const open = await planRelatedLinks(vault("Text.\n\n```\nnever closed\n"), NOTE, others);
 		expect(open.changes).toEqual([]);
@@ -485,7 +501,7 @@ function standIn(opts: { learning?: boolean; autoApprove?: boolean; notes?: Reco
 		},
 	} as unknown as AgentView;
 	const active = opts.active === undefined ? NOTE : opts.active;
-	const p = Object.assign(Object.create(LocalVaultAgentPlugin.prototype) as LocalVaultAgentPlugin, {
+	const p = bare(LocalVaultAgentPlugin, {
 		settings: {
 			gardenLearning: opts.learning ?? true,
 			semanticSearch: opts.semanticSearch ?? false,

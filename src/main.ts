@@ -1,9 +1,9 @@
-import { FileSystemAdapter, MarkdownView, Notice, Platform, Plugin, TFile, WorkspaceLeaf, apiVersion, loadPdfJs, moment, normalizePath, requestUrl } from "obsidian";
+import { FileSystemAdapter, MarkdownView, Notice, Platform, Plugin, TFile, WorkspaceLeaf, apiVersion, getLinkpath, loadPdfJs, moment, normalizePath, requestUrl } from "obsidian";
 import { Agent, type AgentConfig } from "./agent";
 import { ApprovalModal } from "./approval-modal";
 import { BusyGate } from "./busy";
 import { ActivityReporter, LectureCompanionHold, waitForLectureCompanion } from "./shared-gate";
-import { CHAT_CAP, GARDEN_SECTIONS, LEGACY_SUGGESTIONS_NOTE, capReport, gardenFixes, gardenVault, planGardenAction, renderGardenChat, renderPlanResult, type GardenAction, type GardenPlan, type GardenReport, type GardenSection, type PlannedChange } from "./gardener";
+import { CHAT_CAP, GARDEN_SECTIONS, LEGACY_SUGGESTIONS_NOTE, capReport, gardenFixes, gardenVault, planGardenAction, renderGardenChat, renderPlanResult, stillStays, type GardenAction, type GardenPlan, type GardenReport, type GardenSection, type PlannedChange } from "./gardener";
 import { orphanModelPrompt, planOrphanLinks, proposeOrphanHomes, renderOrphanProposal, type OrphanHome, type OrphanProposal } from "./orphan-homes";
 import { NEAR_ROWS, linkAlias, linkedWith, nearList, nearSkip, type NearList } from "./near";
 import { NEAR_VIEW_TYPE, NearView } from "./near-view";
@@ -35,7 +35,8 @@ import { isNotePath, registerMenus } from "./menus";
 import type { OrphanOffer } from "./view";
 import { GistCache, type GistData, type GistStatus } from "./gists";
 import { SemanticIndex, weakMatchThreshold, type IndexData, type IndexManifest, type IndexStatus, type StoredFile } from "./index";
-import { ObsidianVault, excludedMessage, findEditorView } from "./obsidian-vault";
+import { isOutside } from "./excluded";
+import { ObsidianVault, excludedMessage, findEditorView, vaultFile } from "./obsidian-vault";
 import { OllamaClient, placementWarning, sameModel, type ModelInfo } from "./ollama";
 import { effectiveContext } from "./openai";
 import { InstructionModal, ProcessDailyModal } from "./prompt-modals";
@@ -48,12 +49,13 @@ import { answerNoteName, answerNoteText, freePath } from "./answer-note";
 import { cosine } from "./index";
 import { LECTURE_TOOLS, allowedLectures, lectureCompanionApi, type LectureCompanionApi, type LocalVaultAgentApi } from "./lecture-companion";
 import { QuizEngine, sourceBudget } from "./quiz";
-import { JOB_NAMES, OverlayVault, PendingQueue, afterRun, dailyNotesBefore, digestPath, digestPrompt, dueJobs, ensureSources, localDate, planPending, recentNotes, renderDigest, type JobId, type JobOutcome, type JobRetry } from "./scheduler";
+import { localDate } from "./note-lines";
+import { JOB_NAMES, OverlayVault, PendingQueue, afterRun, dailyNotes, dailyNotesBefore, digestPath, digestPrompt, dueJobs, ensureSources, movedNowhere, movesTo, planPending, recentNotes, renderDigest, reviewOrder, type PendingChange, type JobId, type JobOutcome, type JobRetry } from "./scheduler";
 import { ImageReader, readImage, type VisionData } from "./vision";
 import { ReportModal, SetupModal } from "./help-modals";
 import { setLocale, t } from "./i18n";
 import { log } from "./log";
-import { buildReport, chatTranscript, reportTitle, surveyUrl, type ReportInfo } from "./report";
+import { buildReport, chatTranscript, reportTitle, surveyUrl, withoutModelText, type ReportInfo } from "./report";
 import { SAMPLE_FOLDER, sampleNotes } from "./sample";
 import { findServers, type FoundServer } from "./find-servers";
 import { describeMachine, guessMachine, isThisComputer, readRenderer, type MachineGuess } from "./hardware";
@@ -62,9 +64,11 @@ import { bestInstalled, checksServerAtStartup, evaluateSetup, isEmbedding, serve
 import { starters, type Starter } from "./starters";
 import { editSelectionPrompt, processDailyNotesPrompt, reformatPrompt, summarizePrompt } from "./prompts";
 import { frontmatterText, keywordSearch } from "./search";
-import { DEFAULT_SETTINGS, SAMPLING, commandAllowedOn, isExcluded, migrateSettings, type LocalVaultAgentSettings } from "./settings";
+import { DEFAULT_SETTINGS, SAMPLING, commandAllowedOn, folderList, isExcluded, migrateSettings, type LocalVaultAgentSettings } from "./settings";
 import { appliedLines, applySlowBundle, putBackLines, putBackSlowBundle } from "./slow-machine";
 import { describeVault, refreshDescription } from "./describe-vault";
+import { isReply, quietPage } from "./drawn-page";
+import { showsFile } from "./safe-markdown";
 import { LocalVaultAgentSettingTab } from "./settings-tab";
 import { ALL_TOOLS } from "./tools";
 import type { ApprovalRequest, ChangeRecord, ChatMessage, LectureSource, NoteInfo, SearchHit, UsageInfo } from "./types";
@@ -120,8 +124,36 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	private gistListeners = new Set<(s: GistStatus) => void>();
 
 	async onload(): Promise<void> {
-		await this.loadSettings();
 		setLocale((moment as unknown as { locale(): string }).locale());
+		const read = await this.loadSettings();
+		// (Switched off again while the file was tried for a second.)
+		if (this.unloaded) return;
+		if (read) await this.start();
+		else void this.startWhenSettingsCanBeRead();
+	}
+
+	/** How long after one attempt to read a settings file that another program holds the next one is made. */
+	settingsRetryMs = 3000;
+	private started = false;
+
+	/**
+	 * Without its settings the plugin does not know which folders are private, which server the user chose,
+	 * or whether jobs may run: it does nothing at all until they can be read, and then starts as if it had
+	 * been switched on at that moment.
+	 */
+	private async startWhenSettingsCanBeRead(): Promise<void> {
+		const notice = new Notice(t("notice.settingsHeld", { file: this.settingsPath }), 0);
+		let read = false;
+		while (!read && !this.unloaded) {
+			await new Promise((r) => window.setTimeout(r, this.settingsRetryMs));
+			read = !this.unloaded && (await this.loadSettings());
+		}
+		notice.hide();
+		if (!this.unloaded) await this.start();
+	}
+
+	private async start(): Promise<void> {
+		this.started = true;
 		log.info(`Local Vault Agent ${this.manifest.version} loaded (Obsidian ${apiVersion}, ${this.settings.provider})`);
 
 		this.client = new OllamaClient(
@@ -179,7 +211,8 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			},
 			{
 				getModel: () => this.settings.embeddingModel,
-				isEnabled: () => this.settings.semanticSearch,
+				// (Unloaded in the middle of its start-up, the plugin would go on with an hour of work.)
+				isEnabled: () => !this.unloaded && this.settings.semanticSearch,
 				shouldIndex: (p) => p.endsWith(".md") && !isExcluded(p, this.settings.excludedFolders),
 				onStatus: (s) => this.statusListeners.forEach((l) => l(s)),
 			},
@@ -204,7 +237,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			},
 			{
 				getModel: () => this.settings.model,
-				isEnabled: () => this.settings.gists,
+				isEnabled: () => !this.unloaded && this.settings.gists,
 				shouldIndex: (p) => p.endsWith(".md") && !isExcluded(p, this.settings.excludedFolders),
 				isBusy: () => this.agentBusy || this.lcHold.holds(),
 				keepAlive: this.settings.keepAlive,
@@ -250,11 +283,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			getChatModel: () => this.settings.model,
 			keepAlive: () => this.settings.keepAlive,
 			chatNumCtx: () => this.numCtx(),
-			readBinary: async (path) => {
-				const file = this.app.vault.getFileByPath(normalizePath(path));
-				if (!file) throw new Error(`File not found: ${path}`);
-				return this.app.vault.readBinary(file);
-			},
+			readBinary: (path) => this.vault.readBinary(path),
 			renderPdfPage: (path, page) => this.renderPdfPage(path, page),
 			load: async () => (await readJson(visionPath)) as VisionData | null,
 			save: async (data) => {
@@ -303,6 +332,14 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		});
 
 		this.registerView(VIEW_TYPE, (leaf) => new AgentView(leaf, this));
+		// Before Obsidian and every other plugin does something with the page of a reply.
+		this.registerMarkdownPostProcessor((el, ctx) => {
+			if (!isReply(el)) return;
+			quietPage(el, (link) => {
+				const file = this.app.metadataCache.getFirstLinkpathDest(getLinkpath(link), ctx.sourcePath);
+				return !!file && !showsFile(file.path);
+			});
+		}, Number.MIN_SAFE_INTEGER);
 		this.registerView(NEAR_VIEW_TYPE, (leaf) => new NearView(leaf, this));
 		this.registerHoverLinkSource(NEAR_VIEW_TYPE, { display: `Local Vault Agent: ${t("near.title")}`, defaultMod: true });
 		this.addRibbonIcon("bot", t("ribbon.open"), () => void this.activateView());
@@ -557,6 +594,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		);
 
 		this.app.workspace.onLayoutReady(async () => {
+			if (this.unloaded) return;
 			// Registered here, not above: while the vault loads Obsidian fires "create" for every existing
 			// file, which queued the whole vault again on each launch. Notes added while Obsidian was
 			// closed are found by syncAll below.
@@ -565,11 +603,13 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			this.register(() => this.promptTimer !== null && window.clearTimeout(this.promptTimer));
 			this.syncPromptCommands();
 			await this.loadDailyNoteSettings();
+			if (this.unloaded) return;
 			// No notice at start-up: the server is checked aloud when the chat is opened or a command is run.
 			// With a scheduled job switched on it is looked at now, for the log only.
 			if (checksServerAtStartup(this.settings)) void this.checkOllamaOnce(true);
 			await this.index.load();
 			await this.gists.load();
+			if (this.unloaded) return;
 			// Embeddings first (fast, small model), then gists (chat model), so they never run together.
 			void (async () => {
 				if (this.settings.semanticSearch) await this.index.syncAll();
@@ -620,6 +660,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		// stopped without being recorded as run, so it is due again the next time the plugin loads.
 		this.unloaded = true;
 		this.unloadAbort.abort();
+		if (!this.started) return;
 		this.busy.stop("job");
 		this.index.cancel();
 		void this.index.flush();
@@ -816,7 +857,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			const now = (moment as unknown as () => { format(f: string): string })();
 			const name = now.format(this.dailyFormat);
 			const path = normalizePath(`${this.dailyFolder ? this.dailyFolder + "/" : ""}${name}.md`);
-			return { path, exists: this.app.vault.getFileByPath(path) !== null };
+			return { path, exists: vaultFile(this.app, path) !== null };
 		} catch {
 			return null;
 		}
@@ -835,7 +876,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	 */
 	private stopsOnExcluded(path: string): boolean {
 		if (commandAllowedOn(path, this.settings.excludedFolders)) return false;
-		new Notice(t("notice.excludedNote"), 8000);
+		new Notice(t(isOutside(path) ? "notice.outsideNote" : "notice.excludedNote"), 8000);
 		return true;
 	}
 
@@ -901,7 +942,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	async readAttachmentText(path: string): Promise<string> {
 		// The read_file tool only passes paths the vault resolved, which are never excluded; asked again here so no later caller can forget.
 		if (!commandAllowedOn(normalizePath(path), this.settings.excludedFolders)) throw new Error(excludedMessage(path));
-		const file = this.app.vault.getFileByPath(normalizePath(path));
+		const file = vaultFile(this.app, path);
 		if (!file) throw new Error(`File not found: ${path}`);
 		const ext = file.extension.toLowerCase();
 		if (ext === "pdf") {
@@ -971,7 +1012,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 
 	/** A URL the chat can show a vault image from (a thumbnail of an attached picture), or null when the file is gone. */
 	attachmentPreview(path: string): string | null {
-		const file = this.app.vault.getFileByPath(normalizePath(path));
+		const file = vaultFile(this.app, path);
 		return file ? this.app.vault.getResourcePath(file) : null;
 	}
 
@@ -1073,7 +1114,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			renderGardenChat(report, { hasIndex, order, learned, off }),
 			gardenFixes(report),
 			report,
-			this.app.vault.getFileByPath(LEGACY_SUGGESTIONS_NOTE) !== null,
+			vaultFile(this.app, LEGACY_SUGGESTIONS_NOTE) !== null,
 			// A link that moved has its own button, which repairs it; the offer is for what only the user can settle.
 			checksWithFindings(report, CHAT_CAP).filter((c) => c !== "moved"),
 		);
@@ -1147,7 +1188,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			memory = cloneMemory(this.gardenMemory);
 			pruneExcluded(memory, (p) => isExcluded(p, this.settings.excludedFolders));
 		}
-		const { report, said } = scopedReport(raw, scope, { notes, checks, memory, exists: (p) => this.vault.resolveFile(p) !== null, cap: CHAT_CAP, cut: capReport });
+		const { report, said } = scopedReport(raw, scope, { notes, checks, memory, exists: (p) => this.vault.fileAt(p) !== null, cap: CHAT_CAP, cut: capReport });
 		let markdown = renderGardenChat(report, { hasIndex, learned: said, off: checksOff(checks), scope });
 		let fixes = gardenFixes(report);
 		// One note that is an orphan: where it belongs is said at once, in place of the button that would say it.
@@ -1333,12 +1374,14 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	meaningSearch(): "on" | "off" | { done: number; total: number } {
 		const s = this.index.status();
 		if (!this.settings.semanticSearch || (s.indexedFiles === 0 && !s.building)) return "off";
+		// Made with another model than the one set now, and that one is not at work.
+		if (this.index.outdated && !s.building) return "off";
 		return this.index.whole ? "on" : { done: s.indexedFiles, total: s.indexedFiles + s.pending };
 	}
 
 	/** A link to a note as the user's settings write one (wikilink or markdown, short or full path); "" when the note is gone. */
 	linkTo(path: string, source: string, alias?: string): string {
-		const file = this.app.vault.getFileByPath(path);
+		const file = vaultFile(this.app, path);
 		return file ? this.app.fileManager.generateMarkdownLink(file, source, "", alias) : "";
 	}
 
@@ -1396,7 +1439,14 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		const today = localDate(new Date());
 		const notes: string[] = [];
 		let closed = false;
+		const left: string[] = [];
+		const name = (path: string) => `[[${path.replace(/\.md$/i, "")}]]`;
 		for (const change of plan.changes) {
+			// A copy is removed after the links to it were moved; where one of those was not, it is still linked to.
+			if (left.length > 0 && change.tool === "delete_file") {
+				left.push(`${name(change.path)}: kept, because a note that links to it may not have been changed`);
+				continue;
+			}
 			if (!approveAll) {
 				const modal = new ApprovalModal(this.app, { tool: change.tool, path: change.path, before: change.before, after: change.after, summary: change.summary }, "batch");
 				modal.open();
@@ -1412,6 +1462,14 @@ export default class LocalVaultAgentPlugin extends Plugin {
 				}
 				if (decision === "approve-all") approveAll = true;
 			}
+			if (!(await this.stillAsShown(change.path, change.before))) {
+				left.push(`${name(change.path)}: changed while its diff was open`);
+				continue;
+			}
+			if (change.stays && !(await stillStays(this.vault, change.stays))) {
+				left.push(`${name(change.path)}: kept, because ${name(change.stays.path)} was changed or removed meanwhile`);
+				continue;
+			}
 			if (change.tool === "delete_file") await this.vault.trash(change.path);
 			else await this.vault.modify(change.path, change.after);
 			// Kept on the undo record only when the approval is learned from: only that can be taken back.
@@ -1422,13 +1480,13 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			if (learning) recordDecision(this.gardenMemory, change, "approve", today);
 		}
 		if (learning) await this.saveGardenMemory();
-		const result = renderPlanResult(applied, plan, stopped, closed);
+		const result = renderPlanResult(applied, { ...plan, skipped: [...plan.skipped, ...left] }, stopped, closed);
 		return notes.length ? `${result}\n\n${notes.join("\n\n")}` : result;
 	}
 
 	/** Moves the checklist note older versions wrote to the trash (its open checkboxes show up in task queries). */
 	async deleteLegacySuggestions(): Promise<boolean> {
-		const file = this.app.vault.getFileByPath(LEGACY_SUGGESTIONS_NOTE);
+		const file = vaultFile(this.app, LEGACY_SUGGESTIONS_NOTE);
 		if (!file) return false;
 		await this.app.fileManager.trashFile(file);
 		return true;
@@ -1497,8 +1555,12 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		try {
 			await plan.apply();
 		} catch (err) {
-			log.error(`Undo failed for ${change.path}: ${(err as Error).message}`);
-			this.notifyError(`Undo failed: ${(err as Error).message}`);
+			// The tool only: the log goes into problem reports, and the name of a note is the user's own.
+			log.error(`Undo of ${change.tool} failed`);
+			const said = (err as Error).message;
+			const names = change.tool === "move_note" ? [change.path, change.before, change.after] : [change.path];
+			const nameless = names.filter(Boolean).sort((a, b) => b.length - a.length).reduce((m, n) => m.split(n).join("the note"), said);
+			this.notifyError(`Undo failed: ${said}`, { report: `Undo of ${change.tool} failed: ${nameless}` });
 			return false;
 		}
 		this.undo.markUndone(change.id);
@@ -1517,7 +1579,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			if (/\.md$/i.test(change.path)) this.undo.push({ ...base, tool: "create_note", path: change.path, before: "", after: change.before });
 		} else if (change.tool === "move_note") this.undo.push({ ...base, tool: "move_note", path: change.before, before: change.after, after: change.before });
 		else this.undo.push({ ...base, tool: "undo", path: change.path, before: plan.before, after: plan.after });
-		log.info(`Undone: ${describeChange(change)}`);
+		log.info(`Undone: ${change.tool}`);
 		new Notice(`Undone: ${describeChange(change)}.`);
 		return true;
 	}
@@ -1542,8 +1604,8 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		log.error(message);
 	}
 
-	/** A notice for something that went wrong, with a "Report" link (and "Setup checklist" when that is the likely fix). */
-	notifyError(message: string, opts: { setup?: boolean } = {}): void {
+	/** A notice for something that went wrong, with a "Report" link (and "Setup checklist" when that is the likely fix). `report`: what the report begins with, when the message names a note. */
+	notifyError(message: string, opts: { setup?: boolean; report?: string } = {}): void {
 		const frag = createFragment();
 		frag.createSpan({ text: `${message} ` });
 		if (opts.setup) {
@@ -1557,7 +1619,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		const report = frag.createEl("a", { text: t("view.report"), href: "#" });
 		report.addEventListener("click", (e) => {
 			e.preventDefault();
-			this.reportProblem(message);
+			this.reportProblem(opts.report ?? withoutModelText(message));
 		});
 		new Notice(frag, 15000);
 	}
@@ -1680,7 +1742,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 					// Someone who has LM Studio or Jan running needs no Ollama. (A phone runs no server.)
 					if (!Platform.isMobile) found = await findServers(async (url) => requestUrl({ url, throw: false }), this.client.baseUrl);
 				}
-				return evaluateSetup({ provider: this.settings.provider, models, serverError, chatModel: this.settings.model, embeddingModel: this.settings.embeddingModel, semanticSearch: this.settings.semanticSearch, index: this.index.status(), notes: this.vault.listNotes().length, tier, found, mobile: Platform.isMobile, remote: !isThisComputer(this.client.baseUrl), slow: this.settings });
+				return evaluateSetup({ provider: this.settings.provider, models, serverError, chatModel: this.settings.model, embeddingModel: this.settings.embeddingModel, semanticSearch: this.settings.semanticSearch, index: { ...this.index.status(), outdated: this.index.outdated }, notes: this.vault.listNotes().length, tier, found, mobile: Platform.isMobile, remote: !isThisComputer(this.client.baseUrl), slow: this.settings });
 			},
 			slowMachine: (apply) => (apply ? this.setUpForSlowMachine() : this.putBackSlowMachine()),
 			useServer: (server) => this.useServer(server),
@@ -1877,6 +1939,16 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		view?.prefill(`About [[${resolved.replace(/\.md$/i, "")}]]: `, true);
 	}
 
+	/**
+	 * Whether a note is still what its diff showed. One that changed meanwhile (a sync, another window)
+	 * is left as it is now and a notice says so: writing what was approved would take that change away.
+	 */
+	private async stillAsShown(path: string, before: string): Promise<boolean> {
+		if (this.vault.exists(path) && (await this.vault.read(path)) === before) return true;
+		new Notice(t("notice.changedMeanwhile", { note: path }), 8000);
+		return false;
+	}
+
 	/** Shows the diff, writes on approval, records the change. Returns whether it was written. */
 	async writeWithApproval(req: ApprovalRequest, chat = "plugin", turn = 0): Promise<boolean> {
 		if (!this.settings.autoApproveEdits) {
@@ -1886,10 +1958,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		}
 		const existed = this.vault.exists(req.path);
 		if (existed) {
-			if ((await this.vault.read(req.path)) !== req.before) {
-				new Notice(`${req.path} changed while the diff was open; nothing written.`, 8000);
-				return false;
-			}
+			if (!(await this.stillAsShown(req.path, req.before))) return false;
 			await this.vault.modify(req.path, req.after);
 		} else {
 			const folder = req.path.includes("/") ? req.path.slice(0, req.path.lastIndexOf("/")) : "";
@@ -1950,11 +2019,12 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		const folders = this.settings.conceptFolders;
 		const concepts = this.vault
 			.listNotes()
-			.filter((n) => n.path !== file.path)
 			.map((n) => ({ n, meta: this.vault.getMetadata(n.path) }))
 			.filter(({ n, meta }) => isConceptNote(n, folders, meta))
 			.map(({ n, meta }) => ({ note: n, names: conceptNames(n, meta.frontmatter.aliases) }));
-		if (concepts.length === 0) {
+		// (The open note among them: its own name must not be taken for a mention of a shorter one.)
+		const others = concepts.filter((c) => c.note.path !== file.path).length;
+		if (others === 0) {
 			new Notice(`No concept notes found. Put them in ${folders.join(" or ") || "a concept folder"} (Settings → Concept folders), or tag them #concept.`, 10000);
 			return;
 		}
@@ -1972,7 +2042,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		}
 		const suggestions = suggestConcepts({ path: file.path, content }, concepts, related);
 		if (suggestions.length === 0) {
-			new Notice(`${file.basename} mentions none of your ${concepts.length} concept notes that it does not already link.`, 8000);
+			new Notice(`${file.basename} mentions none of your ${others} concept notes that it does not already link.`, 8000);
 			return;
 		}
 		const modal = new ConceptModal(this.app, file.path, suggestions);
@@ -2162,6 +2232,9 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		if (this.dailyFolderExcluded(this.dailyFolder)) return null;
 		const since = localDate(new Date(Date.now() - 2 * 86_400_000));
 		const overlay = new OverlayVault(this.vault, dailyNotesBefore(this.dailyFolder, since));
+		const isDaily = dailyNotes(this.dailyFolder, this.settings.dailyTopicsFolder);
+		const waiting = this.pending.list().filter((p) => p.job === "daily" && commandAllowedOn(p.path, this.settings.excludedFolders));
+		await overlay.startFrom(waiting, isDaily);
 		const agent = new Agent({
 			client: this.client,
 			vault: overlay,
@@ -2178,7 +2251,11 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		const s = this.settings;
 		const prompt = processDailyNotesPrompt({ folder: this.dailyFolder, heading: s.dailyInboxHeading, destination: s.dailyTopicsFolder, move: s.dailyMoveItems, since });
 		await agent.run({ id: "scheduled", messages: [], approveAll: true }, prompt, {}, signal);
-		return ensureSources(await overlay.changes(), this.dailyFolder);
+		if (signal?.aborted) return [];
+		const kept = await overlay.proposals(isDaily, (id) => this.pending.fate(id));
+		// A new change to a topic note takes the place of the waiting one. When the run could not see that one, its items are not in the new one.
+		for (const path of overlay.unfit) if (kept.some((c) => c.path === path)) this.pending.dropMovesTo(path, isDaily);
+		return ensureSources(kept, isDaily);
 	}
 
 	private async runDigestJob(signal?: AbortSignal) {
@@ -2194,10 +2271,18 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		let budget = sourceBudget(serverCtx);
 		for (const n of notes.slice(0, 40)) {
 			if (budget <= 500) break;
-			const text = (await this.vault.read(n.path)).slice(0, Math.min(4000, budget));
+			let text: string;
+			try {
+				text = (await this.vault.read(n.path)).slice(0, Math.min(4000, budget));
+			} catch (err) {
+				// Deleted by a sync since the list was made: one note less, not a week without its digest.
+				if (this.vault.exists(n.path)) throw err;
+				continue;
+			}
 			budget -= text.length;
 			texts.push({ path: n.path, text });
 		}
+		if (texts.length === 0) return [];
 		const res = await this.client.chat({
 			model: this.settings.model,
 			messages: [{ role: "user", content: digestPrompt(weekOf, texts) }],
@@ -2244,11 +2329,43 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		}
 		let approveAll = false;
 		let applied = 0;
-		for (const item of [...this.pending.list()]) {
+		const isDaily = dailyNotes(this.dailyFolder, this.settings.dailyTopicsFolder);
+		/** One number for all of this review: taken back together, a daily note gets its items back with the topic note that loses them. */
+		const turn = Date.now();
+		const stays = (path: string, to: string) => new Notice(`${path} stays as it is: what was to move to ${to} did not get there.`, 8000);
+		/** Whether a change is one that items of daily notes can have moved to: not a digest, and no daily note itself. */
+		const takesItems = (item: PendingChange) => item.job === "daily" && !isDaily(item.path);
+		/** Takes a change out of the queue for good, and with it those of the daily notes whose items it held. */
+		const drop = (item: PendingChange) => {
+			this.pending.remove(item.id);
+			if (takesItems(item)) for (const d of this.pending.dropMovesTo(item.path, isDaily)) stays(d.path, item.path);
+		};
+		/** Notes whose change waits on after this review; the daily notes that belong to them wait too. */
+		const later: string[] = [];
+		const waitsOn = (item: PendingChange) => {
+			if (takesItems(item)) later.push(item.path);
+		};
+		for (const d of await movedNowhere(this.pending.list(), this.vault, isDaily)) {
+			this.pending.remove(d.id);
+			stays(d.path, "another note");
+		}
+		for (const item of reviewOrder(this.pending.list(), isDaily)) {
+			// A job that ended while a diff was open can have put a newer change in its place.
+			const waits = () => this.pending.fate(item.id) === "waiting";
+			if (!waits()) {
+				waitsOn(item);
+				continue;
+			}
+			const to = item.job === "daily" && isDaily(item.path) ? later.find((path) => movesTo(item, path)) : undefined;
+			if (to) {
+				stays(item.path, to);
+				continue;
+			}
 			const plan = await planPending(item, this.vault);
 			if (!plan.ok) {
 				new Notice(`Skipped: ${plan.reason}`, 8000);
-				this.pending.remove(item.id);
+				if (plan.there) this.pending.remove(item.id, true);
+				else drop(item);
 				continue;
 			}
 			if (!approveAll) {
@@ -2256,10 +2373,20 @@ export default class LocalVaultAgentPlugin extends Plugin {
 				modal.open();
 				const decision = await modal.result;
 				if (decision === "reject") {
-					this.pending.remove(item.id);
+					drop(item);
 					continue;
 				}
 				if (decision === "approve-all") approveAll = true;
+				if (!waits()) {
+					new Notice(`${item.path}: a job that has just ended adds to this change, so nothing was written yet. Review it again.`, 8000);
+					waitsOn(item);
+					continue;
+				}
+			}
+			// It stays in the list: the next review works it out again from the note as it is then.
+			if (item.tool === "edit_note" && !(await this.stillAsShown(item.path, plan.before))) {
+				waitsOn(item);
+				continue;
 			}
 			try {
 				if (item.tool === "create_note") {
@@ -2267,12 +2394,15 @@ export default class LocalVaultAgentPlugin extends Plugin {
 					if (folder && !this.app.vault.getFolderByPath(folder)) await this.app.vault.createFolder(folder);
 					await this.vault.create(item.path, plan.after);
 				} else await this.vault.modify(item.path, plan.after);
-				this.undo.push({ tool: item.tool, path: item.path, before: plan.before, after: plan.after, time: Date.now(), turn: item.time, chat: "scheduled", summary: item.summary });
+				this.undo.push({ tool: item.tool, path: item.path, before: plan.before, after: plan.after, time: Date.now(), turn, chat: "scheduled", summary: item.summary });
 				applied++;
 			} catch (err) {
+				// Approved but not written (the file is locked, the disk is full): it keeps waiting, or the work would be lost.
 				new Notice(`Could not write ${item.path}: ${(err as Error).message}`, 8000);
+				waitsOn(item);
+				continue;
 			}
-			this.pending.remove(item.id);
+			this.pending.remove(item.id, true);
 		}
 		if (applied) new Notice(`Applied ${applied} scheduled change${applied === 1 ? "" : "s"}.`);
 	}
@@ -2281,7 +2411,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	private async renderPdfPage(path: string, pageNumber: number): Promise<ArrayBuffer> {
 		// As in readAttachmentText: the tool's paths are already the vault's, and the rule is asked again here.
 		if (!commandAllowedOn(normalizePath(path), this.settings.excludedFolders)) throw new Error(excludedMessage(path));
-		const file = this.app.vault.getFileByPath(normalizePath(path));
+		const file = vaultFile(this.app, path);
 		if (!file) throw new Error(`File not found: ${path}`);
 		const pdfjs = (await loadPdfJs()) as {
 			getDocument(src: { data: ArrayBuffer }): {
@@ -2506,13 +2636,168 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		return leaf.view;
 	}
 
-	async loadSettings(): Promise<void> {
-		const data = (await this.loadData()) as Partial<LocalVaultAgentSettings> | null;
-		this.settings = migrateSettings(data);
+	/** False when there is a settings file that another program holds: the settings are not known then. */
+	async loadSettings(): Promise<boolean> {
+		// null when there is no file yet, undefined when there is one that is not JSON or cannot be read.
+		let data = (await this.loadData()) as Partial<LocalVaultAgentSettings> | null | undefined;
+		if (data === undefined) {
+			const again = await this.readSettingsAgain();
+			if (again === "held") return false;
+			data = again;
+		}
+		this.settings = migrateSettings(data ?? null);
+		if (data === undefined) await this.keepUnreadableSettings();
+		this.sayUnreadableFolders(data);
+		return true;
 	}
+
+	private get settingsPath(): string {
+		return `${this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`}/data.json`;
+	}
+
+	/**
+	 * Obsidian says no more than "undefined" of a file it could not read, also when a sync or a virus scanner
+	 * held it for a moment. Taken for no settings, no folder of the user's would be excluded, and the next
+	 * save would write the defaults over all they had set. Undefined when it is really no JSON, "held" when it
+	 * is there and still cannot be read.
+	 */
+	private async readSettingsAgain(): Promise<Partial<LocalVaultAgentSettings> | undefined | "held"> {
+		const { adapter } = this.app.vault;
+		let held = false;
+		for (let i = 0; i < 5; i++) {
+			if (i > 0) await new Promise((r) => window.setTimeout(r, 200));
+			let text: string;
+			try {
+				text = await adapter.read(this.settingsPath);
+			} catch {
+				held = await adapter.exists(this.settingsPath).catch(() => true);
+				continue;
+			}
+			held = false;
+			try {
+				const data: unknown = JSON.parse(text);
+				if (data && typeof data === "object" && !Array.isArray(data)) return data;
+			} catch {
+				// half written: asked again
+			}
+		}
+		return held ? "held" : undefined;
+	}
+
+	/** The settings file cannot be read, so the defaults count, and the next change would be written over it: a copy is kept, and the user is told, for the excluded folders are the first ones again. */
+	private async keepUnreadableSettings(): Promise<void> {
+		const { adapter } = this.app.vault;
+		const name = (n: number) => this.settingsPath.replace(/data\.json$/, `data-unreadable${n > 1 ? `-${n}` : ""}.json`);
+		let copy = name(1);
+		try {
+			const text = await adapter.read(this.settingsPath);
+			// An earlier copy may be the good one.
+			for (let n = 2; (await adapter.exists(copy)) && (await adapter.read(copy)) !== text; n++) copy = name(n);
+			await adapter.write(copy, text);
+		} catch {
+			return; // no file after all: nothing is lost
+		}
+		new Notice(t("notice.settingsUnreadable", { file: copy, folders: this.settings.excludedFolders.join(", ") }), 0);
+	}
+
+	private sayUnreadableFolders(data: Partial<LocalVaultAgentSettings> | null | undefined): void {
+		if (data?.excludedFolders !== undefined && folderList(data.excludedFolders) === null) new Notice(t("notice.excludedUnreadable", { folders: this.settings.excludedFolders.join(", ") }), 0);
+	}
+
+	/**
+	 * The settings file was replaced while Obsidian runs, by a sync with another computer: what it
+	 * says counts from now on, above all the excluded folders. Without this the old settings went
+	 * on here, and the next save wrote them over the new ones on every computer. Obsidian calls it.
+	 */
+	async onExternalSettingsChange(): Promise<void> {
+		// (Still waiting for them: they are read when it starts.)
+		if (!this.started) return;
+		// Replaced once more while the last ones are being read: these are read after them.
+		const last = this.saveAfterReading === null ? null : this.replaced;
+		this.replaced = last ? last.then(() => this.takeReplacedSettings()) : this.takeReplacedSettings();
+		await this.replaced;
+	}
+
+	private replaced: Promise<void> | null = null;
+
+	private async takeReplacedSettings(): Promise<void> {
+		const s = this.settings;
+		const asked = { ...s };
+		// Until they are read nothing is saved, for that would write the old settings over the new ones, here and everywhere.
+		this.saveAfterReading = false;
+		let data = (await this.loadData().catch(() => undefined)) as Partial<LocalVaultAgentSettings> | null | undefined;
+		// Obsidian tells of the file once. When the sync still has hold of it, it is read as soon as it lets go.
+		if (data === undefined) {
+			let again = await this.readSettingsAgain();
+			while (again === "held" && !this.unloaded) {
+				await new Promise((r) => window.setTimeout(r, this.settingsRetryMs));
+				again = await this.readSettingsAgain();
+			}
+			data = again === "held" ? undefined : again;
+		}
+		const save = this.saveAfterReading;
+		this.saveAfterReading = null;
+		if (this.unloaded) return;
+		// Half written, or gone: the settings in use stay.
+		if (!data || typeof data !== "object") {
+			if (save) await this.saveSettings();
+			return;
+		}
+		const before = { ...s };
+		// Into the same object: the settings page and others hold on to it. What was changed here while the file was held counts.
+		const mine = (Object.keys(before) as (keyof LocalVaultAgentSettings)[]).filter((k) => JSON.stringify(before[k]) !== JSON.stringify(asked[k]));
+		Object.assign(s, migrateSettings(data), Object.fromEntries(mine.map((k) => [k, before[k]])));
+		// When a job last ran is no choice, and the other computer may not have heard of the run here: it would be done again at once.
+		const newer = (Object.keys(before.jobRuns) as JobId[]).filter((job) => (before.jobRuns[job] ?? 0) > (s.jobRuns[job] ?? 0));
+		for (const job of newer) s.jobRuns = { ...s.jobRuns, [job]: before.jobRuns[job] };
+		this.sayUnreadableFolders(data);
+		log.info("The settings were changed outside Obsidian and read again");
+		this.promptsMayHaveChanged();
+		if (s.provider !== before.provider || s.ollamaUrl !== before.ollamaUrl || s.openaiUrl !== before.openaiUrl || s.model !== before.model || s.visionModel !== before.visionModel) void this.refreshVision();
+		const scope = s.excludedFolders.join("\n") !== before.excludedFolders.join("\n");
+		if (scope) this.index.scopeChanged();
+		if (!s.semanticSearch) this.index.cancel();
+		else if (this.index.outdated) void this.embeddingModelChanged();
+		else if (scope || !before.semanticSearch) void this.index.syncAll();
+		if (!s.gists) this.gists.cancel();
+		else if (scope || !before.gists) void this.gists.syncAll();
+		// Last: a write that fails must not keep the rest from being done. Runs of a job that are newer here belong into the file as well.
+		if (save || mine.length) await this.saveData(s).catch((e) => log.error(`The settings could not be saved after a sync had replaced them: ${(e as Error).message}`));
+	}
+
+	/**
+	 * Another embedding model was set: the vault is embedded again with it, once the server is known
+	 * to have it. A misspelt name must not empty a good index; until there is a model that fits the
+	 * index, searches go by words.
+	 */
+	async embeddingModelChanged(): Promise<void> {
+		if (!this.settings.semanticSearch) return;
+		if (!this.index.outdated) {
+			// The name was changed and changed back while notes were read: that stopped at the first note that saw the other one.
+			if (this.index.status().pending > 0) await this.index.syncAll();
+			return;
+		}
+		const model = this.settings.embeddingModel;
+		let models: ModelInfo[];
+		try {
+			models = await this.client.listModels();
+		} catch {
+			return; // no server: the next start, or "Update", does it
+		}
+		if (model !== this.settings.embeddingModel) return;
+		if (models.some((m) => sameModel(m.name, model))) await this.index.syncAll();
+		else new Notice(t("notice.embedMissing", { model }), 10000);
+	}
+
+	/** While a settings file that was replaced cannot be read yet: whether something is to be saved after it. Else null. */
+	private saveAfterReading: boolean | null = null;
 
 	async saveSettings(): Promise<void> {
 		this.promptsMayHaveChanged();
+		if (this.saveAfterReading !== null) {
+			this.saveAfterReading = true;
+			return;
+		}
 		await this.saveData(this.settings);
 	}
 }

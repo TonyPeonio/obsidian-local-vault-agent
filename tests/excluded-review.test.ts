@@ -5,7 +5,7 @@ import { allowedLectures, lectureTranscript, listLectures } from "../src/lecture
 import { ObsidianVault } from "../src/obsidian-vault";
 import { commandAllowedOn, isExcluded } from "../src/settings";
 import type { LectureInfo, LectureSource, ToolContext } from "../src/types";
-import { FakeVault } from "./fakes";
+import { bare, FakeVault } from "./fakes";
 
 // Written in review of the excluded-folder commands: the matching at its edges, and two ways an
 // excluded note still reached the model or was written to that no command check covers.
@@ -111,7 +111,7 @@ describe("review: Lecture Companion's lectures in an excluded folder", () => {
 
 	it("is what the plugin hands to the agent and to the quiz", async () => {
 		const api = { version: 1, ...source(), transcribe: async () => "", ollama: () => ({ url: "u", model: "m" }) };
-		const p = Object.assign(Object.create(LocalVaultAgentPlugin.prototype) as LocalVaultAgentPlugin, {
+		const p = bare(LocalVaultAgentPlugin, {
 			app: { plugins: { plugins: { "lecture-companion": { api } } } },
 			settings: { excludedFolders: ["private/"] },
 		});
@@ -131,7 +131,7 @@ describe("review: a picture pasted into the chat while a note of an excluded fol
 	function standIn(active: string | null, folder?: string) {
 		const asked: string[] = [];
 		const created: string[] = [];
-		const p = Object.assign(Object.create(LocalVaultAgentPlugin.prototype) as LocalVaultAgentPlugin, {
+		const p = bare(LocalVaultAgentPlugin, {
 			app: {
 				workspace: { getActiveFile: () => (active ? { path: active } : null) },
 				fileManager: {

@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # (A test branch as well: before a release, and so that all of it need not run on a busy computer.)
+    branches: [main, "e2e/**"]
   pull_request:
 
 jobs:
@@ -16,4 +17,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+      # The day is the user's own, and in New Zealand that is another one than in Greenwich for half of it.
+      - run: npm test
+        env:
+          TZ: Pacific/Auckland
       - run: npm run build

@@ -192,6 +192,7 @@ describe("passage search by meaning and by words", () => {
 		await index.syncAll();
 		expect((await index.searchPassages("DRV5032", 1))[0].path).toBe("Projects/Hall Sensors.md");
 		expect((await index.searchPassages("A3144", 5)).every((h) => !h.words)).toBe(true);
+		await vault.rename("Projects/Hall Sensors.md", "Projects/Sensors.md");
 		index.rename("Projects/Hall Sensors.md", "Projects/Sensors.md");
 		expect((await index.searchPassages("DRV5032", 1))[0].path).toBe("Projects/Sensors.md");
 		index.remove("Projects/Sensors.md");

@@ -10,6 +10,18 @@ that server. It contacts nothing outside those addresses and collects no telemet
 download models, when you press a download button, and offers models whose name ends in `cloud` that
 run on its servers; the plugin never picks one of those and marks them in the list.)
 
+What a reply shows loads nothing and runs nothing. A page you clipped into your vault could contain
+text that tells the model to put a picture into its answer, with something from your notes in the
+picture's address; Obsidian would fetch that address the moment the answer is drawn. So a picture,
+frame or style from the internet in a reply becomes a plain link, is shown as text or is taken out,
+in a formula or a Mermaid drawing as well, and code that another plugin would run (`dataviewjs`,
+`plantuml`, inline code that starts with `=`, commands between `<%` and `%>`, …) is shown as text.
+A note is not shown inside a reply but linked, because what is in it was not checked. Pictures in
+your vault are shown, and code in a reply stays as it was written. The reply is looked at twice,
+first its text and then the finished page, before anything in it can load. This holds for the chat; a note the model writes for you is
+shown as a diff first, and read it as you would any text you did not write: once it is in your
+vault, Obsidian draws it like every other note.
+
 To recommend a model, the setup checklist reads the name of the graphics chip and the amount of
 memory of this computer. Both go into the plugin's log, which is kept in memory only; a problem
 report you write can contain that line, and shows you all of its text before anything is sent.
@@ -19,12 +31,14 @@ What it touches in your vault, and why:
 - **Lists all notes** (`vault.getMarkdownFiles`) to search, index and let the agent browse. Folders in
   *Excluded folders* are skipped.
 - **Reads notes** the agent chooses to open, and **writes** only after you approve a diff.
-- **Writes to the clipboard** only when you click *Copy* on a reply. It never reads the clipboard.
+- **Writes to the clipboard** only when you copy something (a reply, the conversation, a selection, a
+  problem report), or open a report on GitHub that is too long for a link; a notice then says so. It
+  never reads the clipboard by itself; a picture you paste comes with the paste.
 - **Uses the microphone** only while the mic button is on (it exists only with Lecture Companion).
   The recording goes to Lecture Companion's `transcribe`, which sends it to the whisper server
   configured there; this plugin sends it nowhere else and keeps no copy.
-- **Reads images** a note embeds, and PDFs, only when the agent calls `read_image`; they go to the
-  same Ollama server.
+- **Reads a picture** when you paste or drop it into a message, and the images a note embeds and PDFs only
+  when the agent calls `read_image` or `read_file`; they go to the same server as your questions.
 - Stores the search index, the chat, the chats you left with *New chat* (`chats/`; as many as
   *Settings → Past chats to keep* says, and you can delete them), the change history (`history.json`, with the text each change
   replaced), queued scheduled changes (`pending.json`) and image readings (`image-cache.json`) in

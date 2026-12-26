@@ -16,7 +16,7 @@ import { describePassage } from "../src/tool-cards";
 import { ALL_TOOLS, searchPassages } from "../src/tools";
 import type { ChatMessage, FoundBlock, Passage, ToolContext } from "../src/types";
 import { WordIndex } from "../src/word-index";
-import { FakeOllama, FakeVault, type Scripted } from "./fakes";
+import { bare, FakeOllama, FakeVault, type Scripted } from "./fakes";
 
 /**
  * Passages first: the cards the chat shows as soon as the plugin's own search has passages, the
@@ -1107,7 +1107,7 @@ describe("the plugin's own search while the embedding index is being built", () 
 		// The server answers again: the index could be asked, and would answer with its one note.
 		b.answer();
 		const asked = b.ollama.embedCalls.length;
-		const p = Object.assign(Object.create(LocalVaultAgentPlugin.prototype) as LocalVaultAgentPlugin, { index: b.index, vault: b.vault, app: { metadataCache: { getCache: () => null } } });
+		const p = bare(LocalVaultAgentPlugin, { index: b.index, vault: b.vault, app: { metadataCache: { getCache: () => null } } });
 		expect((await p.hybridSearch("pump dawn", 5)).map((h) => h.path)).toContain("Projects/Greenhouse.md");
 		expect((await p.hybridSearch("hall sensors", 5))[0].path).toBe("Ideas/Sensors.md");
 		expect(b.ollama.embedCalls.length).toBe(asked);

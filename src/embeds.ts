@@ -19,7 +19,7 @@ export function imageEmbeds(content: string): string[] {
 		const ext = /\.([a-z0-9]+)$/i.exec(t)?.[1]?.toLowerCase();
 		if (t && ext && IMAGE_EXTENSIONS.includes(ext) && !out.includes(t)) out.push(t);
 	};
-	for (const m of content.matchAll(/!\[\[([^\]\n]+)\]\]/g)) add(m[1]);
-	for (const m of content.matchAll(/!\[[^\]\n]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) if (!/^[a-z]+:\/\//i.test(m[1])) add(m[1]);
+	for (const m of content.matchAll(/!\[\[([^\]\n]{1,1000})\]\]/g)) add(m[1]);
+	for (const m of content.matchAll(/!\[[^\]\n]{0,1000}\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) if (!/^[a-z]+:\/\//i.test(m[1])) add(m[1]);
 	return out;
 }

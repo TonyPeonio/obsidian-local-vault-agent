@@ -124,14 +124,18 @@ export class Notice {
 /** Every call the view made to the markdown renderer: how often, and how much text. */
 export const renderLog = { calls: 0, chars: 0 };
 
+/** What plugins do with every page Obsidian makes of a text, by their order. */
+export const postProcessors: { run: (el: HTMLElement, ctx: any) => unknown; order: number }[] = [];
+
 export const MarkdownRenderer = {
-	async render(_app: unknown, markdown: string, el: HTMLElement): Promise<void> {
+	async render(_app: unknown, markdown: string, el: HTMLElement, sourcePath = ""): Promise<void> {
 		renderLog.calls++;
 		renderLog.chars += markdown.length;
 		// Obsidian's renderer is asynchronous too; a render that takes a moment is what makes overlapping renders possible.
 		await new Promise((r) => setTimeout(r, 2));
 		// With a line break between the blocks, as Obsidian's renderer leaves one.
 		el.insertAdjacentHTML("beforeend", standInRender(markdown).map((n) => n.html).join("\n"));
+		for (const p of [...postProcessors].sort((a, b) => a.order - b.order)) await p.run(el, { sourcePath });
 	},
 };
 

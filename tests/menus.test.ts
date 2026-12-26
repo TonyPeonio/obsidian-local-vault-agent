@@ -4,6 +4,7 @@ import type { Plugin } from "obsidian";
 import { t } from "../src/i18n";
 import LocalVaultAgentPlugin from "../src/main";
 import { addEntries, editorMenuEntries, fileMenuEntries, isNotePath, registerMenus, type MenuActions } from "../src/menus";
+import { bare } from "./fakes";
 
 /**
  * The right-click menus, against the stand-in for Obsidian the tests use: what is registered, what
@@ -219,7 +220,7 @@ function standIn(active: string, editorSelection = "") {
 		},
 	};
 	const file = (path: string) => ({ path, extension: "md" });
-	const p = Object.assign(Object.create(LocalVaultAgentPlugin.prototype) as LocalVaultAgentPlugin, {
+	const p = bare(LocalVaultAgentPlugin, {
 		app: { workspace: { getActiveFile: () => file(active) } },
 		settings: { excludedFolders: ["Private"] },
 		vault: { resolve: (path: string) => (path.startsWith("Private/") ? null : path) },

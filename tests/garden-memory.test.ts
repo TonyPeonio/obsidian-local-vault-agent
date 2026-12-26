@@ -2,32 +2,22 @@ import { describe, expect, it } from "vitest";
 import {
 	TARGET_DISMISS_AFTER,
 	applyMemory,
-	brokenKey,
-	cloneMemory,
 	describeMemory,
-	dropBaseline,
 	emptyMemory,
 	forgetAll,
 	forgetDismissal,
-	forgetMessage,
 	learnAndApply,
-	learnFromRefusal,
 	learnFromVault,
 	learnRename,
 	linksOf,
 	mentionKey,
-	mentionTargetKey,
 	noteShown,
 	parseMemory,
-	pruneExcluded,
-	recordButton,
 	recordDecision,
 	repointKey,
-	restoreMessage,
 	sectionOrder,
-	type Finding,
 } from "../src/garden-memory";
-import { CHAT_CAP, GARDEN_SECTIONS, capReport, gardenFixes, gardenVault, planGardenAction, planLinkRepairs, planMentionLinks, renderGardenChat, renderPlanResult, type GardenReport } from "../src/gardener";
+import { CHAT_CAP, GARDEN_SECTIONS, gardenFixes, gardenVault, planGardenAction, planLinkRepairs, planMentionLinks, renderGardenChat, type GardenReport } from "../src/gardener";
 import { FakeVault } from "./fakes";
 
 const OLD = "School/Lectures - CSCI 370";
@@ -115,6 +105,17 @@ describe("garden memory", () => {
 		expect(out.report.mentions).toEqual([{ path: "Notes/7.md", target: "Other.md", count: 1 }]);
 		expect(out.hidden).toBe(4);
 		expect(describeMemory(mem)).toContain("Not suggesting links for every mention of [[School/Machine Learning/Machine Learning]].");
+	});
+
+	it("a mention an older version listed is not taken for fixed: its link can have stood in the properties all along", () => {
+		const seen = report({ mentions: [{ path: "Meeting.md", target: "Chess Robot.md", count: 1 }] });
+		const links = () => [{ raw: "Chess Robot", to: "Chess Robot.md" }];
+		const mem = emptyMemory();
+		noteShown(mem, seen, 15);
+		const saved = JSON.parse(JSON.stringify(mem)) as { last: { mentions: { props?: true }[] } };
+		expect(learnFromVault(parseMemory(saved), report({}), links, "2026-12-27").fixed).toBe(1);
+		for (const m of saved.last.mentions) delete m.props;
+		expect(learnFromVault(parseMemory(saved), report({}), links, "2026-12-27").fixed).toBe(0);
 	});
 
 	it("learns renames from approved repoints, and drops one whose suggestions are turned down", () => {

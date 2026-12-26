@@ -19,7 +19,7 @@ import {
 } from "../src/orphan-homes";
 import { UndoStack } from "../src/undo";
 import type { AgentView } from "../src/view";
-import { FakeOllama, FakeVault } from "./fakes";
+import { bare, FakeOllama, FakeVault } from "./fakes";
 
 /**
  * "Suggest links for orphans" without the model: where an orphan belongs is read off the vault
@@ -140,20 +140,20 @@ describe("a note that names the orphan", () => {
 });
 
 describe("the hub of the folder", () => {
-	const orphan = "Clubs/MEAL Club.md";
+	const orphan = "Clubs/NOVA Club.md";
 	const base = { ...linkedPair, [orphan]: `${body}We cook.` };
 	const hubOf = async (extra: Record<string, string>, o = orphan) => pairs((await proposeOrphanHomes(new FakeVault({ ...base, ...extra }), [o])).homes);
 
 	it("a folder note inside the folder, or beside it", async () => {
-		expect(await hubOf({ "Clubs/Clubs.md": `${body}[[Alpha]]` })).toEqual(["Clubs/MEAL Club.md <- Clubs/Clubs.md (hub)"]);
-		expect(await hubOf({ "Clubs.md": `${body}[[Alpha]]` })).toEqual(["Clubs/MEAL Club.md <- Clubs.md (hub)"]);
+		expect(await hubOf({ "Clubs/Clubs.md": `${body}[[Alpha]]` })).toEqual(["Clubs/NOVA Club.md <- Clubs/Clubs.md (hub)"]);
+		expect(await hubOf({ "Clubs.md": `${body}[[Alpha]]` })).toEqual(["Clubs/NOVA Club.md <- Clubs.md (hub)"]);
 		// Inside wins over beside, and both over an index note.
-		expect(await hubOf({ "Clubs.md": `${body}[[Alpha]]`, "Clubs/Clubs.md": `${body}[[Alpha]]`, "Clubs/Index.md": `${body}[[Alpha]]` })).toEqual(["Clubs/MEAL Club.md <- Clubs/Clubs.md (hub)"]);
+		expect(await hubOf({ "Clubs.md": `${body}[[Alpha]]`, "Clubs/Clubs.md": `${body}[[Alpha]]`, "Clubs/Index.md": `${body}[[Alpha]]` })).toEqual(["Clubs/NOVA Club.md <- Clubs/Clubs.md (hub)"]);
 	});
 
 	it("an index note by one of its usual names", async () => {
 		for (const name of ["Index", "Home", "MOC", "README", "Overview", "Clubs Notes", "clubs moc", "00 Index", "_index"]) {
-			expect(await hubOf({ [`Clubs/${name}.md`]: `${body}[[Alpha]]` }), name).toEqual([`Clubs/MEAL Club.md <- Clubs/${name}.md (hub)`]);
+			expect(await hubOf({ [`Clubs/${name}.md`]: `${body}[[Alpha]]` }), name).toEqual([`Clubs/NOVA Club.md <- Clubs/${name}.md (hub)`]);
 		}
 		// Not any note that merely has such a word in its name.
 		expect(await hubOf({ "Clubs/Index of forbidden books.md": `${body}[[Alpha]]`, "Clubs/Meeting Notes.md": `${body}[[Alpha]]` })).toEqual([]);
@@ -173,11 +173,11 @@ describe("the hub of the folder", () => {
 	it(`failing a name: the note the folder's notes gather on, with at least ${HUB_MIN_LINKS} of them and ${HUB_LEAD} times the runner-up`, async () => {
 		const members = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`Clubs/Member ${i + 1}.md`, `${body}[[Roster]]`]));
 		// Three notes of the folder link to Roster and to nothing else there.
-		expect(await hubOf({ "Clubs/Roster.md": body, ...members(3) })).toEqual(["Clubs/MEAL Club.md <- Clubs/Roster.md (hub)"]);
+		expect(await hubOf({ "Clubs/Roster.md": body, ...members(3) })).toEqual(["Clubs/NOVA Club.md <- Clubs/Roster.md (hub)"]);
 		// Two are ordinary cross-references.
 		expect(await hubOf({ "Clubs/Roster.md": body, ...members(2) })).toEqual([]);
 		// Links out count like links in.
-		expect(await hubOf({ "Clubs/Roster.md": `${body}[[Member 1]] [[Member 2]] [[Member 3]]`, "Clubs/Member 1.md": body, "Clubs/Member 2.md": body, "Clubs/Member 3.md": body })).toEqual(["Clubs/MEAL Club.md <- Clubs/Roster.md (hub)"]);
+		expect(await hubOf({ "Clubs/Roster.md": `${body}[[Member 1]] [[Member 2]] [[Member 3]]`, "Clubs/Member 1.md": body, "Clubs/Member 2.md": body, "Clubs/Member 3.md": body })).toEqual(["Clubs/NOVA Club.md <- Clubs/Roster.md (hub)"]);
 		// A rival with more than half as many: neither is "the" hub.
 		expect(
 			await hubOf({
@@ -200,12 +200,12 @@ describe("what is never proposed", () => {
 			"Projects/Chess Robot.md": body,
 			// Names the orphan, but is an orphan itself.
 			"Loose.md": `${body}The Chess Robot again.`,
-			"Clubs/MEAL Club.md": body,
+			"Clubs/NOVA Club.md": body,
 			// A folder note nothing links to yet: an orphan, and still the hub.
 			"Clubs/Clubs.md": `${body}About the clubs.`,
 		});
-		const listed = await proposeOrphanHomes(vault, ["Clubs/Clubs.md", "Clubs/MEAL Club.md", "Loose.md", "Projects/Chess Robot.md"]);
-		expect(pairs(listed.homes)).toEqual(["Clubs/MEAL Club.md <- Clubs/Clubs.md (hub)"]);
+		const listed = await proposeOrphanHomes(vault, ["Clubs/Clubs.md", "Clubs/NOVA Club.md", "Loose.md", "Projects/Chess Robot.md"]);
+		expect(pairs(listed.homes)).toEqual(["Clubs/NOVA Club.md <- Clubs/Clubs.md (hub)"]);
 		expect(listed.homeless).toEqual(["Clubs/Clubs.md", "Loose.md", "Projects/Chess Robot.md"]);
 		// The report listed fewer than there are: the unlisted orphan is no home either.
 		const cut = await proposeOrphanHomes(vault, ["Projects/Chess Robot.md"]);
@@ -213,10 +213,10 @@ describe("what is never proposed", () => {
 	});
 
 	it("two orphans pointing at each other", async () => {
-		const vault = new FakeVault({ ...linkedPair, "Clubs/Clubs.md": body, "Clubs/Index.md": body, "Clubs/MEAL Club.md": body });
-		const p = await proposeOrphanHomes(vault, ["Clubs/Clubs.md", "Clubs/Index.md", "Clubs/MEAL Club.md"]);
+		const vault = new FakeVault({ ...linkedPair, "Clubs/Clubs.md": body, "Clubs/Index.md": body, "Clubs/NOVA Club.md": body });
+		const p = await proposeOrphanHomes(vault, ["Clubs/Clubs.md", "Clubs/Index.md", "Clubs/NOVA Club.md"]);
 		// The folder note is the hub; it gets no home from the notes it is the home of.
-		expect(pairs(p.homes)).toEqual(["Clubs/Index.md <- Clubs/Clubs.md (hub)", "Clubs/MEAL Club.md <- Clubs/Clubs.md (hub)"]);
+		expect(pairs(p.homes)).toEqual(["Clubs/Index.md <- Clubs/Clubs.md (hub)", "Clubs/NOVA Club.md <- Clubs/Clubs.md (hub)"]);
 		expect(p.homeless).toEqual(["Clubs/Clubs.md"]);
 		for (const h of p.homes) expect(p.homes.some((other) => other.orphan === h.home && other.home === h.orphan)).toBe(false);
 	});
@@ -284,7 +284,7 @@ describe("the related section a link is added to", () => {
 	const add = (content: string, ...links: string[]) => addRelatedLinks(content, links);
 
 	it("is created at the end when the note has none", () => {
-		expect(add("# Hub\n\nSome text.\n", "[[Clubs/MEAL Club]]")).toBe("# Hub\n\nSome text.\n\n## Related\n\n- [[Clubs/MEAL Club]]\n");
+		expect(add("# Hub\n\nSome text.\n", "[[Clubs/NOVA Club]]")).toBe("# Hub\n\nSome text.\n\n## Related\n\n- [[Clubs/NOVA Club]]\n");
 	});
 
 	it("keeps a note that ends without a newline ending without one", () => {
@@ -312,9 +312,9 @@ describe("the related section a link is added to", () => {
 	});
 
 	it("a link the section already has is not added twice", () => {
-		const note = "# Hub\n\n## Related\n\n- [[Clubs/MEAL Club]]\n";
-		expect(add(note, "[[Clubs/MEAL Club]]")).toBe(note);
-		expect(add(note, "[[Clubs/MEAL Club]]", "[[B]]")).toBe("# Hub\n\n## Related\n\n- [[Clubs/MEAL Club]]\n- [[B]]\n");
+		const note = "# Hub\n\n## Related\n\n- [[Clubs/NOVA Club]]\n";
+		expect(add(note, "[[Clubs/NOVA Club]]")).toBe(note);
+		expect(add(note, "[[Clubs/NOVA Club]]", "[[B]]")).toBe("# Hub\n\n## Related\n\n- [[Clubs/NOVA Club]]\n- [[B]]\n");
 	});
 
 	it("a note that is only frontmatter gets the section after it, never inside", () => {
@@ -340,16 +340,16 @@ describe("the related section a link is added to", () => {
 
 describe("the planned edits", () => {
 	it("several orphans under one home are one diff", async () => {
-		const vault = new FakeVault({ ...linkedPair, "Clubs/Clubs.md": "# Clubs\r\n\r\nAbout the clubs. [[Alpha]]\r\n", "Clubs/MEAL Club.md": body, "Clubs/Chess Club.md": body, "Other.md": `# Other\n\n[[Alpha]]`, "Solo.md": body });
+		const vault = new FakeVault({ ...linkedPair, "Clubs/Clubs.md": "# Clubs\r\n\r\nAbout the clubs. [[Alpha]]\r\n", "Clubs/NOVA Club.md": body, "Clubs/Chess Club.md": body, "Other.md": `# Other\n\n[[Alpha]]`, "Solo.md": body });
 		const plan = await planOrphanLinks(vault, [
 			{ orphan: "Clubs/Chess Club.md", home: "Clubs/Clubs.md", evidence: "hub" },
 			{ orphan: "Solo.md", home: "Other.md", evidence: "meaning", score: 0.8 },
-			{ orphan: "Clubs/MEAL Club.md", home: "Clubs/Clubs.md", evidence: "hub" },
+			{ orphan: "Clubs/NOVA Club.md", home: "Clubs/Clubs.md", evidence: "hub" },
 		]);
 		expect(plan.changes.map((c) => c.path)).toEqual(["Clubs/Clubs.md", "Other.md"]);
-		expect(plan.changes[0]!.after).toBe("# Clubs\r\n\r\nAbout the clubs. [[Alpha]]\r\n\r\n## Related\r\n\r\n- [[Clubs/Chess Club]]\r\n- [[Clubs/MEAL Club]]\r\n");
-		expect(plan.changes[0]!.summary).toBe("Clubs/Clubs.md: added [[Clubs/Chess Club]] under its related links; added [[Clubs/MEAL Club]] under its related links");
-		expect(plan.changes[0]!.findings!.map((f) => f.key)).toEqual([orphanHomeKey("Clubs/Chess Club.md", "Clubs/Clubs.md"), orphanHomeKey("Clubs/MEAL Club.md", "Clubs/Clubs.md")]);
+		expect(plan.changes[0]!.after).toBe("# Clubs\r\n\r\nAbout the clubs. [[Alpha]]\r\n\r\n## Related\r\n\r\n- [[Clubs/Chess Club]]\r\n- [[Clubs/NOVA Club]]\r\n");
+		expect(plan.changes[0]!.summary).toBe("Clubs/Clubs.md: added [[Clubs/Chess Club]] under its related links; added [[Clubs/NOVA Club]] under its related links");
+		expect(plan.changes[0]!.findings!.map((f) => f.key)).toEqual([orphanHomeKey("Clubs/Chess Club.md", "Clubs/Clubs.md"), orphanHomeKey("Clubs/NOVA Club.md", "Clubs/Clubs.md")]);
 		expect(plan.changes[0]!.findings!.every((f) => f.section === "orphans" && f.target === undefined)).toBe(true);
 		expect(plan.changes[1]!.after).toBe("# Other\n\n[[Alpha]]\n\n## Related\n\n- [[Solo]]");
 		expect(plan.changes.every((c) => c.tool === "edit_note")).toBe(true);
@@ -361,26 +361,26 @@ describe("the planned edits", () => {
 			...linkedPair,
 			"Projects/Chess Robot.md": body,
 			"Log.md": "# Log\n\n## Chess Robot\n\nWorked on the chess robot, I mean the Chess Robot, today. [[Alpha]]\n",
-			"Clubs/MEAL Club.md": body,
+			"Clubs/NOVA Club.md": body,
 		});
 		const plan = await planOrphanLinks(vault, [
 			{ orphan: "Projects/Chess Robot.md", home: "Log.md", evidence: "mention" },
-			{ orphan: "Clubs/MEAL Club.md", home: "Log.md", evidence: "meaning", score: 0.8 },
+			{ orphan: "Clubs/NOVA Club.md", home: "Log.md", evidence: "meaning", score: 0.8 },
 		]);
 		expect(plan.changes).toHaveLength(1);
 		// The first mention in prose as written (not the heading, not the lower-case words), and no Related entry for it.
-		expect(plan.changes[0]!.after).toBe("# Log\n\n## Chess Robot\n\nWorked on the chess robot, I mean the [[Projects/Chess Robot|Chess Robot]], today. [[Alpha]]\n\n## Related\n\n- [[Clubs/MEAL Club]]\n");
+		expect(plan.changes[0]!.after).toBe("# Log\n\n## Chess Robot\n\nWorked on the chess robot, I mean the [[Projects/Chess Robot|Chess Robot]], today. [[Alpha]]\n\n## Related\n\n- [[Clubs/NOVA Club]]\n");
 		expect(plan.changes[0]!.summary).toContain('linked "Chess Robot" to [[Projects/Chess Robot]]');
 	});
 
 	it("a hub that happens to name the orphan links the mention too, but not a name two notes share", async () => {
-		const notes = { ...linkedPair, "Clubs/MEAL Club.md": body, "Clubs/Clubs.md": `${body}The MEAL Club cooks. [[Alpha]]\n` };
-		const one = await planOrphanLinks(new FakeVault(notes), [{ orphan: "Clubs/MEAL Club.md", home: "Clubs/Clubs.md", evidence: "hub" }]);
-		expect(one.changes[0]!.after).toContain("The [[Clubs/MEAL Club|MEAL Club]] cooks.");
+		const notes = { ...linkedPair, "Clubs/NOVA Club.md": body, "Clubs/Clubs.md": `${body}The NOVA Club cooks. [[Alpha]]\n` };
+		const one = await planOrphanLinks(new FakeVault(notes), [{ orphan: "Clubs/NOVA Club.md", home: "Clubs/Clubs.md", evidence: "hub" }]);
+		expect(one.changes[0]!.after).toContain("The [[Clubs/NOVA Club|NOVA Club]] cooks.");
 		expect(one.changes[0]!.after).not.toContain("## Related");
-		const two = await planOrphanLinks(new FakeVault({ ...notes, "Old/MEAL Club.md": body }), [{ orphan: "Clubs/MEAL Club.md", home: "Clubs/Clubs.md", evidence: "hub" }]);
-		expect(two.changes[0]!.after).toContain("The MEAL Club cooks.");
-		expect(two.changes[0]!.after).toContain("## Related\n\n- [[Clubs/MEAL Club]]\n");
+		const two = await planOrphanLinks(new FakeVault({ ...notes, "Old/NOVA Club.md": body }), [{ orphan: "Clubs/NOVA Club.md", home: "Clubs/Clubs.md", evidence: "hub" }]);
+		expect(two.changes[0]!.after).toContain("The NOVA Club cooks.");
+		expect(two.changes[0]!.after).toContain("## Related\n\n- [[Clubs/NOVA Club]]\n");
 	});
 
 	it("what no longer applies is skipped and said: a note gone, a link made meanwhile, no safe place", async () => {
@@ -408,9 +408,9 @@ describe("the planned edits", () => {
 	});
 
 	it("after the links are added the notes are orphans no more", async () => {
-		const vault = new FakeVault({ ...linkedPair, "Clubs/Clubs.md": `${body}[[Alpha]]`, "Clubs/MEAL Club.md": body });
-		expect((await gardenVault(vault)).orphans).toEqual(["Clubs/MEAL Club.md"]);
-		const proposal = await proposeOrphanHomes(vault, ["Clubs/MEAL Club.md"]);
+		const vault = new FakeVault({ ...linkedPair, "Clubs/Clubs.md": `${body}[[Alpha]]`, "Clubs/NOVA Club.md": body });
+		expect((await gardenVault(vault)).orphans).toEqual(["Clubs/NOVA Club.md"]);
+		const proposal = await proposeOrphanHomes(vault, ["Clubs/NOVA Club.md"]);
 		for (const c of (await planOrphanLinks(vault, proposal.homes)).changes) await vault.modify(c.path, c.after);
 		expect((await gardenVault(vault)).orphans).toEqual([]);
 	});
@@ -421,21 +421,21 @@ describe("the proposal in the chat", () => {
 		const vault = new FakeVault({
 			...linkedPair,
 			"Clubs/Clubs.md": `${body}[[Alpha]]`,
-			"Clubs/MEAL Club.md": body,
+			"Clubs/NOVA Club.md": body,
 			"Clubs/Chess Club.md": body,
-			"People/Joey.md": body,
-			"People/Michele.md": body,
+			"People/Dana.md": body,
+			"People/Robin.md": body,
 			"Master Task List.md": body,
 		});
-		const p = await proposeOrphanHomes(vault, ["Clubs/Chess Club.md", "Clubs/MEAL Club.md", "Master Task List.md", "People/Joey.md", "People/Michele.md"]);
+		const p = await proposeOrphanHomes(vault, ["Clubs/Chess Club.md", "Clubs/NOVA Club.md", "Master Task List.md", "People/Dana.md", "People/Robin.md"]);
 		expect(renderOrphanProposal(p)).toBe(
 			[
 				"**Links for orphans** — worked out from your vault, without the model. Nothing has been changed; the button below adds them, each note as a diff you approve.",
 				"",
 				"- [[Clubs/Chess Club]] ← [[Clubs/Clubs]] — the hub of its folder",
-				"- [[Clubs/MEAL Club]] ← [[Clubs/Clubs]] — the hub of its folder",
+				"- [[Clubs/NOVA Club]] ← [[Clubs/Clubs]] — the hub of its folder",
 				"",
-				"No good home for [[Master Task List]], [[People/Joey]] and [[People/Michele]]. Closeness by meaning was not used: semantic search is off or its index is not ready.",
+				"No good home for [[Master Task List]], [[People/Dana]] and [[People/Robin]]. Closeness by meaning was not used: semantic search is off or its index is not ready.",
 			].join("\n"),
 		);
 		expect(addLinksLabel(p)).toBe("Add these 2 links");
@@ -448,27 +448,27 @@ describe("the proposal in the chat", () => {
 describe("the question to the model about the ones without a home", () => {
 	const notes = {
 		...linkedPair,
-		"People/Joey Peonio.md": `---\ntags: [person]\n---\n\n# Joey Peonio\n\n${"Brother. Lives in Denver and builds bicycles. ".repeat(12)}`,
+		"People/Dana Halvard.md": `---\ntags: [person]\n---\n\n# Dana Halvard\n\n${"Potter. Lives in Lisbon and builds bicycles. ".repeat(12)}`,
 		"People/Family.md": `${body}[[Alpha]]`,
 		"People/Friends.md": `${body}[[Alpha]] [[Beta]]`,
-		"Trips/Denver with Joey.md": `${body}[[Alpha]]`,
+		"Trips/Lisbon with Dana.md": `${body}[[Alpha]]`,
 		"Empty.md": "",
 	};
 
 	it("hands it the opening of each note and three candidates, and forbids searching and reading", async () => {
 		const vault = new FakeVault(notes);
-		const p = await proposeOrphanHomes(vault, ["Empty.md", "People/Joey Peonio.md"]);
+		const p = await proposeOrphanHomes(vault, ["Empty.md", "People/Dana Halvard.md"]);
 		expect(p.homes).toEqual([]);
 		// The best-connected notes of its folder, then a note that shares a word of its title.
-		expect(p.candidates).toEqual({ "People/Joey Peonio.md": ["People/Friends.md", "People/Family.md", "Trips/Denver with Joey.md"] });
+		expect(p.candidates).toEqual({ "People/Dana Halvard.md": ["People/Friends.md", "People/Family.md", "Trips/Lisbon with Dana.md"] });
 		const ask = (await orphanModelPrompt(vault, p))!;
 		expect(ask.label).toBe("Ask the model about the one without a home");
 		expect(ask.count).toBe(1);
-		expect(ask.prompt).toContain("1. [[People/Joey Peonio]]");
-		expect(ask.prompt).toContain("Candidates: [[People/Friends]], [[People/Family]], [[Trips/Denver with Joey]]");
+		expect(ask.prompt).toContain("1. [[People/Dana Halvard]]");
+		expect(ask.prompt).toContain("Candidates: [[People/Friends]], [[People/Family]], [[Trips/Lisbon with Dana]]");
 		// About 200 characters of the note, without its frontmatter, on one line.
 		const begins = /Begins: "(.*)"/.exec(ask.prompt)![1]!;
-		expect(begins.startsWith("# Joey Peonio Brother. Lives in Denver")).toBe(true);
+		expect(begins.startsWith("# Dana Halvard Potter. Lives in Lisbon")).toBe(true);
 		expect(begins.length).toBe(201);
 		expect(ask.prompt).not.toContain("tags:");
 		expect(ask.prompt).toContain("Do not search, do not read any note, call no tool.");
@@ -479,8 +479,8 @@ describe("the question to the model about the ones without a home", () => {
 	});
 
 	it("is not offered when every orphan has a home, or none has a candidate", async () => {
-		const placed = new FakeVault({ ...linkedPair, "Clubs/Clubs.md": `${body}[[Alpha]]`, "Clubs/MEAL Club.md": body });
-		expect(await orphanModelPrompt(placed, await proposeOrphanHomes(placed, ["Clubs/MEAL Club.md"]))).toBeNull();
+		const placed = new FakeVault({ ...linkedPair, "Clubs/Clubs.md": `${body}[[Alpha]]`, "Clubs/NOVA Club.md": body });
+		expect(await orphanModelPrompt(placed, await proposeOrphanHomes(placed, ["Clubs/NOVA Club.md"]))).toBeNull();
 		const bare = new FakeVault({ "Solo.md": body, "Other.md": body });
 		const p = await proposeOrphanHomes(bare, ["Solo.md"]);
 		expect(p.candidates).toEqual({});
@@ -490,17 +490,17 @@ describe("the question to the model about the ones without a home", () => {
 	it("with the index, the candidates are the closest notes that were not close enough, never an orphan or a daily note", async () => {
 		const vault = new FakeVault({ ...notes, "2026-10-01.md": `${body}[[Alpha]]`, "Loose.md": body });
 		const vectors = new Map([
-			["People/Joey Peonio.md", vec(0)],
-			["Trips/Denver with Joey.md", vec(apart(0.7))],
+			["People/Dana Halvard.md", vec(0)],
+			["Trips/Lisbon with Dana.md", vec(apart(0.7))],
 			["Notes/Alpha.md", vec(apart(0.6))],
 			["Notes/Beta.md", vec(apart(0.5))],
 			["People/Family.md", vec(apart(0.4))],
 			["2026-10-01.md", vec(1)],
 			["Loose.md", vec(2)],
 		]);
-		const p = await proposeOrphanHomes(vault, ["People/Joey Peonio.md"], { noteVectors: vectors });
-		expect(p.homeless).toEqual(["People/Joey Peonio.md"]);
-		expect(p.candidates["People/Joey Peonio.md"]).toEqual(["Trips/Denver with Joey.md", "Notes/Alpha.md", "Notes/Beta.md"]);
+		const p = await proposeOrphanHomes(vault, ["People/Dana Halvard.md"], { noteVectors: vectors });
+		expect(p.homeless).toEqual(["People/Dana Halvard.md"]);
+		expect(p.candidates["People/Dana Halvard.md"]).toEqual(["Trips/Lisbon with Dana.md", "Notes/Alpha.md", "Notes/Beta.md"]);
 	});
 });
 
@@ -531,7 +531,7 @@ function standIn(opts: { learning?: boolean; autoApprove?: boolean; notes?: Reco
 			return true;
 		},
 	} as unknown as AgentView;
-	const p = Object.assign(Object.create(LocalVaultAgentPlugin.prototype) as LocalVaultAgentPlugin, {
+	const p = bare(LocalVaultAgentPlugin, {
 		settings: {
 			gardenLearning: opts.learning ?? true,
 			semanticSearch: false,
@@ -588,9 +588,9 @@ describe("the button, through the plugin", () => {
 
 	it("an approved link counts the orphans section as acted on, and /undo-all takes the batch back", async () => {
 		const h = standIn({
-			notes: { ...linkedPair, "Clubs/Clubs.md": `${body}[[Alpha]]\n`, "Clubs/MEAL Club.md": body, "Clubs/Chess Club.md": body, "Projects/Projects.md": `${body}[[Alpha]]\n`, "Projects/Gantry.md": body },
+			notes: { ...linkedPair, "Clubs/Clubs.md": `${body}[[Alpha]]\n`, "Clubs/NOVA Club.md": body, "Clubs/Chess Club.md": body, "Projects/Projects.md": `${body}[[Alpha]]\n`, "Projects/Gantry.md": body },
 		});
-		const out = await h.p.proposeOrphanLinks(report(["Clubs/Chess Club.md", "Clubs/MEAL Club.md", "Projects/Gantry.md"]));
+		const out = await h.p.proposeOrphanLinks(report(["Clubs/Chess Club.md", "Clubs/NOVA Club.md", "Projects/Gantry.md"]));
 		expect(out.proposal!.homes).toHaveLength(3);
 		answer("approve");
 		const result = await h.p.applyOrphanLinks(out.proposal!.homes, 7, "chat");
@@ -605,7 +605,7 @@ describe("the button, through the plugin", () => {
 		await h.p.revertTurn(7, "chat");
 		expect(await h.vault.read("Clubs/Clubs.md")).toBe(`${body}[[Alpha]]\n`);
 		expect(await h.vault.read("Projects/Projects.md")).toBe(`${body}[[Alpha]]\n`);
-		expect((await gardenVault(h.vault)).orphans).toEqual(["Clubs/Chess Club.md", "Clubs/MEAL Club.md", "Projects/Gantry.md"]);
+		expect((await gardenVault(h.vault)).orphans).toEqual(["Clubs/Chess Club.md", "Clubs/NOVA Club.md", "Projects/Gantry.md"]);
 	});
 
 	it("Reject is remembered: that home is not proposed for that orphan again, the next-best is, and the proposal says what it left out", async () => {
@@ -660,11 +660,11 @@ describe("the button, through the plugin", () => {
 	});
 
 	it("a rejected diff that held several orphans leaves that home out for each of them", async () => {
-		const h = standIn({ notes: { ...linkedPair, "Clubs/Clubs.md": `${body}[[Alpha]]\n`, "Clubs/MEAL Club.md": body, "Clubs/Chess Club.md": body } });
-		const orphans = ["Clubs/Chess Club.md", "Clubs/MEAL Club.md"];
+		const h = standIn({ notes: { ...linkedPair, "Clubs/Clubs.md": `${body}[[Alpha]]\n`, "Clubs/NOVA Club.md": body, "Clubs/Chess Club.md": body } });
+		const orphans = ["Clubs/Chess Club.md", "Clubs/NOVA Club.md"];
 		answer("reject");
 		const result = await h.p.applyOrphanLinks((await h.p.proposeOrphanLinks(report(orphans))).proposal!.homes, 7, "chat");
-		expect(result).toContain("I will not suggest [[Clubs/Clubs]] as the home of [[Clubs/Chess Club]], [[Clubs/MEAL Club]] again");
+		expect(result).toContain("I will not suggest [[Clubs/Clubs]] as the home of [[Clubs/Chess Club]], [[Clubs/NOVA Club]] again");
 		const next = await h.p.proposeOrphanLinks(report(orphans));
 		expect(next.proposal!.homes).toEqual([]);
 		expect(next.markdown).toContain("Left out 2 homes you turned down before");
@@ -755,29 +755,29 @@ describe("with the orphans check off", () => {
 });
 
 /**
- * The orphans of the vault this was reported from. A small local model given this list ran
+ * The orphans of a vault this was reported from, under invented names. A small local model given this list ran
  * fourteen searches, read every note and reached its length limit without a proposal.
  */
 describe("the reported vault: twelve orphans, no model", () => {
 	const ORPHANS = [
 		"Clubs/Events & Workshops.md",
-		"Clubs/MEAL Club.md",
+		"Clubs/NOVA Club.md",
 		"Clubs/Society of Quantum Engineers.md",
 		"Master Task List.md",
-		"People/Joey Peonio.md",
-		"People/Michele Claiborne.md",
+		"People/Dana Halvard.md",
+		"People/Robin Whitlock.md",
 		"Personal/LitTriage.md",
 		"Special Lectures/Immunology.md",
-		"Work/Carr Research Project/Carr Research Project Notes.md",
-		"Work/Carr Research Project/SLM Research.md",
-		"Work/Rosetta Commons REU/Rosetta Project/Project Brainstorming.md",
-		"Work/Rosetta Commons REU/Rosetta Tools/Code Snippets.md",
+		"Work/Lund Research Project/Lund Research Project Notes.md",
+		"Work/Lund Research Project/SLM Research.md",
+		"Work/Meridian Summer Lab/Meridian Project/Project Brainstorming.md",
+		"Work/Meridian Summer Lab/Meridian Tools/Code Snippets.md",
 	];
 	const notes = (): Record<string, string> => ({
 		...Object.fromEntries(ORPHANS.map((o) => [o, `# ${o.split("/").pop()!.replace(/\.md$/, "")}\n\n${body}`])),
 		// The rest of the vault: notes that link to each other, as most of it does.
-		"Work/Rosetta Commons REU/Rosetta Commons REU.md": `# Rosetta Commons REU\n\nThe summer. [[Rosetta Project Plan]]\n`,
-		"Work/Rosetta Commons REU/Rosetta Project/Rosetta Project Plan.md": `# Plan\n\n${body}Back to [[Rosetta Commons REU]]. Mentor meetings with Michele Claiborne on Fridays.\n`,
+		"Work/Meridian Summer Lab/Meridian Summer Lab.md": `# Meridian Summer Lab\n\nThe summer. [[Meridian Project Plan]]\n`,
+		"Work/Meridian Summer Lab/Meridian Project/Meridian Project Plan.md": `# Plan\n\n${body}Back to [[Meridian Summer Lab]]. Mentor meetings with Robin Whitlock on Fridays.\n`,
 		"School/Immunology lecture 1.md": `${body}Immunology again, sorted with LitTriage afterwards. [[School Schedule]]\n`,
 		"School/School Schedule.md": `${body}[[Immunology lecture 1]]\n`,
 	});
@@ -792,26 +792,26 @@ describe("the reported vault: twelve orphans, no model", () => {
 		const p = await proposeOrphanHomes(new FakeVault(notes()), ORPHANS);
 		expect(pairs(p.homes)).toEqual([
 			// Named in the plan note.
-			"People/Michele Claiborne.md <- Work/Rosetta Commons REU/Rosetta Project/Rosetta Project Plan.md (mention)",
+			"People/Robin Whitlock.md <- Work/Meridian Summer Lab/Meridian Project/Meridian Project Plan.md (mention)",
 			// One distinctive word, named in a lecture note.
 			"Personal/LitTriage.md <- School/Immunology lecture 1.md (mention)",
 			// "<Folder> Notes" is the hub of its folder, though an orphan itself.
-			"Work/Carr Research Project/SLM Research.md <- Work/Carr Research Project/Carr Research Project Notes.md (hub)",
+			"Work/Lund Research Project/SLM Research.md <- Work/Lund Research Project/Lund Research Project Notes.md (hub)",
 			// No hub in their own folders: the folder note one level up.
-			"Work/Rosetta Commons REU/Rosetta Project/Project Brainstorming.md <- Work/Rosetta Commons REU/Rosetta Commons REU.md (hub)",
-			"Work/Rosetta Commons REU/Rosetta Tools/Code Snippets.md <- Work/Rosetta Commons REU/Rosetta Commons REU.md (hub)",
+			"Work/Meridian Summer Lab/Meridian Project/Project Brainstorming.md <- Work/Meridian Summer Lab/Meridian Summer Lab.md (hub)",
+			"Work/Meridian Summer Lab/Meridian Tools/Code Snippets.md <- Work/Meridian Summer Lab/Meridian Summer Lab.md (hub)",
 		]);
 		expect(p.homeless).toEqual([
 			// Clubs/ has no folder note, no index note and no links: nothing to go on.
 			"Clubs/Events & Workshops.md",
-			"Clubs/MEAL Club.md",
+			"Clubs/NOVA Club.md",
 			"Clubs/Society of Quantum Engineers.md",
 			"Master Task List.md",
-			"People/Joey Peonio.md",
+			"People/Dana Halvard.md",
 			// "Immunology" is an ordinary word: the lecture that says it does not "name" the note.
 			"Special Lectures/Immunology.md",
 			// The hub of its folder has its home further up, and Work/ has no hub.
-			"Work/Carr Research Project/Carr Research Project Notes.md",
+			"Work/Lund Research Project/Lund Research Project Notes.md",
 		]);
 		for (const h of p.homes) expect(p.homes.some((o) => o.orphan === h.home && o.home === h.orphan)).toBe(false);
 	});
@@ -821,22 +821,22 @@ describe("the reported vault: twelve orphans, no model", () => {
 		const vectors = new Map([
 			["Clubs/Society of Quantum Engineers.md", vec(0)],
 			["School/Quantum Computing.md", vec(apart(0.82))],
-			["Clubs/MEAL Club.md", vec(90)],
+			["Clubs/NOVA Club.md", vec(90)],
 			["School/School Schedule.md", vec(90 + apart(0.7))],
 			// Another club is closest of all, and is an orphan.
 			["Clubs/Events & Workshops.md", vec(-20)],
 		]);
 		const p = await proposeOrphanHomes(vault, ORPHANS, { noteVectors: vectors });
 		expect(pairs(p.homes)).toContain("Clubs/Society of Quantum Engineers.md <- School/Quantum Computing.md (meaning)");
-		expect(p.homeless).toContain("Clubs/MEAL Club.md");
+		expect(p.homeless).toContain("Clubs/NOVA Club.md");
 		expect(p.homeless).toContain("Clubs/Events & Workshops.md");
 		expect(renderOrphanProposal(p)).toContain("- [[Clubs/Society of Quantum Engineers]] ← [[School/Quantum Computing]] — closest by meaning (82%)");
 	});
 
-	it("a folder note for the Carr project or for Work gives the rest of that folder a home", async () => {
+	it("a folder note for the Lund project or for Work gives the rest of that folder a home", async () => {
 		const p = await proposeOrphanHomes(new FakeVault({ ...notes(), "Work/Work.md": `${body}[[School Schedule]]\n` }), ORPHANS);
-		expect(pairs(p.homes)).toContain("Work/Carr Research Project/Carr Research Project Notes.md <- Work/Work.md (hub)");
-		expect(pairs(p.homes)).toContain("Work/Carr Research Project/SLM Research.md <- Work/Carr Research Project/Carr Research Project Notes.md (hub)");
+		expect(pairs(p.homes)).toContain("Work/Lund Research Project/Lund Research Project Notes.md <- Work/Work.md (hub)");
+		expect(pairs(p.homes)).toContain("Work/Lund Research Project/SLM Research.md <- Work/Lund Research Project/Lund Research Project Notes.md (hub)");
 	});
 
 	it("from the button to the links in the notes, the model is never asked", async () => {
@@ -847,14 +847,14 @@ describe("the reported vault: twelve orphans, no model", () => {
 		const out = await h.p.proposeOrphanLinks(shown.report);
 		expect(out.proposal!.homes).toHaveLength(5);
 		expect(out.markdown.split("\n").filter((l) => l.startsWith("- [["))).toHaveLength(5);
-		expect(out.markdown).toContain("No good home for [[Clubs/Events & Workshops]], [[Clubs/MEAL Club]], [[Clubs/Society of Quantum Engineers]], [[Master Task List]], [[People/Joey Peonio]], [[Special Lectures/Immunology]] and [[Work/Carr Research Project/Carr Research Project Notes]].");
+		expect(out.markdown).toContain("No good home for [[Clubs/Events & Workshops]], [[Clubs/NOVA Club]], [[Clubs/Society of Quantum Engineers]], [[Master Task List]], [[People/Dana Halvard]], [[Special Lectures/Immunology]] and [[Work/Lund Research Project/Lund Research Project Notes]].");
 		const result = await h.p.applyOrphanLinks(out.proposal!.homes, 3, "chat");
-		// Five links in four notes: the two under the REU folder note are one diff.
+		// Five links in four notes: the two under the summer folder note are one diff.
 		expect(result).toContain("Done, without the model: 4 notes changed.");
-		expect(await h.vault.read("Work/Rosetta Commons REU/Rosetta Commons REU.md")).toBe(
-			"# Rosetta Commons REU\n\nThe summer. [[Rosetta Project Plan]]\n\n## Related\n\n- [[Work/Rosetta Commons REU/Rosetta Project/Project Brainstorming]]\n- [[Work/Rosetta Commons REU/Rosetta Tools/Code Snippets]]\n",
+		expect(await h.vault.read("Work/Meridian Summer Lab/Meridian Summer Lab.md")).toBe(
+			"# Meridian Summer Lab\n\nThe summer. [[Meridian Project Plan]]\n\n## Related\n\n- [[Work/Meridian Summer Lab/Meridian Project/Project Brainstorming]]\n- [[Work/Meridian Summer Lab/Meridian Tools/Code Snippets]]\n",
 		);
-		expect(await h.vault.read("Work/Rosetta Commons REU/Rosetta Project/Rosetta Project Plan.md")).toContain("Mentor meetings with [[People/Michele Claiborne|Michele Claiborne]] on Fridays.");
+		expect(await h.vault.read("Work/Meridian Summer Lab/Meridian Project/Meridian Project Plan.md")).toContain("Mentor meetings with [[People/Robin Whitlock|Robin Whitlock]] on Fridays.");
 		expect(await h.vault.read("School/Immunology lecture 1.md")).toContain("sorted with [[Personal/LitTriage|LitTriage]] afterwards");
 		expect(h.p.gardenMemory.sections.orphans).toEqual({ shown: 1, acted: 5 });
 		// The stand-in's agent and client throw when touched, and the stand-in for the server saw nothing.
@@ -863,10 +863,10 @@ describe("the reported vault: twelve orphans, no model", () => {
 		// What is left is what had no home, less the hub that now links to a note.
 		expect((await gardenVault(h.vault)).orphans).toEqual([
 			"Clubs/Events & Workshops.md",
-			"Clubs/MEAL Club.md",
+			"Clubs/NOVA Club.md",
 			"Clubs/Society of Quantum Engineers.md",
 			"Master Task List.md",
-			"People/Joey Peonio.md",
+			"People/Dana Halvard.md",
 			"Special Lectures/Immunology.md",
 		]);
 	});
@@ -986,7 +986,7 @@ describe("a note with mixed line endings", () => {
 });
 
 describe("closest by meaning has to stand out", () => {
-	const orphan = "People/Joey Peonio.md";
+	const orphan = "People/Dana Halvard.md";
 	const others = ["People/Ann Able.md", "People/Bob Baker.md", "People/Cy Cole.md", "People/Di Dane.md"];
 	const vault = () => new FakeVault({ ...linkedPair, [orphan]: body, ...Object.fromEntries(others.map((o) => [o, `${body}[[Alpha]]`])) });
 	const propose = (scores: number[], refused?: (orphan: string, home: string) => boolean) =>
@@ -1002,10 +1002,10 @@ describe("closest by meaning has to stand out", () => {
 	});
 
 	it("one note well ahead of the rest is the home; so is the nearer of two", async () => {
-		expect(pairs((await propose([0.9, 0.6, 0.6, 0.6])).homes)).toEqual(["People/Joey Peonio.md <- People/Ann Able.md (meaning)"]);
+		expect(pairs((await propose([0.9, 0.6, 0.6, 0.6])).homes)).toEqual(["People/Dana Halvard.md <- People/Ann Able.md (meaning)"]);
 		// Measured against the third, so two good homes do not cancel each other.
-		expect(pairs((await propose([0.9, 0.89, 0.6, 0.6])).homes)).toEqual(["People/Joey Peonio.md <- People/Ann Able.md (meaning)"]);
-		expect(pairs((await propose([0.9, 0.9])).homes)).toEqual(["People/Joey Peonio.md <- People/Ann Able.md (meaning)"]);
+		expect(pairs((await propose([0.9, 0.89, 0.6, 0.6])).homes)).toEqual(["People/Dana Halvard.md <- People/Ann Able.md (meaning)"]);
+		expect(pairs((await propose([0.9, 0.9])).homes)).toEqual(["People/Dana Halvard.md <- People/Ann Able.md (meaning)"]);
 		expect(pairs((await propose([0.9, 0.9 - HOME_LEAD - 0.001, 0.9 - HOME_LEAD - 0.001])).homes)).toHaveLength(1);
 	});
 
@@ -1018,7 +1018,7 @@ describe("closest by meaning has to stand out", () => {
 
 	it("with the nearest turned down and only the next about as near, the next is the home", async () => {
 		const p = await propose([0.92, 0.9, 0.6, 0.6], (_o, home) => home === others[0]);
-		expect(pairs(p.homes)).toEqual(["People/Joey Peonio.md <- People/Bob Baker.md (meaning)"]);
+		expect(pairs(p.homes)).toEqual(["People/Dana Halvard.md <- People/Bob Baker.md (meaning)"]);
 		expect(p.withheld).toBe(1);
 	});
 });

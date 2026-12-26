@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { answerNoteName, answerNoteText, freePath } from "../src/answer-note";
 import LocalVaultAgentPlugin from "../src/main";
 import { DEFAULT_SETTINGS } from "../src/settings";
-import { FakeVault } from "./fakes";
+import { bare, FakeVault } from "./fakes";
 import { Notice } from "./obsidian-mock";
 
 describe("an answer as a note", () => {
@@ -42,7 +42,7 @@ describe("saving it", () => {
 		const vault = new FakeVault({ "Inbox/Which motor.md": "older" });
 		const opened: string[] = [];
 		const written: { path: string; before: string; after: string; tool: string; chat: string }[] = [];
-		const p = Object.assign(Object.create(LocalVaultAgentPlugin.prototype) as LocalVaultAgentPlugin, {
+		const p = bare(LocalVaultAgentPlugin, {
 			app: {
 				workspace: { getActiveFile: () => null, openLinkText: async (path: string) => void opened.push(path) },
 				fileManager: { getNewFileParent: () => ({ path: folder }) },

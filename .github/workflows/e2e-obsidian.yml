@@ -9,7 +9,7 @@ name: E2E in Obsidian
 on:
   push:
     branches: [main, "e2e/**"]
-    paths: ["src/**", "styles.css", "manifest.json", "e2e-obsidian/**", ".github/workflows/e2e-obsidian.yml"]
+    paths: ["src/**", "styles.css", "manifest.json", "e2e-obsidian/**", "tests/attacks.ts", "tests/obsidian-reads.ts", "tests/obsidian-answers.ts", "tests/random.ts", ".github/workflows/e2e-obsidian.yml"]
   workflow_dispatch:
 
 permissions:
@@ -149,6 +149,38 @@ jobs:
         if: always()
         working-directory: e2e-obsidian
         run: grep -F "✓ the settings page renders, with the provider and the report button" wdio.log
+      - name: "Spec: blocks render on their own as in the whole"
+        if: always()
+        working-directory: e2e-obsidian
+        run: grep -F "✓ renders every settled block on its own as it renders inside the whole text" wdio.log
+      - name: "Spec: a streamed reply is drawn block by block"
+        if: always()
+        working-directory: e2e-obsidian
+        run: grep -F "✓ draws a streamed reply block by block, and ends with exactly one render of the finished text" wdio.log
+      - name: "Spec: a reply loads nothing"
+        if: always()
+        working-directory: e2e-obsidian
+        run: grep -F "✓ nothing that was ever found to load or run something does so" wdio.log
+      - name: "Spec: a tangled reply loads nothing"
+        if: always()
+        working-directory: e2e-obsidian
+        run: grep -F "✓ nor do code marks, quotes, lists, HTML and pictures thrown together" wdio.log
+      - name: "Spec: code is read as Obsidian reads it"
+        if: always()
+        working-directory: e2e-obsidian
+        run: grep -F "✓ Obsidian still reads code as the plugin thinks it does" wdio.log
+      - name: "Spec: formulas and drawings are still drawn"
+        if: always()
+        working-directory: e2e-obsidian
+        run: grep -F "✓ an ordinary formula and drawing are still drawn" wdio.log
+      - name: "Spec: files that are off limits are not read"
+        if: always()
+        working-directory: e2e-obsidian
+        run: grep -F "✓ a file outside the vault, of Obsidian itself or in an excluded folder is not read, however its path is written" wdio.log
+      - name: "Spec: a reply runs nothing"
+        if: always()
+        working-directory: e2e-obsidian
+        run: grep -F "✓ runs no code block of another plugin" wdio.log
       - name: No spec failed
         if: always()
         working-directory: e2e-obsidian
@@ -156,4 +188,46 @@ jobs:
           grep -E "passing|failing" wdio.log || true
           # What failed, as annotations on the run (readable without opening the log).
           grep -E "✖|Error:|Expected|Received|expected|timeout|not (created|shown|changed)" wdio.log | sed -E 's/\x1b\[[0-9;]*m//g' | head -9 | while IFS= read -r line; do echo "::error::${line}"; done
+          ! grep -Eq "[0-9]+ failing" wdio.log
+
+  # What a reply shows loads nothing and runs nothing: the same in the oldest Obsidian the plugin runs in that can be
+  # downloaded without an account, and in the last one with Mermaid's own drawings, which can do things today's cannot.
+  older:
+    strategy:
+      fail-fast: false
+      matrix:
+        obsidian: ["1.7.4", "1.12.7"]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      OBSIDIAN_VERSION: ${{ matrix.obsidian }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Install the test runner
+        working-directory: e2e-obsidian
+        run: npm install --no-audit --no-fund
+      - uses: actions/cache@v4
+        with:
+          path: e2e-obsidian/.obsidian-cache
+          key: obsidian-cache-${{ runner.os }}-${{ matrix.obsidian }}
+      - name: Draw every known attack in this Obsidian
+        working-directory: e2e-obsidian
+        shell: bash
+        run: xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" npx wdio run ./wdio.conf.mts --spec specs/drawn.e2e.ts 2>&1 | tee wdio.log || true
+      - name: No spec failed
+        if: always()
+        working-directory: e2e-obsidian
+        run: |
+          grep -E "passing|failing" wdio.log || true
+          grep -E "without the plugin's check|✖|Error:|Expected|Received|expected|timeout" wdio.log | sed -E 's/\x1b\[[0-9;]*m//g' | cut -c1-1500 | head -9 | while IFS= read -r line; do echo "::notice::${line}"; done
+          grep -F "✓ nothing that was ever found to load or run something does so" wdio.log
+          grep -F "✓ nor do code marks, quotes, lists, HTML and pictures thrown together" wdio.log
+          grep -F "✓ runs no code block of another plugin" wdio.log
+          grep -F "✓ an ordinary formula and drawing are still drawn" wdio.log
           ! grep -Eq "[0-9]+ failing" wdio.log

@@ -210,6 +210,16 @@ describe("reverseOnto / carryOnto", () => {
 });
 
 describe("planRevert conflicts", () => {
+	it("a new note that was written to while the dialog was open is not deleted", async () => {
+		const vault = new FakeVault({ "New.md": "hello" });
+		const plan = await planRevert(change({ tool: "create_note", path: "New.md", after: "hello" }), vault);
+		await vault.modify("New.md", "hello\n\nand what I added");
+		await expect(plan.apply()).rejects.toMatchObject({ kind: "conflict" });
+		expect(await vault.read("New.md")).toBe("hello\n\nand what I added");
+		await (await planRevert(change({ tool: "create_note", path: "New.md", after: "hello\n\nand what I added" }), vault)).apply();
+		expect(vault.exists("New.md")).toBe(false);
+	});
+
 	it("undoes only the change in a note edited since, and refuses overlaps", async () => {
 		const vault = new FakeVault({ "A.md": "a\nB\nc\nd\ne\nf\nextra\n" });
 		const plan = await planRevert(change({ tool: "edit_note", path: "A.md", before: "a\nb\nc\nd\ne\nf\n", after: "a\nB\nc\nd\ne\nf\n" }), vault);

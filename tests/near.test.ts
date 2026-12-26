@@ -3,7 +3,7 @@ import { SemanticIndex, cosine, type IndexData } from "../src/index";
 import LocalVaultAgentPlugin from "../src/main";
 import { linkAlias, linkedWith, nearList, nearSkip } from "../src/near";
 import { WordIndex } from "../src/word-index";
-import { FakeOllama, FakeVault } from "./fakes";
+import { bare, FakeOllama, FakeVault } from "./fakes";
 
 const NOTES: Record<string, string> = {
 	"Projects/Chess Robot.md": "# Chess Robot\n\nThe gantry moves the pieces.\n\n## Decisions\n\nThe gantry supply is 24V after the brownouts.\n",
@@ -24,7 +24,7 @@ describe("the closest notes by words", () => {
 		const near = await byWords(NOTES).near("Projects/Chess Robot.md", 10);
 		expect(near?.map((n) => n.path)).toEqual(["Projects/Power.md"]);
 		expect(near?.[0].heading).toBe("Supply");
-		expect(new Set(near?.[0].shared)).toEqual(new Set(["gantry", "supply", "brownout"]));
+		expect(new Set(near?.[0].shared)).toEqual(new Set(["gantry", "supply", "brownouts"]));
 	});
 
 	it("never include an excluded note, the note itself, or one that is skipped", async () => {
@@ -130,7 +130,7 @@ describe("what the panel lists", () => {
 describe("the plugin", () => {
 	const plugin = (index: unknown, settings: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) => {
 		const vault = new FakeVault(NOTES);
-		return Object.assign(Object.create(LocalVaultAgentPlugin.prototype) as LocalVaultAgentPlugin, {
+		return bare(LocalVaultAgentPlugin, {
 			settings: { semanticSearch: true, excludedFolders: ["Private"], conventionsNote: "", promptsFolder: "Prompts", ...settings },
 			vault,
 			index,

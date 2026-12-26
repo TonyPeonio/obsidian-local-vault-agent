@@ -38,8 +38,8 @@ export function foundKind(passages: Passage[]): FoundKind {
  */
 export function readablePassage(text: string): string {
 	return text
-		.replace(/!?\[\[([^\]|]*)(?:\|([^\]]*))?\]\]/g, (_all, target: string, shown?: string) => shown?.trim() || target.replace(/^.*\//, "").replace(/#\^?/g, " › ").replace(/^ › /, ""))
-		.replace(/!?\[([^\]]*)\]\((?:[^()\s]|\([^()]*\))*(?:\s+"[^"]*")?\)/g, "$1")
+		.replace(/!?\[\[([^\]|]{0,500})(?:\|([^\]]{0,500}))?\]\]/g, (_all, target: string, shown?: string) => shown?.trim() || target.replace(/^.*\//, "").replace(/#\^?/g, " › ").replace(/^ › /, ""))
+		.replace(/!?\[([^\]]{0,1000})\]\((?:[^()\s]|\([^()]*\))*(?:\s+"[^"]*")?\)/g, "$1")
 		.replace(/^[ \t]*(?:[-*+]|\d+[.)])[ \t]+\[([^\]])\][ \t]+/gm, (_all, mark: string) => (mark === " " ? "☐ " : "☑ "))
 		.replace(/^[ \t]*[-*+][ \t]+/gm, "• ")
 		.replace(/^[ \t]*(?:>[ \t]?)+/gm, "")

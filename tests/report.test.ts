@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { englishKeys, hasKey, answerLanguageLine, locale, setLocale, t } from "../src/i18n";
 import { RingLog, formatLogLine } from "../src/log";
-import { MAX_URL_CHARS, buildReport, chatTranscript, issueUrl, redact, reportTitle, safeSettings, surveyUrl, withChatSection, withDescription, type ReportInfo } from "../src/report";
+import { MAX_URL_CHARS, buildReport, chatTranscript, issueUrl, redact, reportTitle, safeSettings, surveyUrl, withChatSection, withDescription, withoutModelText, withoutNoteNames, type ReportInfo } from "../src/report";
 import { SAMPLE_FOLDER, SAMPLE_QUESTIONS, sampleNotes } from "../src/sample";
 import { RECOMMENDED, evaluateSetup, formatProgress, setupComplete, type SetupInput } from "../src/setup";
 
@@ -18,7 +18,7 @@ describe("redact", () => {
 
 	it("replaces the vault and home paths, in either slash style, and any other user folder", () => {
 		const paths = { vault: "C:\\Users\\alex\\Documents\\My Vault", home: "C:\\Users\\alex" };
-		expect(redact("Error: C:\\Users\\alex\\Documents\\My Vault\\Notes\\a.md not found", paths)).toBe("Error: <vault>\\Notes\\a.md not found");
+		expect(redact("Error: C:\\Users\\alex\\Documents\\My Vault\\Notes\\a.md not found", paths)).toBe("Error: <vault>/*.md not found");
 		expect(redact("at C:/Users/alex/Documents/My Vault/.obsidian/x.json", paths)).toBe("at <vault>/.obsidian/x.json");
 		expect(redact("cache C:\\Users\\alex\\AppData\\x", paths)).toBe("cache ~\\AppData\\x");
 		expect(redact("/Users/sam/notes and /home/kim/x")).toBe("~/notes and ~/x");
@@ -28,8 +28,97 @@ describe("redact", () => {
 		const logged = '500: {"error":{"message":"failed to load C:\\\\Users\\\\tony\\\\models\\\\x.gguf"}}';
 		expect(redact(logged, { home: "C:\\Users\\tony" })).toBe('500: {"error":{"message":"failed to load ~\\\\models\\\\x.gguf"}}');
 		expect(redact(logged)).not.toContain("tony");
-		expect(redact("open D:\\\\Notes\\\\My Vault\\\\a.md", { vault: "D:\\Notes\\My Vault" })).toBe("open <vault>\\\\a.md");
-		expect(redact("open /Users/sam//vault/a.md", { vault: "/Users/sam/vault/" })).toBe("open <vault>/a.md");
+		expect(redact("open D:\\\\Notes\\\\My Vault\\\\a.md", { vault: "D:\\Notes\\My Vault" })).toBe("open <vault>/*.md");
+		expect(redact("open /Users/sam//vault/a.md", { vault: "/Users/sam/vault/" })).toBe("open <vault>/*.md");
+	});
+
+	it.each([
+		["EBUSY: resource busy or locked, open 'C:\\V\\Health\\Diagnosis.md'", "EBUSY: resource busy or locked, open '<vault>/*.md'"],
+		["ENOENT: no such file, rename 'C:\\V\\Ada's list.md' -> 'C:\\V\\The boys' room v1.2.md' (2 tries)", "ENOENT: no such file, rename '<vault>/*.md' -> '<vault>/*.md' (2 tries)"],
+		["scandir 'C:\\V\\Diagnosis' failed for 'qwen'", "scandir '<vault>/*' failed for 'qwen'"],
+		['{"path":"C:\\\\V\\\\Health\\\\Diagnosis.md","model":"qwen"}', '{"path":"<vault>/*.md","model":"qwen"}'],
+		["could not read C:/V/My Diagnosis v1.2.md: locked", "could not read <vault>/*.md: locked"],
+		["could not list C:/V/Diagnosis (locked)", "could not list <vault>/* (locked)"],
+		["open 'C:\\V\\.obsidian\\plugins\\x\\index.json'", "open '<vault>\\.obsidian\\plugins\\x\\index.json'"],
+		["the vault is C:\\V, on this disk", "the vault is <vault>, on this disk"],
+		// The trash in the vault holds notes under their own names, other hidden folders do not.
+		["EPERM, rename 'C:\\V\\Health\\Diagnosis.md' -> 'C:\\V\\.trash\\Diagnosis.md'", "EPERM, rename '<vault>/*.md' -> '<vault>/*.md'"],
+		["open C:/V/.trash/Diagnosis.md", "open <vault>/*.md"],
+		// The log says it like this: a name with stops and spaces is one name.
+		["could not read C:\\V\\Dr. Weber, biopsy.md again", "could not read <vault>/*.md again"],
+		["scandir 'C:\\V\\Health' failed; model 'qwen.gguf' ok", "scandir '<vault>/*' failed; model 'qwen.gguf' ok"],
+	])("a note's name goes with the vault's path: %s", (text, shown) => {
+		expect(redact(text, { vault: "C:\\V" })).toBe(shown);
+		expect(redact(shown, { vault: "C:\\V" })).toBe(shown);
+	});
+
+	it.each([
+		["Weekly digest failed: Note not found: Health/Diagnosis.md", "Weekly digest failed: Note not found: *.md"],
+		["File not found: Dr. Weber, biopsy 2.pdf", "File not found: *.pdf"],
+		['"My Diagnosis.md" is not in this vault.', '"*.md" is not in this vault.'],
+		["Health/Ada's list.md is outside what this scheduled run covers", "*.md is outside what this scheduled run covers"],
+		["Failed: 'Ada's list.md' (locked)", "Failed: '*.md' (locked)"],
+		["Already exists: 日記/診断.md", "Already exists: *.md"],
+		["open '<vault>/*.md'", "open '<vault>/*.md'"],
+		["Pulling qwen3.5:9b", "Pulling qwen3.5:9b"],
+		["500: model runner has stopped", "500: model runner has stopped"],
+		["see http://localhost:11434/api/chat", "see http://localhost:11434/api/chat"],
+	])("a note's place in the vault names it as well: %j", (text, shown) => {
+		expect(withoutNoteNames(text)).toBe(shown);
+		expect(withoutNoteNames(shown)).toBe(shown);
+	});
+
+	it("the log, the state of the index and the title of a report name no note", () => {
+		const log = [{ time: 0, level: "error" as const, message: "Weekly digest failed: Note not found: Health/Diagnosis.md" }];
+		const info = { pluginVersion: "1", obsidianVersion: "1", platform: "Windows", mobile: false, provider: "ollama", serverVersion: null, chatModel: "m", embeddingModel: "e", visionModel: "", installedModels: null, notes: 1, index: "error: Note not found: Health/Diagnosis.md", otherPlugins: [], settings: {}, log } satisfies ReportInfo;
+		const report = buildReport(info, "");
+		expect(report).not.toContain("Diagnosis");
+		expect(report).toContain("00:00:00 ERROR Weekly digest failed: Note not found: *.md");
+		expect(reportTitle("", log[0].message)).toBe("Weekly digest failed: Note not found: *.md");
+		// What the user writes themselves is theirs.
+		expect(buildReport(info, "It fails on Health/Diagnosis.md")).toContain("It fails on Health/Diagnosis.md");
+	});
+
+	it("a vault whose path holds an e-mail address (Google Drive on macOS)", () => {
+		const vault = "/Users/alice/Library/CloudStorage/GoogleDrive-alice@example.com/My Drive/Notes";
+		expect(redact(`EACCES: permission denied, open '${vault}/Health/Diagnosis.md'`, { vault, home: "/Users/alice" })).toBe("EACCES: permission denied, open '<vault>/*.md'");
+		expect(redact(`in ${vault} of alice@example.com`, { vault, home: "/Users/alice" })).toBe("in <vault> of <email>");
+	});
+
+	it.each([
+		["The vault is C:\\V\\ on an SSD. The console names main.js and data.json.", "The vault is <vault>\\ on an SSD. The console names main.js and data.json."],
+		["It froze when I opened C:\\V\\Projects and asked it to compare. I attach a screenshot.png", "It froze when I opened <vault>/* and asked it to compare. I attach a screenshot.png"],
+		["I opened C:/V/My plans.md, then it froze: see picture.png", "I opened <vault>/*.md, then it froze: see picture.png"],
+	])("the user's own sentence stays after the vault's path: %s", (text, shown) => {
+		expect(redact(text, { vault: "C:\\V" }, true)).toBe(shown);
+		const body = buildReport(INFO, text, { paths: { vault: "C:\\V" } });
+		expect(body).toContain(`\n${shown}\n`);
+		expect(reportTitle(text, undefined, { vault: "C:\\V" })).toBe(shown.length > 80 ? `${shown.slice(0, 77)}…` : shown);
+	});
+
+	it.each([
+		["error parsing tool call: raw='{\"path\":\"Health/Diagnosis.md\",\"new_text\":\"It's positive', says Dr. Weber\nand more\"', err=unexpected end of JSON input", "error parsing tool call: raw=<left out>, err=unexpected end of JSON input"],
+		["error parsing tool call: raw='{\"path\":\"Health/Diagnosis.md\",\"new_text\":\"The biopsy", "error parsing tool call: raw=<left out>"],
+		["500: Failed to parse input at pos 12: <tool>Health/Diagnosis\nThe biopsy", "500: Failed to parse input at pos 12: <left out>"],
+		["Unexpected token 'T', \"The biopsy\"... is not valid JSON", "Unexpected token 'T', <left out> is not valid JSON"],
+		["Unexpected token T, ...\"was The biopsy, \"it\"\"... is not valid JSON", "Unexpected token T, <left out> is not valid JSON"],
+		["model 'qwen' not found", "model 'qwen' not found"],
+	])("what the model was writing stands in no error that is passed on: %s", (message, shown) => {
+		expect(withoutModelText(message)).toBe(shown);
+		expect(withoutModelText(shown)).toBe(shown);
+		// Whoever wrote it into the log, and cut where the log cuts.
+		const log = new RingLog();
+		log.error(message);
+		log.info("The line after it");
+		const body = buildReport({ ...INFO, log: log.tail() }, "", {});
+		expect(body).not.toMatch(/biopsy|Diagnosis/);
+		expect(body).toContain("The line after it");
+		expect(reportTitle("", log.lastError()!.message)).not.toMatch(/biopsy|Diagnosis/);
+	});
+
+	it("an error the user pasted loses it too, and only that line", () => {
+		const text = "It said raw='{\"new_text\":\"The biopsy\nThen I started it again.";
+		expect(redact(text, {}, true)).toBe("It said raw=<left out>\nThen I started it again.");
 	});
 
 	it("replaces a home folder with a space in its name when the vault is elsewhere", () => {
@@ -105,17 +194,17 @@ describe("buildReport", () => {
 		const title = reportTitle("Local Vault Agent cannot reach Ollama at https://tony:hunter2@ollama.example.net/x?k=1 (mail a.b@example.org)");
 		expect(title).toBe("Local Vault Agent cannot reach Ollama at https://ollama.example.net/x (mail <…");
 		const fromError = reportTitle("  ", "Undo failed: ENOENT, open 'C:\\Users\\tony\\Vault\\Notes\\x.md'", { vault: "C:\\Users\\tony\\Vault" });
-		expect(fromError).toBe("Undo failed: ENOENT, open '<vault>\\Notes\\x.md'");
+		expect(fromError).toBe("Undo failed: ENOENT, open '<vault>/*.md'");
 		// A URL that the 80-character cut would split inside user:pass@ is redacted whole first.
 		expect(reportTitle(`${"x".repeat(60)} https://tony:hunter2hunter2hunter2@host.example/`)).not.toMatch(/tony|hunter2/);
-		expect(reportTitle("", "open D:\\Vault\\a.md", { vault: "D:\\Vault" })).toBe("open <vault>\\a.md");
+		expect(reportTitle("", "open D:\\Vault\\a.md", { vault: "D:\\Vault" })).toBe("open <vault>/*.md");
 	});
 
 	it("keeps hand edits when the description changes, replacing only What happened", () => {
 		const paths = { vault: "C:\\Users\\alex\\Vault", home: "C:\\Users\\alex" };
 		const edited = buildReport(INFO, "First try.", { paths }).replace("- Other enabled plugins: dataview\n", "").replace(/12:00:05 ERROR[^\n]*/, "(log removed)");
 		const next = withDescription(edited, buildReport(INFO, "It froze at C:\\Users\\alex\\Vault\\a.md\n\nTwice.", { paths }));
-		expect(next).toMatch(/^### What happened\n\nIt froze at <vault>\\a\.md\n\nTwice\.\n\n### Environment\n/);
+		expect(next).toMatch(/^### What happened\n\nIt froze at <vault>\/\*\.md\n\nTwice\.\n\n### Environment\n/);
 		expect(next).not.toContain("dataview");
 		expect(next).toContain("(log removed)");
 		expect(next).not.toContain("12:00:05");

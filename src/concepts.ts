@@ -1,4 +1,5 @@
-import { maskProse } from "./gardener";
+import { Prose, unlinkable } from "./gardener";
+import { propertiesLength } from "./note-lines";
 import type { NoteInfo } from "./types";
 
 /**
@@ -37,22 +38,6 @@ export function isConceptNote(n: NoteInfo, folders: string[], meta?: { tags?: st
 	return typeof type === "string" && /^(concept|topic)s?$/i.test(type.trim());
 }
 
-function isWordChar(ch: string | undefined): boolean {
-	return !!ch && /[\p{L}\p{N}_]/u.test(ch);
-}
-
-/** First whole-word, case-insensitive occurrence of `name` in the masked text, or -1. */
-function findWord(maskedLower: string, name: string): number {
-	const needle = name.toLowerCase();
-	let from = 0;
-	for (;;) {
-		const at = maskedLower.indexOf(needle, from);
-		if (at < 0) return -1;
-		if (!isWordChar(maskedLower[at - 1]) && !isWordChar(maskedLower[at + needle.length])) return at;
-		from = at + needle.length;
-	}
-}
-
 /** Names a concept note goes by: its file name and its `aliases`, 4+ characters, no dates. */
 export function conceptNames(n: NoteInfo, aliases: unknown): string[] {
 	const out = [n.basename];
@@ -69,7 +54,7 @@ function existingLinks(content: string): Set<string> {
 		out.add(t);
 		out.add(t.split("/").pop() ?? t);
 	}
-	for (const m of content.matchAll(/^\s*(?:parent|child|children|up|related)\s*:.*$/gim)) for (const l of m[0].matchAll(/\[\[([^\]|#]+)/g)) out.add(l[1].trim().toLowerCase());
+	for (const m of content.matchAll(/^[^\S\r\n]*(?:parent|child|children|up|related)\s*:.*$/gim)) for (const l of m[0].matchAll(/\[\[([^\]|#]+)/g)) out.add(l[1].trim().toLowerCase());
 	return out;
 }
 
@@ -83,31 +68,23 @@ export function suggestConcepts(
 	related: { path: string; score: number }[] = [],
 	maxRelated = 5,
 ): ConceptSuggestion[] {
-	const masked = maskProse(current.content).toLowerCase();
+	const prose = new Prose(current.content);
 	const linked = existingLinks(current.content);
 	const out: ConceptSuggestion[] = [];
-	const taken: [number, number][] = [];
 	const candidates = concepts
-		.filter((c) => c.note.path !== current.path)
 		.flatMap((c) => c.names.map((name) => ({ c, name })))
 		.sort((a, b) => b.name.length - a.name.length);
 	for (const { c, name } of candidates) {
 		const target = c.note.path.replace(/\.md$/i, "").toLowerCase();
-		if (out.some((o) => o.path === c.note.path) || linked.has(target) || linked.has(c.note.basename.toLowerCase())) continue;
-		let at = findWord(masked, name);
-		// A mention inside a longer name already taken ("Descent" in "Gradient Descent") is not one.
-		while (at >= 0 && taken.some(([a, b]) => at < b && at + name.length > a)) {
-			const next = findWord(masked.slice(at + name.length), name);
-			at = next < 0 ? -1 : at + name.length + next;
-		}
-		if (at < 0) continue;
-		taken.push([at, at + name.length]);
+		// Taken out also when it gets no link: "Descent" is not mentioned by "Gradient Descent". (None can lead to a note "C#".)
+		const at = prose.take({ name, exact: false })[0];
+		if (at === undefined || c.note.path === current.path || unlinkable(c.note.path) || out.some((o) => o.path === c.note.path) || linked.has(target) || linked.has(c.note.basename.toLowerCase())) continue;
 		out.push({ path: c.note.path, kind: "mentioned", mention: { at, text: current.content.slice(at, at + name.length) } });
 	}
 	const conceptPaths = new Set(concepts.map((c) => c.note.path));
 	for (const r of [...related].sort((a, b) => b.score - a.score)) {
 		if (out.filter((o) => o.kind === "related").length >= maxRelated) break;
-		if (r.path === current.path || !conceptPaths.has(r.path) || out.some((o) => o.path === r.path)) continue;
+		if (r.path === current.path || !conceptPaths.has(r.path) || unlinkable(r.path) || out.some((o) => o.path === r.path)) continue;
 		const target = r.path.replace(/\.md$/i, "").toLowerCase();
 		if (linked.has(target) || linked.has(target.split("/").pop() ?? target)) continue;
 		out.push({ path: r.path, kind: "related", score: r.score });
@@ -126,38 +103,68 @@ function linkFor(path: string, text?: string): string {
 }
 
 /**
- * Sets a frontmatter property to a list of wikilinks, keeping the links it already has (as a YAML
- * block list of quoted links, which Obsidian shows as a link property). Adds a frontmatter block when
- * the note has none.
+ * The items of a YAML value that stands on the line of its key, each as it is written: "[a, 'b, c']", or one
+ * value alone. Null for what is not that simple, a list in a list above all.
+ */
+function inlineItems(value: string): string[] | null {
+	if (/^(?:""|''|~|null)$/i.test(value)) return [];
+	if (!value.startsWith("[")) return /^[|>&*!{]/.test(value) ? null : [value];
+	// "[[A]], [[B]]" is no list to YAML, but people write it, and Obsidian shows the links.
+	const bare = /^\[\[[^[\]\n]*\]\](?:[\s,]*\[\[[^[\]\n]*\]\])*$/.test(value);
+	const inner = bare ? value : value.endsWith("]") ? value.slice(1, -1) : null;
+	const items = Array.from((inner ?? "").matchAll(/"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|\[\[[^[\]\n]*\]\]|[^,\s](?:[^,]*[^,\s])?/g), (m) => m[0]);
+	return inner === null || items.some((i) => !/^(?:"[^]*"|'[^]*'|\[\[[^[\]]*\]\]|[^[\]{}]*)$/.test(i)) ? null : items;
+}
+
+/**
+ * Sets a frontmatter property to a list of wikilinks (a YAML block list of quoted links, which Obsidian
+ * shows as a link property). What it already has stays as it is written: its links, and what is no link.
+ * Adds a frontmatter block when the note has none.
  */
 export function setLinkProperty(content: string, key: string, links: string[]): string {
 	const nl = content.includes("\r\n") ? "\r\n" : "\n";
 	const lines = content.split(/\r?\n/);
-	const hasFm = lines[0] === "---" && lines.indexOf("---", 1) > 0;
-	const quote = (l: string) => `  - "${l.replace(/"/g, '\\"')}"`;
-	if (!hasFm) {
-		if (!links.length) return content;
-		return ["---", `${key}:`, ...links.map(quote), "---", ...lines].join(nl);
-	}
-	const end = lines.indexOf("---", 1);
+	if (!links.length) return content;
+	const quote = (l: string) => `"${l.replace(/"/g, '\\"')}"`;
+	if (propertiesLength(content) === 0) return ["---", `${key}:`, ...links.map((l) => `  - ${quote(l)}`), "---", ...lines].join(nl);
+	const end = lines.findIndex((l, i) => i > 0 && /^---[ \t]*$/.test(l));
 	const keyRe = new RegExp(`^${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*:(.*)$`);
 	const at = lines.findIndex((l, i) => i > 0 && i < end && keyRe.test(l));
-	const existing: string[] = [];
+	/** The items there are: whole lines, of which some may belong to the one above. */
+	let items: string[] = [];
+	/** What stands behind the key or its value: "parent: # the course". */
+	let remark = "";
 	let stop = at + 1;
 	if (at > 0) {
-		const inline = keyRe.exec(lines[at])![1].trim();
-		for (const m of inline.matchAll(/\[\[[^\]]+\]\]/g)) existing.push(m[0]);
-		while (stop < end && /^\s+(-\s|\S)/.test(lines[stop]) && !/^\S/.test(lines[stop])) {
-			for (const m of lines[stop].matchAll(/\[\[[^\]]+\]\]/g)) existing.push(m[0]);
-			stop++;
-		}
+		// The lines below the key that are its value: those set in, and items at the margin ("- a").
+		// (A remark at the margin may stand between them, or belong to what comes next.)
+		for (let i = stop; i < end && /^(?:\s|-(?:\s|$)|#|$)/.test(lines[i]); i++) if (lines[i].trim() && !lines[i].startsWith("#")) stop = i + 1;
+		const below = lines.slice(at + 1, stop);
+		const written = keyRe.exec(lines[at])![1].trim();
+		// (One right behind the key is a remark to its end, whatever signs it has: "parent: # the course's notes".)
+		remark = written.startsWith("#") ? written : (/\s(#[^"'\]]*)$/.exec(written)?.[1] ?? "");
+		const inline = written.slice(0, written.length - remark.length).trim();
+		if (inline && remark && below.length) return content;
+		const value = [inline, ...below.map((l) => l.trim())].join(" ").trim();
+		if (inline) {
+			const alone = inlineItems(value);
+			if (alone === null) return content;
+			items = alone.map((i) => `  - ${i}`);
+		} else if (!value || /^\s*-(?:\s|$)/.test(below.find((l) => l.trim() && !l.trim().startsWith("#")) ?? "-")) items = below;
+		// Neither a list nor a value: properties within this one. There is no place for a link.
+		else return content;
 	}
-	const target = (l: string) => l.replace(/^\[\[|\]\]$/g, "").replace(/[|#].*$/, "").trim().toLowerCase();
-	const merged = [...existing];
-	for (const l of links) if (!merged.some((e) => target(e) === target(l))) merged.push(l);
-	const block = [`${key}:`, ...merged.map(quote)];
-	if (at > 0) lines.splice(at, stop - at, ...block);
-	else lines.splice(end, 0, ...block);
+	// A link without quotes is a list in a list to YAML, and an item without words (from a template) is none.
+	items = items.map((l) => l.replace(/^(\s*-\s+)(\[\[[^\]"]*\]\])\s*$/, (_, mark: string, link: string) => mark + quote(link))).filter((l, i) => !/^\s*-\s*$/.test(l) || /^\s+[^\s-]/.test(items[i + 1] ?? ""));
+	const target = (l: string) => l.replace(/^\[\[|\]\]$/g, "").replace(/[|#].*$/, "").replace(/\\"/g, '"').replace(/''/g, "'").trim().toLowerCase();
+	const there = new Set(items.flatMap((l) => Array.from(l.matchAll(/\[\[[^\]]{1,1000}\]\]/g), (m) => target(m[0]))));
+	const mark = /^\s*-\s+/.exec(items.find((l) => /^\s*-\s/.test(l)) ?? "")?.[0] ?? "  - ";
+	for (const l of links) {
+		if (there.has(target(l))) continue;
+		there.add(target(l));
+		items.push(mark + quote(l));
+	}
+	lines.splice(at > 0 ? at : end, at > 0 ? stop - at : 0, `${key}:${remark && " "}${remark}`, ...items);
 	return lines.join(nl);
 }
 
@@ -168,7 +175,7 @@ export function addRelatedSection(content: string, paths: string[], heading = "R
 	const lines = content.split(/\r?\n/);
 	const at = lines.findIndex((l) => new RegExp(`^#{1,6}\\s+${heading}\\s*$`, "i").test(l));
 	const items = paths.map((p) => `- ${linkFor(p)}`);
-	if (at < 0) return `${content.replace(/\s+$/, "")}${nl}${nl}## ${heading}${nl}${nl}${items.join(nl)}${nl}`;
+	if (at < 0) return `${content.trimEnd()}${nl}${nl}## ${heading}${nl}${nl}${items.join(nl)}${nl}`;
 	let end = at + 1;
 	while (end < lines.length && !/^#{1,6}\s/.test(lines[end])) end++;
 	let insert = end;

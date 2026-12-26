@@ -1,7 +1,7 @@
 {
 	"id": "local-vault-agent",
 	"name": "Local Vault Agent",
-	"version": "0.17.0",
+	"version": "0.17.1",
 	"minAppVersion": "1.7.2",
 	"description": "Chat with your notes and tidy your vault with AI that runs on your own computer through Ollama, LM Studio, llama.cpp or Jan: answers link to their sources, and every edit is a diff you approve first.",
 	"author": "Tony Peonio",

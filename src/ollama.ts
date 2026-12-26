@@ -1,4 +1,4 @@
-import { ThinkSplitter, ToolCallAccumulator, embeddingVectors, modelContext, fromOpenAIChoice, modelIds, openAIOptions, sse, toOpenAIMessages, type Provider } from "./openai";
+import { BrokenStreamError, ThinkSplitter, ToolCallAccumulator, embeddingVectors, modelContext, fromOpenAIChoice, modelIds, openAIOptions, readPiece, reasoningIn, sse, streamedObject, toOpenAIMessages, type Provider } from "./openai";
 import { INVALID_ARGUMENTS, type ChatMessage, type OllamaToolSpec, type ToolCall } from "./types";
 
 export interface ModelInfo {
@@ -32,6 +32,7 @@ export interface ChatRequest {
 
 export interface ChatResponse {
 	message: ChatMessage;
+	/** Why the reply ended, in the server's words ("stop", "length"); "broken" when the server went away before its end. */
 	doneReason?: string;
 	promptTokens?: number;
 	completionTokens?: number;
@@ -322,7 +323,7 @@ export class OllamaClient {
 					throw new OllamaError(`Cannot reach Ollama at ${this.baseUrl}. Is it running? (${(e as Error).message})`);
 				}
 				if (r.status >= 400) throw new OllamaError(extractError(r.text, r.status), r.status);
-				const json = JSON.parse(r.text) as Record<string, unknown>;
+				const json = parseJsonBody(r.text);
 				const message = fromWireMessage((json.message ?? {}) as Record<string, unknown>);
 				req.onDelta?.({ content: message.content, thinking: message.thinking });
 				return {
@@ -352,7 +353,8 @@ export class OllamaClient {
 		let completionTokens: number | undefined;
 		let timing: ReturnType<typeof durations> = {};
 
-		for await (const chunk of ndjson(response.body, req.signal)) {
+		let finished = false;
+		for await (const chunk of whileItLasts(ndjson(response.body, req.signal))) {
 			if (chunk.error) {
 				throw new OllamaError(typeof chunk.error === "string" ? chunk.error : JSON.stringify(chunk.error));
 			}
@@ -372,6 +374,7 @@ export class OllamaClient {
 				}
 			}
 			if (chunk.done) {
+				finished = true;
 				doneReason = chunk.done_reason as string | undefined;
 				promptTokens = chunk.prompt_eval_count as number | undefined;
 				completionTokens = chunk.eval_count as number | undefined;
@@ -381,6 +384,7 @@ export class OllamaClient {
 
 		if (thinking) message.thinking = thinking;
 		if (toolCalls.length) message.tool_calls = toolCalls;
+		if (!finished) doneReason = brokenOff(message, req);
 		return { message, doneReason, promptTokens, completionTokens, ...timing };
 	}
 
@@ -411,6 +415,13 @@ export class OllamaClient {
 
 	/** Set once a server has refused `chat_template_kwargs`: it is then left out for the rest of the session. */
 	private noThinkSwitch = false;
+
+	/** Whether this refusal is of `chat_template_kwargs`; the request is then sent again without it. */
+	private refusesThinkSwitch(sent: boolean, status: number, text: string): boolean {
+		if (!sent || status < 400 || status >= 500 || !/chat_template_kwargs|unrecognized|unknown (field|parameter|argument)|extra (fields|inputs)|not permitted/i.test(text)) return false;
+		this.noThinkSwitch = true;
+		return true;
+	}
 
 	/** Chat through `/v1/chat/completions`, streamed (server-sent events), with tool calls. */
 	private async chatOpenAI(req: ChatRequest): Promise<ChatResponse> {
@@ -447,6 +458,7 @@ export class OllamaClient {
 					if (req.signal?.aborted) throw e;
 					throw new OllamaError(`Cannot reach the server at ${this.baseUrl}. Is it running? (${(e as Error).message})`);
 				}
+				if (this.refusesThinkSwitch(thinkSwitch, r.status, r.text)) return this.chatOpenAI(req);
 				if (r.status >= 400) throw new OllamaError(extractError(r.text, r.status), r.status);
 				return wholeOpenAIReply(parseJsonBody(r.text), req);
 			}
@@ -454,10 +466,7 @@ export class OllamaClient {
 		}
 		if (!response.ok) {
 			const text = await response.text();
-			if (thinkSwitch && response.status >= 400 && response.status < 500 && /chat_template_kwargs|unrecognized|unknown (field|parameter|argument)|extra (fields|inputs)|not permitted/i.test(text)) {
-				this.noThinkSwitch = true;
-				return this.chatOpenAI(req);
-			}
+			if (this.refusesThinkSwitch(thinkSwitch, response.status, text)) return this.chatOpenAI(req);
 			throw new OllamaError(extractError(text, response.status), response.status);
 		}
 		if (!response.body) throw new OllamaError("The server returned an empty response body");
@@ -483,14 +492,14 @@ export class OllamaClient {
 				req.onDelta?.({ thinking: part.thinking });
 			}
 		};
-		for await (const chunk of sse(response.body, req.signal)) {
+		let finished = false;
+		for await (const chunk of whileItLasts(sse(response.body, req.signal, () => (finished = true)))) {
 			if (chunk.error) throw new OllamaError(typeof chunk.error === "string" ? chunk.error : JSON.stringify(chunk.error));
 			const choice = (Array.isArray(chunk.choices) ? chunk.choices[0] : undefined) as { delta?: { content?: unknown; reasoning_content?: unknown; reasoning?: unknown; tool_calls?: unknown }; finish_reason?: unknown } | undefined;
 			const d = choice?.delta ?? {};
 			// Reasoning inline in the text (<think>…</think>) is taken out of it.
 			if (typeof d.content === "string" && d.content) take(inline.feed(d.content));
-			// Reasoning in its own field: `reasoning_content` (llama.cpp, DeepSeek) or `reasoning` (vLLM, others).
-			const reasoned = typeof d.reasoning_content === "string" && d.reasoning_content ? d.reasoning_content : typeof d.reasoning === "string" ? d.reasoning : "";
+			const reasoned = reasoningIn(d);
 			if (reasoned) take({ content: "", thinking: reasoned });
 			calls.add(d.tool_calls);
 			if (typeof choice?.finish_reason === "string") doneReason = choice.finish_reason;
@@ -499,17 +508,17 @@ export class OllamaClient {
 				promptTokens = usage.prompt_tokens;
 				completionTokens = usage.completion_tokens;
 			}
-			// llama.cpp's server reports how long it read and wrote (milliseconds); Ollama's fields are nanoseconds.
-			const t = chunk.timings as { prompt_ms?: number; predicted_ms?: number; prompt_n?: number; predicted_n?: number } | undefined;
-			if (t && typeof t.predicted_ms === "number") {
-				timing = { promptEvalDuration: Math.round((t.prompt_ms ?? 0) * 1e6), evalDuration: Math.round(t.predicted_ms * 1e6) };
-				completionTokens ??= t.predicted_n;
+			const took = timings(chunk);
+			if (took) {
+				timing = took.timing;
+				completionTokens ??= took.written;
 			}
 		}
 		take(inline.flush());
 		if (thinking) message.thinking = thinking;
 		const toolCalls = calls.calls();
 		if (toolCalls.length) message.tool_calls = toolCalls;
+		if (!finished && !doneReason) doneReason = brokenOff(message, req);
 		return { message, doneReason, promptTokens, completionTokens, ...timing };
 	}
 
@@ -527,7 +536,7 @@ export class OllamaClient {
 				// in Ollama also accept POST with an empty body for /api/tags and /api/version.
 				const r = await this.fallbackPost(url, "");
 				if (r.status >= 400) throw new OllamaError(extractError(r.text, r.status), r.status);
-				return JSON.parse(r.text) as Record<string, unknown>;
+				return parseJsonBody(r.text);
 			}
 			throw new OllamaError(
 				`Cannot reach Ollama at ${this.baseUrl}. Is it running? (${(err as Error).message})`,
@@ -542,7 +551,7 @@ export class OllamaClient {
 	): Promise<Record<string, unknown>> {
 		const url = `${this.baseUrl}${path}`;
 		const payload = JSON.stringify(body);
-		if (this.plainRequest) return this.viaPlain(url, "POST", payload);
+		if (this.plainRequest) return this.viaPlain(url, "POST", payload, signal);
 		try {
 			const res = await this.fetchImpl(url, {
 				method: "POST",
@@ -556,9 +565,9 @@ export class OllamaClient {
 			if (err instanceof OllamaError) throw err;
 			if (signal?.aborted) throw err;
 			if (this.fallbackPost) {
-				const r = await this.fallbackPost(url, payload);
+				const r = await abortable(this.fallbackPost(url, payload), signal);
 				if (r.status >= 400) throw new OllamaError(extractError(r.text, r.status), r.status);
-				return JSON.parse(r.text) as Record<string, unknown>;
+				return parseJsonBody(r.text);
 			}
 			throw new OllamaError(
 				`Cannot reach Ollama at ${this.baseUrl}. Is it running? (${(err as Error).message})`,
@@ -566,11 +575,12 @@ export class OllamaClient {
 		}
 	}
 
-	private async viaPlain(url: string, method: "GET" | "POST", body?: string): Promise<Record<string, unknown>> {
+	private async viaPlain(url: string, method: "GET" | "POST", body?: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
 		let r: { status: number; text: string };
 		try {
-			r = await this.plainRequest!(url, method, body, this.headers());
+			r = await abortable(this.plainRequest!(url, method, body, this.headers()), signal);
 		} catch (err) {
+			if (signal?.aborted) throw err;
 			throw new OllamaError(`Cannot reach ${this.baseUrl}. Is it running? (${(err as Error).message})`);
 		}
 		if (r.status >= 400) throw new OllamaError(extractError(r.text, r.status), r.status);
@@ -586,11 +596,10 @@ function parseJsonBody(text: string): Record<string, unknown> {
 	} catch {
 		throw new OllamaError(`Unexpected reply from the server: ${text.slice(0, 200)}`);
 	}
-	if (json && typeof json === "object" && json.error) {
-		const e = json.error as { message?: unknown };
-		throw new OllamaError(typeof e === "string" ? e : typeof e.message === "string" ? e.message : JSON.stringify(e));
-	}
-	return json;
+	const said = errorIn(json);
+	if (said !== null) throw new OllamaError(said);
+	// ("null" or a number is JSON as well, and no reply.)
+	return json && typeof json === "object" ? json : {};
 }
 
 /** A completion that arrived whole (not streamed), handed to `onDelta` in one piece. */
@@ -598,7 +607,30 @@ function wholeOpenAIReply(json: Record<string, unknown>, req: ChatRequest): Chat
 	const message = fromOpenAIChoice(json);
 	req.onDelta?.({ content: message.content, thinking: message.thinking });
 	const usage = (json.usage ?? {}) as { prompt_tokens?: number; completion_tokens?: number };
-	return { message, promptTokens: usage.prompt_tokens, completionTokens: usage.completion_tokens };
+	const choice = (Array.isArray(json.choices) ? json.choices[0] : undefined) as { finish_reason?: unknown } | undefined;
+	const took = timings(json);
+	return {
+		message,
+		doneReason: typeof choice?.finish_reason === "string" ? choice.finish_reason : undefined,
+		promptTokens: usage.prompt_tokens,
+		completionTokens: usage.completion_tokens ?? took?.written,
+		...took?.timing,
+	};
+}
+
+/** How long llama.cpp's server read and wrote (it says so in milliseconds; Ollama's fields are nanoseconds), and how many tokens it wrote. */
+function timings(json: Record<string, unknown>): { timing: { promptEvalDuration: number; evalDuration: number }; written?: number } | null {
+	const t = json.timings as { prompt_ms?: number; predicted_ms?: number; predicted_n?: number } | undefined;
+	if (!t || typeof t.predicted_ms !== "number") return null;
+	return { timing: { promptEvalDuration: Math.round((t.prompt_ms ?? 0) * 1e6), evalDuration: Math.round(t.predicted_ms * 1e6) }, written: t.predicted_n };
+}
+
+/** The server's words in a body that says it failed: `{"error": "…"}` of Ollama, `{"error": {"message": "…"}}` of the others. null when it says nothing of the kind. */
+function errorIn(json: unknown): string | null {
+	const e = (json as { error?: unknown } | null)?.error;
+	if (!e) return null;
+	const message = (e as { message?: unknown }).message;
+	return typeof e === "string" ? e : typeof message === "string" && message ? message : JSON.stringify(e);
 }
 
 /**
@@ -681,12 +713,30 @@ export function normalizeToolCall(raw: Record<string, unknown>): ToolCall | null
 
 function extractError(text: string, status: number): string {
 	try {
-		const json = JSON.parse(text) as Record<string, unknown> | null;
-		if (json && typeof json.error === "string") return json.error;
+		const said = errorIn(JSON.parse(text));
+		if (said !== null) return said;
 	} catch {
 		// not JSON
 	}
 	return text?.trim() ? `${status}: ${text.trim().slice(0, 300)}` : `Ollama returned HTTP ${status}`;
+}
+
+/** What a stream gave until the server went away. */
+async function* whileItLasts(chunks: AsyncGenerator<Record<string, unknown>>): AsyncGenerator<Record<string, unknown>> {
+	try {
+		yield* chunks;
+	} catch (err) {
+		if (!(err instanceof BrokenStreamError)) throw err;
+	}
+}
+
+/**
+ * The end of a reply that the server never finished: "broken", when somebody has been reading it and may
+ * keep what there is. To everyone else (a quiz, a summary) half an answer is none.
+ */
+function brokenOff(message: ChatMessage, req: ChatRequest): "broken" {
+	if (req.onDelta && (message.content.trim() || message.tool_calls?.length)) return "broken";
+	throw new OllamaError("The connection to the server ended in the middle of its answer. It may have crashed or run out of memory.");
 }
 
 /** Async iterator over newline-delimited JSON objects from a streaming body. */
@@ -699,23 +749,19 @@ export async function* ndjson(
 	let buffer = "";
 	try {
 		while (true) {
-			if (signal?.aborted) {
-				await reader.cancel();
-				throw new DOMException("Aborted", "AbortError");
-			}
-			const { value, done } = await reader.read();
-			if (done) break;
+			const value = await readPiece(reader, signal);
+			if (!value) break;
 			buffer += decoder.decode(value, { stream: true });
 			let idx: number;
 			while ((idx = buffer.indexOf("\n")) >= 0) {
 				const line = buffer.slice(0, idx).trim();
 				buffer = buffer.slice(idx + 1);
 				if (!line) continue;
-				yield JSON.parse(line) as Record<string, unknown>;
+				yield streamedObject(line);
 			}
 		}
 		const rest = buffer.trim();
-		if (rest) yield JSON.parse(rest) as Record<string, unknown>;
+		if (rest) yield streamedObject(rest);
 	} finally {
 		reader.releaseLock();
 	}

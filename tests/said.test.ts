@@ -1,4 +1,4 @@
-import { Notice } from "obsidian";
+import { Notice } from "./obsidian-mock";
 import { beforeAll, describe, expect, it } from "vitest";
 import { Agent, newConversation, type AgentConfig, type Conversation } from "../src/agent";
 import { BusyGate } from "../src/busy";

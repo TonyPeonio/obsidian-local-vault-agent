@@ -1,4 +1,5 @@
 import { splitSentences } from "./chunker";
+import { CodeFences, headingIn, propertiesLength } from "./note-lines";
 
 /**
  * Paragraph-level citations: which paragraph of a note an answer used, and a link to exactly that
@@ -34,12 +35,9 @@ export function paragraphs(content: string): Paragraph[] {
 	const lines = content.split("\n");
 	const out: Paragraph[] = [];
 	let heading: string | null = null;
-	let i = 0;
-	if (/^---\r?$/.test(lines[0] ?? "")) {
-		const close = lines.findIndex((l, j) => j > 0 && /^---\r?$/.test(l));
-		if (close > 0) i = close + 1;
-	}
-	let fence: string | null = null;
+	// The first line after the properties.
+	let i = content.slice(0, propertiesLength(content)).split("\n").length - 1;
+	const fences = new CodeFences();
 	let cur: { start: number; lines: string[] } | null = null;
 	const flush = (end: number) => {
 		if (!cur) return;
@@ -51,20 +49,14 @@ export function paragraphs(content: string): Paragraph[] {
 	};
 	for (; i < lines.length; i++) {
 		const line = lines[i].replace(/\r$/, "");
-		const f = /^\s*(```|~~~)/.exec(line);
-		if (fence) {
-			if (f && f[1] === fence) fence = null;
-			continue;
-		}
-		if (f) {
+		if (fences.take(line)) {
 			flush(i - 1);
-			fence = f[1];
 			continue;
 		}
-		const h = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line);
+		const h = headingIn(line);
 		if (h) {
 			flush(i - 1);
-			heading = h[2].trim();
+			heading = h.text;
 			continue;
 		}
 		if (!line.trim() || /^\s*\|/.test(line) || /^\s*\^[A-Za-z0-9-]+\s*$/.test(line)) {
@@ -82,7 +74,7 @@ export function paragraphs(content: string): Paragraph[] {
 /** Markdown emphasis, quote marks and blockquote markers removed, whitespace collapsed, lower case. */
 export function plainText(s: string): string {
 	return s
-		.replace(/^\s*>\s?/gm, "")
+		.replace(/^[^\S\r\n]*>\s?/gm, "")
 		.replace(/\*\*|__|[*_`"“”]/g, "")
 		.replace(/\s+/g, " ")
 		.trim()
@@ -92,7 +84,7 @@ export function plainText(s: string): string {
 /** The answer's quoted spans of 20+ and sentences of 30+ characters, in the same plain form, for matching against note text. */
 export function quotable(answer: string): string[] {
 	const out: string[] = [];
-	for (const m of answer.matchAll(/["“]([^"”\n]{20,})["”]/g)) out.push(plainText(m[1]));
+	for (const m of answer.matchAll(/["“]([^"”\n]{20,2000})["”]/g)) out.push(plainText(m[1]));
 	for (const line of answer.split("\n")) {
 		const plain = plainText(line.replace(/^\s*(?:[-*+]|\d+\.)\s+/, ""));
 		for (const sentence of splitSentences(plain)) if (sentence.length >= 30) out.push(sentence);
@@ -128,7 +120,7 @@ export function matchPassages(answer: string, content: string, max = 3): Paragra
 	}
 	// Timestamps named in the answer, against transcript paragraphs.
 	const stamps = new Set<number>();
-	for (const m of answer.matchAll(/(^|[^\d:])(\d{1,2}:\d{2}(?::\d{2})?)(?![\d:])/g)) {
+	for (const m of answer.matchAll(/(^|[^\d:])(\d{1,2}:\d{2}(?::\d{2})?)(?!:?\d)/g)) {
 		const s = timestampSeconds(m[2]);
 		if (s !== null) stamps.add(s);
 	}
@@ -279,7 +271,7 @@ export function withPassages(answer: string, citations: Citation[], written: Set
 export function linkedTargets(answer: string): string[] {
 	const out: string[] = [];
 	const prose = answer.replace(/```[\s\S]*?```/g, "").replace(/`[^`\n]*`/g, "");
-	for (const m of prose.matchAll(/(!?)\[\[([^\]|#]+)(?:[#|][^\]]*)?\]\]/g)) {
+	for (const m of prose.matchAll(/(!?)\[\[([^\]|#]{1,500})(?:[#|][^\]]{0,500})?\]\]/g)) {
 		if (m[1] === "!") continue;
 		const t = m[2].trim();
 		if (t && !out.includes(t)) out.push(t);

@@ -1,4 +1,5 @@
 import { App, Modal, Setting } from "obsidian";
+import { localDate } from "./note-lines";
 import type { ProcessDailyOptions } from "./prompts";
 import type { TuneAdvice } from "./tune";
 import { t } from "./i18n";
@@ -152,7 +153,7 @@ export class ProcessDailyModal extends Modal {
 					if (v === "all") delete this.opts.since;
 					else {
 						const since = new Date(this.today.getTime() - Number(v) * 86_400_000);
-						this.opts.since = since.toISOString().slice(0, 10);
+						this.opts.since = localDate(since);
 					}
 				});
 			});

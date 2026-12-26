@@ -1,5 +1,6 @@
 import type { ChatRequest, ChatResponse, OllamaClient } from "../src/ollama";
 import type { ChatMessage, FileInfo, NoteInfo, NoteMetadata, ToolCall, VaultAccess } from "../src/types";
+import { byName, linkedFile, linksIn, type Names } from "./links";
 
 /** In-memory vault for tests and the end-to-end script. */
 export class FakeVault implements VaultAccess {
@@ -33,6 +34,8 @@ export class FakeVault implements VaultAccess {
 		let p = pathOrName.trim().replace(/^\[\[|\]\]$/g, "").replace(/^\/+/, "");
 		if (this.files.has(p)) return p;
 		if (!p.endsWith(".md") && this.files.has(p + ".md")) return p + ".md";
+		const linked = linkedFile(this.names(), p);
+		if (linked && this.files.has(linked)) return linked;
 		p = p.replace(/\.md$/, "").toLowerCase();
 		for (const path of this.files.keys()) {
 			const base = (path.split("/").pop() ?? "").replace(/\.md$/, "").toLowerCase();
@@ -70,6 +73,7 @@ export class FakeVault implements VaultAccess {
 	/** Register a non-markdown file; `data` is optional (the fake does not need real bytes). */
 	seedFile(path: string, size = 1000, mtime?: number, data?: ArrayBuffer): void {
 		this.attachments.set(path, { size, mtime: mtime ?? (this.clock += 1000), data });
+		this.rev++;
 	}
 
 	async readBinary(path: string): Promise<ArrayBuffer> {
@@ -102,10 +106,40 @@ export class FakeVault implements VaultAccess {
 	resolveFile(path: string): string | null {
 		const p = path.trim().replace(/^!?\[\[|\]\]$/g, "").replace(/^\/+/, "");
 		if (this.files.has(p) || this.attachments.has(p)) return p;
-		for (const other of this.attachments.keys()) {
-			if ((other.split("/").pop() ?? "") === p) return other;
-		}
-		return this.resolve(p);
+		return linkedFile(this.names(), p) ?? this.resolve(p);
+	}
+
+	fileAt(path: string): string | null {
+		const p = path.replace(/^\/+/, "");
+		if (this.files.has(p) || this.attachments.has(p)) return p;
+		return (this.names().get((p.split("/").pop() ?? p).toLowerCase()) ?? []).find((f) => f.toLowerCase() === p.toLowerCase()) ?? null;
+	}
+
+	/** Folders with nothing in them. */
+	readonly emptyFolders: string[] = [];
+	folderAt(path: string): string | null {
+		const lower = `${path.toLowerCase()}/`;
+		return [...this.files.keys(), ...this.attachments.keys(), ...this.emptyFolders.map((f) => `${f}/`)].find((p) => p.toLowerCase().startsWith(lower))?.slice(0, path.length) ?? null;
+	}
+
+	linkTarget(link: string, source: string): string | null {
+		return link.split("#")[0].trim() ? linkedFile(this.names(), link.trim(), source) : null;
+	}
+
+	linkCount(source: string, target: string): number {
+		return this.resolvedLinks().get(source)?.get(target) ?? 0;
+	}
+
+	hasOwnName(path: string, without: ReadonlySet<string>): boolean {
+		return (this.names().get((path.split("/").pop() ?? path).toLowerCase()) ?? []).every((f) => f === path || without.has(f));
+	}
+
+	/** Nothing is excluded here: the folders that are, are the business of `ObsidianVault` (tests/ui/vault.test.ts). */
+	leadsToHidden(): boolean {
+		return false;
+	}
+	linkedFromHidden(): boolean {
+		return false;
 	}
 
 	renamed: [string, string][] = [];
@@ -121,6 +155,7 @@ export class FakeVault implements VaultAccess {
 		} else if (att) {
 			this.attachments.delete(path);
 			this.attachments.set(newPath, att);
+			this.rev++;
 		} else throw new Error(`File not found: ${path}`);
 		this.renamed.push([path, newPath]);
 	}
@@ -138,11 +173,9 @@ export class FakeVault implements VaultAccess {
 		const tags = Array.from(new Set(Array.from(content.matchAll(/(^|\s)(#[\p{L}\p{N}_/-]+)/gu)).map((m) => m[2])));
 		const fm = content.match(/^---\n([\s\S]*?)\n---/);
 		const fmTags = fm?.[1].match(/^tags:\s*\[(.*)\]/m)?.[1].split(",").map((t) => "#" + t.trim()) ?? [];
-		const links = Array.from(content.matchAll(/\[\[([^\]|#]+)/g)).map((m) => m[1]);
-		const me = (path.split("/").pop() ?? "").replace(/\.md$/, "");
-		// A link may name the note bare ([[Sensors]]) or by path ([[Ideas/Sensors]]); the reverse map
-		// is keyed by the name a link ends in and rebuilt only after a write.
-		const backlinks = (this.linkers().get(me) ?? []).filter((other) => other !== path);
+		// Each target once, as Obsidian's layer lists them (tests/ui/vault.test.ts asks both the same).
+		const links = Array.from(new Set(Array.from(content.matchAll(/\[\[([^[\]|#\n]+?)(?=\\?[\]|#])/g)).map((m) => m[1])));
+		const backlinks = this.linkers().get(path)?.slice() ?? [];
 		const headings = Array.from(content.matchAll(/^(#{1,6}) (.+)$/gm)).map((m) => `${m[1]} ${m[2]}`);
 		// Simple properties only (key: value, key: [a, b]), which is all the tests and the benchmark vault use.
 		const frontmatter: Record<string, unknown> = {};
@@ -155,29 +188,51 @@ export class FakeVault implements VaultAccess {
 		return { tags: [...tags, ...fmTags], links, backlinks, headings, frontmatter };
 	}
 
-	private linkerMap: Map<string, string[]> | null = null;
-	private linkerStamp = -1;
-	/** Bumped on every change to a note, so the reverse-link map knows when it is stale. */
+	/** Bumped on every change to a file, so what is worked out from all of them is worked out again. */
 	private rev = 0;
+	private worked = new Map<string, { rev: number; value: unknown }>();
+	private once<T>(what: string, make: () => T): T {
+		const held = this.worked.get(what);
+		if (held?.rev === this.rev) return held.value as T;
+		const value = make();
+		this.worked.set(what, { rev: this.rev, value });
+		return value;
+	}
 
-	private linkers(): Map<string, string[]> {
-		if (!this.linkerMap || this.linkerStamp !== this.rev) {
-			const map = new Map<string, string[]>();
-			for (const [other, f] of this.files) {
-				const seen = new Set<string>();
-				for (const m of f.content.matchAll(/\[\[([^\]|#]+)(?=\||\]|#)/g)) {
-					const name = (m[1].split("/").pop() ?? m[1]).trim();
-					if (seen.has(name)) continue;
-					seen.add(name);
-					const list = map.get(name);
-					if (list) list.push(other);
-					else map.set(name, [other]);
+	private names(): Names {
+		return this.once("names", () => byName([...this.files.keys(), ...this.attachments.keys()]));
+	}
+
+	/** Of every note, which files it links to and how often. */
+	private resolvedLinks(): Map<string, Map<string, number>> {
+		return this.once("links", () => {
+			const out = new Map<string, Map<string, number>>();
+			for (const [source, f] of this.files) {
+				if (!f.content.includes("](") && !f.content.includes("[[")) continue;
+				const to = new Map<string, number>();
+				for (const { link } of linksIn(f.content)) {
+					const target = linkedFile(this.names(), link, source);
+					if (target) to.set(target, (to.get(target) ?? 0) + 1);
 				}
+				out.set(source, to);
 			}
-			this.linkerMap = map;
-			this.linkerStamp = this.rev;
-		}
-		return this.linkerMap;
+			return out;
+		});
+	}
+
+	/** Of every file, the notes that link to it. */
+	private linkers(): Map<string, string[]> {
+		return this.once("linkers", () => {
+			const out = new Map<string, string[]>();
+			for (const [source, targets] of this.resolvedLinks())
+				for (const target of targets.keys()) {
+					if (target === source) continue;
+					const list = out.get(target);
+					if (list) list.push(source);
+					else out.set(target, [source]);
+				}
+			return out;
+		});
 	}
 
 	getActiveNotePath(): string | null {
@@ -268,4 +323,12 @@ export class FakeOllama {
 	async version() {
 		return "0.0.0-fake";
 	}
+}
+
+/**
+ * The plugin without Obsidian: the methods of `cls` over `parts`, which stand for what `onload` would
+ * have made. For the whole plugin, as a person uses it, see `startPlugin` in tests/ui/app.ts.
+ */
+export function bare<C extends object, P extends object>(cls: { prototype: C }, parts: P): Omit<C, keyof P> & P {
+	return Object.assign(Object.create(cls.prototype) as C, parts);
 }

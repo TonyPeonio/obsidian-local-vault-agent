@@ -159,12 +159,13 @@ export function describeResult(call: ToolCall, result: string): string {
 			return m ? `${Math.round(Number(m[1]) / 1000)}k chars` : result.startsWith("(unchanged") ? "unchanged" : "";
 		}
 		case "find_in_note": {
-			const m = /^(\d+) match/.exec(result);
+			const m = /^(\d+) match/m.exec(result);
 			return m ? `${m[1]} match${m[1] === "1" ? "" : "es"}` : "no match";
 		}
 		case "grep_vault": {
-			const m = /^(\d+) matching lines? in (\d+) note/.exec(result);
-			return m ? `${m[1]} lines in ${m[2]} notes` : "no match";
+			// (A remark on the pattern can stand before the count.)
+			const m = /^(\d+) matching lines? in (\d+) note/m.exec(result);
+			return m ? `${m[1]} line${m[1] === "1" ? "" : "s"} in ${m[2]} note${m[2] === "1" ? "" : "s"}` : "no match";
 		}
 		case "list_sections": {
 			const m = /^(\d+) sections?/.exec(result);

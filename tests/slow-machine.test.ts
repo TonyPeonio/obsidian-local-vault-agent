@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { Modal, type App } from "obsidian";
+import type { App } from "obsidian";
+import { Modal } from "./obsidian-mock";
 import { Agent, PRE_SEARCH_LIMIT, buildSystemPrompt, fitsWindow, newConversation, preSearchLimit, type AgentConfig } from "../src/agent";
 import LocalVaultAgentPlugin from "../src/main";
 import type { ChatRequest, ChatResponse } from "../src/ollama";

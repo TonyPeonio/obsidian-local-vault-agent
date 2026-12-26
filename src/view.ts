@@ -1,6 +1,6 @@
 import { chatModelOptions } from "./model-picker";
 import { sameModel } from "./ollama";
-import { ItemView, MarkdownRenderer, Notice, WorkspaceLeaf, setIcon } from "obsidian";
+import { ItemView, MarkdownRenderer, Notice, WorkspaceLeaf, normalizePath, setIcon } from "obsidian";
 import type LocalVaultAgentPlugin from "./main";
 import { GROUNDING_PREFIX, QUESTION_CONTINUE_TEXT, QUESTION_FOLLOW_THROUGH_TEXT, isAgentLine, newConversation, ownWords, type Conversation } from "./agent";
 import { unattendedWrites } from "./approval";
@@ -17,6 +17,7 @@ import { addRelatedLabel, addableRelated, type RelatedProposal } from "./related
 import { HELP_TEXT, attachMentions, correctedCommand, matchNotes, namesInVault, parseSlash, unknownSlash, unknownSlashReply, unusedWords, unusedWordsReply, wordsAfter, type UnknownSlash } from "./mentions";
 import { MessageQueue, queuePreview, restoredDraft, withDraft, type QueuedMessage } from "./message-queue";
 import { conversationToMarkdown } from "./transcript";
+import { localDate } from "./note-lines";
 import { QuizSession, isNonAnswer, parseQuizRequest, questionMarkdown, renderReview, resultMarkdown, reviewNotePath, selectQuizNotes } from "./quiz";
 import { VoiceRecorder } from "./voice";
 import { t, type I18nKey } from "./i18n";
@@ -26,7 +27,9 @@ import { ScrollFollow } from "./scroll-follow";
 import { isSetupProblem } from "./setup";
 import { StreamRenderer, nextRenderDelay } from "./stream-blocks";
 import { describeCall, describePassage, describeResult, iconFor } from "./tool-cards";
-import { safeMarkdown } from "./safe-markdown";
+import { copyAsWritten, copyBlockAsWritten, markReply } from "./drawn-page";
+import { withoutModelText } from "./report";
+import { forDrawing } from "./safe-markdown";
 import { linkNoteTimestamps, modelTurn, playAt, turnNotes, type Timestamp } from "./timestamps";
 import { TurnProgress, formatDuration, formatTokens, phaseText, shouldNotify, summaryText } from "./turn-progress";
 import { stillApplied } from "./undo";
@@ -172,6 +175,8 @@ export class AgentView extends ItemView {
 		// A live region: screen readers announce new messages as they arrive. A reply that is being
 		// written is kept out of it (it changes several times a second) and read once when it is finished.
 		this.messagesEl = root.createDiv({ cls: "lva-messages", attr: { role: "log", "aria-live": "polite", "aria-label": t("view.messages") } });
+		this.messagesEl.addEventListener("copy", (e) => copyAsWritten(e, this.messagesEl));
+		this.messagesEl.addEventListener("click", copyBlockAsWritten);
 		this.announcerEl = root.createDiv({ cls: "lva-sr-only", attr: { role: "status", "aria-live": "polite" } });
 		// Scrolled up to read: new text stays below, and this button goes to it.
 		this.messagesEl.addEventListener(
@@ -1657,6 +1662,8 @@ export class AgentView extends ItemView {
 						this.scrollToBottom();
 					},
 					onAssistantStart: () => {
+						// The one before never came when the request is made again (the server failed, or refused `think`).
+						live.turn?.abandon();
 						live.turn = new TurnRenderer(this, this.messagesEl, this.plugin);
 						replies.push(live.turn);
 						tp.stepStart();
@@ -1727,14 +1734,16 @@ export class AgentView extends ItemView {
 			if (!lease.stopped) {
 				failed = true;
 				const message = (err as Error).message ?? String(err);
-				log.error(`Chat turn failed: ${message}`);
+				// The bubble says all of it; the log and the report go to others.
+				const reported = withoutModelText(message);
+				log.error(`Chat turn failed: ${reported}`);
 				const errEl = this.messagesEl.createDiv({ cls: "lva-msg lva-error", attr: { role: "alert" } });
 				errEl.createDiv({ cls: "lva-bubble", text: message });
 				const row = errEl.createDiv({ cls: "lva-fixes" });
 				// No server, or no such model: that is mended in the checklist, not by a bug report.
 				if (isSetupProblem(message)) row.createEl("button", { cls: "lva-chip mod-cta", text: t("view.welcome.setup") }).addEventListener("click", () => this.plugin.openSetup());
 				const report = row.createEl("button", { cls: "lva-chip", text: t("view.report") });
-				report.addEventListener("click", () => this.plugin.reportProblem(message));
+				report.addEventListener("click", () => this.plugin.reportProblem(reported));
 			}
 			this.offerPartialUndo(made);
 		} finally {
@@ -1746,9 +1755,9 @@ export class AgentView extends ItemView {
 			const left = asked !== null && asked !== this.conversation;
 			// Nothing is left to stop.
 			shown.enough?.remove();
+			// What was being drawn when the turn was stopped or failed is left as it is, not as if it were still coming.
+			live.turn?.abandon();
 			if (lease.stopped) {
-				// What was being drawn when Stop was pressed is left as it is, not as if it were still coming.
-				live.turn?.abandon();
 				this.offerPartialUndo(made);
 				if (!left) this.messagesEl.createDiv({ cls: "lva-msg lva-note", text: t("view.stopped") });
 			}
@@ -2016,14 +2025,16 @@ export class AgentView extends ItemView {
 			this.updateStatus("Writing quiz questions…");
 			// Without the lectures whose notes are in an excluded folder: the quiz reads its notes through the vault, which refuses those.
 			const lc = this.plugin.lecturesForAgent();
-			let paths = selectQuizNotes(this.plugin.vault.listNotes(), req, lc?.lectures() ?? []);
+			// "Everything since Monday" is not what was missed in the last quiz.
+			const reviews = `${normalizePath(this.plugin.settings.quizReviewFolder)}/`;
+			let paths = selectQuizNotes(this.plugin.vault.listNotes().filter((n) => req.topic || !n.path.startsWith(reviews)), req, lc?.lectures() ?? []);
 			if (paths.length === 0 && req.topic) {
 				const hits = await this.plugin.hybridSearch(req.topic, 10);
 				if (lease.stopped) return;
 				const since = req.since ?? "0000-00-00";
 				paths = hits.map((h) => h.path).filter((p) => {
 					const n = this.plugin.vault.listNotes().find((x) => x.path === p);
-					const date = /(\d{4}-\d{2}-\d{2})/.exec(p)?.[1] ?? (n ? new Date(n.mtime).toISOString().slice(0, 10) : "");
+					const date = /(\d{4}-\d{2}-\d{2})/.exec(p)?.[1] ?? (n ? localDate(new Date(n.mtime)) : "");
 					return date >= since;
 				});
 			}
@@ -2142,9 +2153,11 @@ export class AgentView extends ItemView {
 		const missed = quiz.missed();
 		const lines = [lastResult, lastResult ? "" : "", `**Quiz over: ${quiz.score()}.**`].filter((l, i) => l || i > 0);
 		if (missed.length) {
-			const path = reviewNotePath(this.plugin.settings.quizReviewFolder, quiz.topic);
+			const wanted = reviewNotePath(this.plugin.settings.quizReviewFolder, quiz.topic);
+			// On most systems "optics" and "Optics" are one file: the note that is there is added to.
+			const path = this.plugin.vault.exists(wanted) ? wanted : (this.plugin.vault.listNotes().find((n) => n.path.toLowerCase() === wanted.toLowerCase())?.path ?? wanted);
 			const existing = this.plugin.vault.exists(path) ? await this.plugin.vault.read(path) : null;
-			const after = renderReview(existing, quiz.topic, new Date().toISOString().slice(0, 10), missed);
+			const after = renderReview(existing, quiz.topic, localDate(new Date()), missed);
 			const written = await this.plugin.writeWithApproval(
 				{ tool: existing === null ? "create_note" : "append_to_note", path, before: existing ?? "", after, summary: `Add ${missed.length} missed question${missed.length === 1 ? "" : "s"} to ${path}` },
 				this.conversation.id ?? "plugin",
@@ -2192,8 +2205,11 @@ export class AgentView extends ItemView {
 	async renderMarkdown(markdown: string, el: HTMLElement): Promise<void> {
 		el.empty();
 		// Everything the chat draws goes through here, a reply still streaming and a chat saved by an
-		// earlier version included: none of it may load a remote image or frame (see safe-markdown.ts).
-		await MarkdownRenderer.render(this.app, safeMarkdown(markdown), el, this.plugin.vault.getActiveNotePath() ?? "", this);
+		// earlier version included: none of it may load a remote image or frame, or be run by another
+		// plugin (see safe-markdown.ts).
+		// The page Obsidian makes of it is looked at once more (see drawn-page.ts).
+		markReply(el);
+		await MarkdownRenderer.render(this.app, forDrawing(markdown), el, this.plugin.vault.getActiveNotePath() ?? "", this);
 		el.querySelectorAll<HTMLAnchorElement>("a.internal-link").forEach((a) => {
 			a.addEventListener("click", (e) => {
 				e.preventDefault();
@@ -2203,12 +2219,12 @@ export class AgentView extends ItemView {
 		});
 	}
 
-	/** Puts `text` at the cursor (over the selection) of the note the user was last in; the chat has the focus when this is clicked. */
 	/** An answer as a new note, with the question it answers. */
 	saveAnswer(question: string, answer: string): Promise<void> {
 		return this.plugin.saveAnswer(question, answer, this.chatId, this.conversation.messages.length);
 	}
 
+	/** Puts `text` at the cursor (over the selection) of the note the user was last in; the chat has the focus when this is clicked. */
 	insertAtCursor(text: string): void {
 		const view = this.plugin.activeEditorView();
 		if (!view) {
@@ -2388,8 +2404,9 @@ class TurnRenderer {
 	}
 
 	/**
-	 * The turn was stopped while this reply was being drawn: show the text that had arrived without
-	 * the "still writing" cursor, and mark tool calls that never answered as stopped instead of running.
+	 * This reply will not be finished (the turn was stopped or failed): show the text that had arrived
+	 * without the "still writing" cursor, and mark tool calls that never answered as stopped instead of
+	 * running. Changes nothing of a finished reply.
 	 */
 	abandon(): void {
 		this.drawThinking();
@@ -2406,6 +2423,7 @@ class TurnRenderer {
 			card.addClass("lva-tool-unfinished");
 			card.querySelector(".lva-tool-args")?.setText(t("view.tool.stopped"));
 		}
+		if (!this.root.firstChild) this.root.remove();
 	}
 
 	/** Adds an "Undo" button to the tool card whose write produced `change`. */

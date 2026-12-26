@@ -18,6 +18,7 @@ import {
 } from "../src/gardener";
 import { orphanModelPrompt } from "../src/orphan-homes";
 import { FakeVault } from "./fakes";
+import { each } from "./random";
 
 function vaultWithProblems(): FakeVault {
 	const v = new FakeVault({
@@ -39,7 +40,7 @@ const OPTS = { dailyFolder: "Daily", inboxHeading: "Capture", exclude: (p: strin
 describe("gardenVault", () => {
 	it("finds broken links, orphans, unlinked mentions, stubs and full inboxes", async () => {
 		const vault = vaultWithProblems();
-		const r = await gardenVault(vault, { ...OPTS, now: new Date("2026-11-07T12:00:00Z") });
+		const r = await gardenVault(vault, { ...OPTS, now: new Date(2026, 10, 7, 12) });
 		expect(r.generated).toBe("2026-11-07");
 		expect(r.notes).toBe(7);
 		expect(r.broken).toEqual([{ path: "Projects/Chess Robot.md", target: "Ideas/Nope" }]);
@@ -277,11 +278,203 @@ describe("duplicates", () => {
 		const r = await gardenVault(vault, {});
 		const plan = (await planGardenAction(vault, "remove-copies", r))!;
 		expect(plan.skipped).toEqual([]);
-		expect(plan.changes.map((c) => `${c.tool} ${c.path}`)).toEqual(["edit_note Work/Project.md", "delete_file Work/Tools/PeptideStubMover.md", "delete_file Work/Tools/GenKIC.md"]);
-		// The copy that is itself going is not edited first; the note that stays is untouched.
+		expect(plan.changes.map((c) => `${c.tool} ${c.path}`)).toEqual(["edit_note Work/Project.md", "delete_file Work/Tools/GenKIC.md", "delete_file Work/Tools/PeptideStubMover.md"]);
+		// The copy that is itself going is not edited but goes before the one it links to; the note that stays is untouched.
 		expect(plan.changes[0].after).toContain("Old links: [[Work/Rosetta Tools/GenKIC]] and [[Work/Rosetta Tools/PeptideStubMover|the stub mover]].");
-		expect(plan.changes[1]).toMatchObject({ after: "", summary: "Delete Work/Tools/PeptideStubMover.md (identical to Work/Rosetta Tools/PeptideStubMover.md; moved to the trash)" });
+		expect(plan.changes[2]).toMatchObject({ after: "", summary: "Delete Work/Tools/PeptideStubMover.md (identical to Work/Rosetta Tools/PeptideStubMover.md; moved to the trash)" });
 	});
+
+	it("moves a link to the copy however it is written; a link to another note stays as it is", async () => {
+		const plan = async (link: string, notes: Record<string, string> = {}, a = "Gantry.md", b = "Old/Gantry copy.md", source = "Log/Day.md") => {
+			const vault = new FakeVault({ [a]: "same text", [b]: "same text", [source]: `before ${link} after`, ...notes });
+			const p = await planCopyRemoval(vault, [{ a, b, score: 1, identical: true }]);
+			const text = p.changes.find((c) => c.path === source)?.after ?? `before ${link} after`;
+			return { link: text.slice(7, -6), removed: p.changes.some((c) => c.tool === "delete_file"), skipped: p.skipped };
+		};
+		for (const [was, now] of [
+			["[[Old/Gantry copy]]", "[[Gantry]]"],
+			["[[Gantry copy]]", "[[Gantry]]"],
+			["[[gantry copy.md]]", "[[Gantry]]"],
+			["![[Gantry copy#Belt|the belt]]", "![[Gantry#Belt|the belt]]"],
+			["[[../Old/Gantry copy|x]]", "[[Gantry|x]]"],
+			["[words](../Old/Gantry%20copy.md)", "[words](Gantry.md)"],
+			["[words](<Old/Gantry copy.md>)", "[words](<Gantry.md>)"],
+			["[words](Old/Gantry%20copy.md#Belt)", "[words](Gantry.md#Belt)"],
+			["[[Gantry copy]] and [[Gantry copy|again]]", "[[Gantry]] and [[Gantry|again]]"],
+			["[[Gantry copy]], not [[Gantry copy 2]] or [[Belt]] or [x](https://example.org/Old/Gantry%20copy.md)", "[[Gantry]], not [[Gantry copy 2]] or [[Belt]] or [x](https://example.org/Old/Gantry%20copy.md)"],
+		]) expect(await plan(was), was).toEqual({ link: now, removed: true, skipped: [] });
+		// The short name of the note that stays is used only where it leads there; brackets in a name are written so that the link holds.
+		expect((await plan("[[Copy]]", {}, "B/Gantry (1).md", "Copy.md")).link).toBe("[[Gantry (1)]]");
+		expect((await plan("[x](Copy.md)", {}, "B/Gantry (1).md", "Copy.md")).link).toBe("[x](Gantry%20%281%29.md)");
+		expect((await plan("[[Copy]]", { "A/Gantry.md": "another" }, "Z/Gantry.md", "Copy.md")).link).toMatch(/^\[\[(Z\/)?Gantry\]\]$/);
+		// Two notes of one name: the short name leads to the one that is left.
+		expect(await plan("[[Gantry]]", {}, "Gantry.md", "Old/Gantry.md")).toEqual({ link: "[[Gantry]]", removed: true, skipped: [] });
+	});
+
+	it("keeps a copy when a note links to it in a way that cannot be changed", async () => {
+		const vault = new FakeVault({ "Gantry.md": "same text", "Gantry copy.md": "same text", "Day.md": "no link that can be seen" });
+		vault.getMetadata = () => ({ tags: [], links: [], backlinks: ["Day.md"], headings: [], frontmatter: {} });
+		const plan = await planCopyRemoval(vault, [{ a: "Gantry.md", b: "Gantry copy.md", score: 1, identical: true }]);
+		expect(plan.changes).toEqual([]);
+		expect(plan.skipped).toEqual(["[[Gantry copy]]: kept, because [[Day]] links to it in a way that could not be changed here"]);
+	});
+
+	it("two index notes are no copies when their links are written with signs for letters and lead to other notes", async () => {
+		const index = (link: string) => `# Index\n\n${"What there is to do in this one, in the order it has to be done. ".repeat(3)}\n\nSee ${link} for all of it.\n`;
+		const files = (link: string) => ({ "Haus/Index.md": index(link), "Boot/Index.md": index(link), "Haus/Übersicht.md": "Dach und Keller\n", "Boot/Übersicht.md": "Mast und Segel\n" });
+		for (const link of ["[Übersicht](%C3%9Cbersicht.md)", "[Übersicht](<Übersicht.md>)", "[Übersicht](%C3%9Cbersicht.md#Teil%20eins)"]) {
+			const vault = new FakeVault(files(link));
+			vault.linkTarget = (l, from) => (/^Übersicht(\.md)?$/.test(l) ? `${from.split("/")[0]}/Übersicht.md` : null);
+			expect((await gardenVault(vault)).duplicates.filter((d) => d.identical), link).toEqual([]);
+		}
+		// One that is written wrong is looked for as it stands.
+		const odd = new FakeVault(files("[a](100%.md)"));
+		const asked: string[] = [];
+		odd.linkTarget = (l) => (asked.push(l), null);
+		expect((await gardenVault(odd)).duplicates).toHaveLength(1);
+		expect(new Set(asked)).toEqual(new Set(["100%.md"]));
+	});
+
+	it("notes of two projects are no copies when the index they lead to is another one: by its properties, or by where its own links lead", async () => {
+		const project = (name: string, index: string, client = "Client") => ({
+			[`${name}/Index.md`]: `---\nproject: ${index}\n---\n# Index\n\nEverything about this project starts here, whoever is new reads it from top to bottom.\n\n- [[${name}/Tasks]]\n- [[${name}/Client]]\n`,
+			[`${name}/Tasks.md`]: `# Tasks\n\nBack to [[${name}/Index]].\nAsk for the drawings before anything is ordered, and for the plan of the pipes before the first wall is touched.\n`,
+			[`${name}/Client.md`]: `${client} wants everything in writing, and twice, because the last builder kept no record of anything.\n`,
+		});
+		const copies = async (notes: Record<string, string>) => (await gardenVault(new FakeVault(notes))).duplicates.filter((d) => d.identical).map((d) => [d.a, d.b].sort().join(" = ")).sort();
+		expect(await copies({ ...project("Alpha", "Alpha"), ...project("Beta", "Beta") })).toEqual(["Alpha/Client.md = Beta/Client.md"]);
+		expect(await copies({ ...project("Alpha", "x"), ...project("Beta", "x", "Somebody else") })).toEqual([]);
+		// The whole folder was copied: every note of it is one.
+		expect(await copies({ ...project("Alpha", "x"), ...project("Beta", "x") })).toEqual(["Client", "Index", "Tasks"].map((n) => `Alpha/${n}.md = Beta/${n}.md`));
+	});
+
+	it("a note whose property links lead to notes that differ is no exact copy, one whose links lead to the same is", async () => {
+		const project = (name: string, about: string, target = `${name}/Index`) => ({
+			[`${name}/Tasks.md`]: `---\nup: "[[${target}]]"\n---\nAsk for the drawings before anything is ordered, and for the plan of the pipes before the first wall is touched.\n`,
+			[`${name}/Index.md`]: `${about}\n`,
+		});
+		const kinds = async (notes: Record<string, string>) => (await gardenVault(new FakeVault(notes))).duplicates.filter((d) => /Tasks/.test(d.a)).map((d) => d.identical);
+		expect(await kinds({ ...project("Alpha", "The house by the lake."), ...project("Beta", "The barn on the hill.") })).toEqual([false]);
+		expect(await kinds({ ...project("Alpha", "The house by the lake."), ...project("Beta", "The house by the lake.") })).toEqual([true]);
+		expect(await kinds({ ...project("Alpha", "The house by the lake."), ...project("Beta", "The barn on the hill.", "Alpha/Index") })).toEqual([true]);
+		// Over a note between them as well: Plan leads to Tasks, and the property of Tasks to the index.
+		const plan = (name: string) => ({ [`${name}/Plan.md`]: `What has to be done this month, and by whom, stands in the note on the tasks, not here.\n[[${name}/Tasks]]\n` });
+		const plans = async (notes: Record<string, string>) => (await gardenVault(new FakeVault(notes))).duplicates.filter((d) => /Plan/.test(d.a)).map((d) => d.identical);
+		expect(await plans({ ...plan("Alpha"), ...plan("Beta"), ...project("Alpha", "The house by the lake."), ...project("Beta", "The barn on the hill.") })).not.toContain(true);
+		expect(await plans({ ...plan("Alpha"), ...plan("Beta"), ...project("Alpha", "The house by the lake."), ...project("Beta", "The house by the lake.") })).toEqual([true]);
+	});
+
+	it("the links of two properties are not taken for each other: whose homework it is stands in one, what it is near in the other", async () => {
+		const homes = { "Math/Index.md": "What the maths course is about, week for week.", "Physics/Index.md": "What the physics course is about, with the rules of the laboratory.", "Math copy/Index.md": "What the maths course is about, week for week." };
+		const work = (properties: string) => `---\n${properties}\n---\nRead the script once more, redo the last two sheets, sleep well and bring the student card along.\n`;
+		const removed = async (one: string, other: string, folder = "Physics") => {
+			const vault = new FakeVault({ ...homes, "Math/Homework.md": work(one), [`${folder}/Homework.md`]: work(other) });
+			const { duplicates } = await gardenVault(vault);
+			return (await planCopyRemoval(vault, duplicates)).changes.filter((c) => c.tool === "delete_file").map((c) => c.path).filter((p) => /Homework/.test(p));
+		};
+		const [math, physics, copy] = ["[[Math/Index]]", "[[Physics/Index]]", "[[Math copy/Index]]"];
+		const both = `related:\n  - "${math}"\n  - "${physics}"`;
+		expect(await removed(`up: "${math}"\n${both}`, `up: "${physics}"\n${both}`)).toEqual([]);
+		expect(await removed(`course: "${math}"\nsee also: "${physics}"`, `course: "${physics}"\nsee also: "${math}"`)).toEqual([]);
+		expect(await removed(`related: ["${math}", "${physics}"]\nup: "${math}"`, `related: ["${math}", "${physics}"]\nup: "${physics}"`)).toEqual([]);
+		// In the same property, in another order and in a copied folder too, they are copies.
+		expect(await removed(`up: "${math}"\n${both}`, `related:\n- "${math}"\n- "${physics}"\nup: "${math}"`)).toHaveLength(1);
+		expect(await removed(`up: "${math}"\n${both}`, `up: "${copy}"\nrelated:\n  - "${copy}"\n  - "${physics}"`, "Math copy")).toHaveLength(1);
+	});
+
+	it("a note with a link into an excluded folder is no exact copy: nobody can say here where the link leads", async () => {
+		const text = "Ask for the drawings before anything is ordered, and for the plan of the pipes before the first wall. [[Secret]]\n";
+		const vault = new FakeVault({ "A/Tasks.md": text, "B/Tasks.md": text });
+		expect((await gardenVault(vault)).duplicates.map((d) => d.identical)).toEqual([true]);
+		vault.leadsToHidden = (link?: string) => link === "Secret";
+		expect((await gardenVault(vault)).duplicates.map((d) => d.identical)).not.toContain(true);
+	});
+
+	it("a long row of notes that lead to one another is compared in a moment, also when only the last ones differ", async () => {
+		const row = (folder: string, last: string) => Object.fromEntries(Array.from({ length: 250 }, (_, i) => [`${folder}/L${i}.md`, `# Lecture\n\nWhat was said in lecture ${i} of this course, with the questions that came at the end of the hour.\nNext: [[${folder}/L${i + 1}]]\n`]).concat([[`${folder}/L250.md`, last]]));
+		const started = performance.now();
+		const report = await gardenVault(new FakeVault({ ...row("A", "The exam is on Monday, bring a pencil, and something to eat for the break after the first ninety minutes."), ...row("B", "The exam is on Friday, bring a pencil, and something to eat for the break after the first ninety minutes.") }));
+		expect(report.duplicates.filter((d) => d.identical)).toEqual([]);
+		expect(performance.now() - started).toBeLessThan(5000);
+	});
+
+	it("a copied journal whose days lead to the day before and after is gone through once, whichever day was changed since", async () => {
+		const n = 300;
+		const days = (folder: string, changed = -1) =>
+			Object.fromEntries(Array.from({ length: n }, (_, i) => [`${folder}/Day ${i}x.md`, `Day ${i} was a day like any other, with a walk in the morning and${i === changed ? " no" : ""} work in the afternoon.\n[[${folder}/Day ${i - 1}x]] [[${folder}/Day ${i + 1}x]]\n`]));
+		for (const changed of [-1, 0, 150, n - 1]) {
+			const vault = new FakeVault({ ...days("Journal"), ...days("Backup/Journal", changed) });
+			let asked = 0;
+			const target = vault.linkTarget.bind(vault);
+			vault.linkTarget = (l, from) => (asked++, target(l, from));
+			const identical = (await gardenVault(vault)).duplicates.filter((d) => d.identical).length;
+			// Each day leads to the changed one, over the days between.
+			expect(identical > 0, String(changed)).toBe(changed < 0);
+			expect(asked, String(changed)).toBeLessThan(n * 40);
+		}
+	});
+
+	it("two people whose notes look the same do not keep the copy of a meeting with both from being one", async () => {
+		for (const text of ["", "# Notes\n"]) {
+			const club = (folder: string) => ({
+				[`${folder}/Meeting.md`]: `---\npeople:\n  - "[[${folder}/Anna]]"\n  - "[[${folder}/Bernd]]"\n---\nWe spoke about the summer party, who brings the tables, and who asks for the key of the hall.\n`,
+				[`${folder}/Anna.md`]: `---\nphone: 1\n---\n${text}`,
+				[`${folder}/Bernd.md`]: `---\nphone: 2\n---\n${text}`,
+			});
+			const report = await gardenVault(new FakeVault({ ...club("Club"), ...club("Backup/Club") }));
+			expect(report.duplicates.map((d) => [d.a, d.b, d.identical])).toEqual([["Club/Meeting.md", "Backup/Club/Meeting.md", true]]);
+		}
+	});
+
+	it("finds exactly the copies in made-up vaults: notes with one text whose links lead to one note or again to copies", () =>
+		each(200, async (r) => {
+			const names = Array.from({ length: 2 + r.below(7) }, (_, i) => `Note ${String.fromCharCode(97 + i)}`);
+			const links = new Map(names.map((name) => [name, r.many(0, 3, () => r.pick(names))]));
+			const notes = new Map<string, { text: string; to: string[] }>();
+			for (const folder of ["One", "Two"])
+				for (const name of names) {
+					// Most links lead to the note of the own folder, and few notes were changed.
+					const to = links.get(name)!.map((l) => `${!r.chance(10) ? folder : folder === "One" ? "Two" : "One"}/${l}.md`);
+					notes.set(`${folder}/${name}.md`, { to, text: `${name} says something of its own that takes a line or two to be more than a stub of a note${folder === "Two" && r.chance(8) ? ", and was changed" : ""}.` });
+				}
+			// Said anew and slowly: all pairs with one text are copies, until one is left out because a link leads to two that are none.
+			const copies = new Set<string>();
+			for (const [x, a] of notes) for (const [y, b] of notes) if (x !== y && a.text === b.text) copies.add(`${x} = ${y}`);
+			for (let before = -1; before !== copies.size; ) {
+				before = copies.size;
+				for (const pair of [...copies]) {
+					const [x, y] = pair.split(" = ").map((p) => notes.get(p)!);
+					if (!x.to.every((to, i) => to === y.to[i] || copies.has(`${to} = ${y.to[i]}`))) copies.delete(pair);
+				}
+			}
+			const vault = new FakeVault(Object.fromEntries(Array.from(notes, ([path, n]) => [path, `${n.text}\n${n.to.map((l) => `- [[${l.replace(/\.md$/, "")}]]`).join("\n")}\n`])));
+			const found = (await gardenVault(vault)).duplicates.filter((d) => d.identical).map((d) => [d.a, d.b].sort().join(" = "));
+			expect(found.sort()).toEqual([...copies].filter((pair) => pair.startsWith("One")).sort());
+		}));
+
+	it("a copied folder whose notes all link back to a long index takes no longer than one without", async () => {
+		const folder = (back: string) => {
+			const files: Record<string, string> = {};
+			const n = 1500;
+			for (const dir of ["Work", "Work 2"]) {
+				files[`${dir}/Index.md`] = Array.from({ length: n }, (_, i) => `- [[${dir}/Note ${i}|Note ${i}]]: what it is about, in a few words of its own`).join("\n");
+				files[`${dir}/Short.md`] = "short\n";
+				for (let i = 0; i < n; i++) files[`${dir}/Note ${i}.md`] = `Note ${i} says something of its own that takes a line or two to be more than a stub of a note. [[${dir}/${back}]]\n`;
+			}
+			return new FakeVault(files);
+		};
+		const time = async (back: string) => {
+			const vault = folder(back);
+			vault.linkTarget = (l) => `${l}.md`;
+			const start = performance.now();
+			const found = (await gardenVault(vault)).duplicates.filter((d) => d.identical).length;
+			return { found, ms: performance.now() - start };
+		};
+		const [short, long] = [await time("Short"), await time("Index")];
+		// (The report lists the first 20.)
+		expect([short.found, long.found]).toEqual([20, 20]);
+		expect(long.ms).toBeLessThan(short.ms * 2 + 400);
+	}, 30_000);
 
 	it("skips a pair that is no longer identical or no longer there", async () => {
 		const vault = vaultWithCopies();

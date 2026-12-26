@@ -26,7 +26,7 @@ import { CHAT_CAP, GARDEN_SECTIONS, capReport, planCopyRemoval, type DuplicatePa
 import LocalVaultAgentPlugin from "../src/main";
 import { UndoStack } from "../src/undo";
 import type { AgentView } from "../src/view";
-import { FakeVault } from "./fakes";
+import { bare, FakeVault } from "./fakes";
 
 /**
  * The defects a second review found in the learning of /garden before it was released, one group
@@ -40,7 +40,7 @@ function report(over: Partial<GardenReport> = {}): GardenReport {
 }
 
 /** A vault in which no link resolves: nothing is learned from it, only the report is ordered and cut. */
-const noLinks: LinkSource = { getMetadata: () => ({ links: [] }), resolve: () => null, resolveFile: () => null };
+const noLinks: LinkSource = { getMetadata: () => ({ links: [] }), fileAt: () => null, linkTarget: () => null };
 
 const repointFinding = (path: string, from: string, to: string): Finding => ({ key: repointKey({ path, target: from }, to), label: `${path}: ${from} → ${to}`, section: "broken", note: path, from, to });
 
@@ -247,7 +247,7 @@ describe("an approved repoint that is undone", () => {
 				return true;
 			},
 		} as unknown as AgentView;
-		const p = Object.assign(Object.create(LocalVaultAgentPlugin.prototype) as LocalVaultAgentPlugin, {
+		const p = bare(LocalVaultAgentPlugin, {
 			// Auto-approve stands for "Approve all" on the batch.
 			settings: { gardenLearning: learning, semanticSearch: false, conventionsNote: "", dailyInboxHeading: "Capture", excludedFolders: [], autoApproveEdits: true },
 			index: { ready: false },

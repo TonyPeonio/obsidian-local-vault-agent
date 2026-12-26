@@ -9,23 +9,88 @@ import type { Passage } from "./types";
  * scored by `npm run bench:retrieval`.
  */
 
-/** A light stemmer: plural forms only, so "sensors" finds "sensor" without the damage a full stemmer does to names and code. */
+/** Words whose one form no rule makes from the other. What French writes "matrice" and "indice" is the same word. */
+const IRREGULAR: Record<string, string> = {
+	children: "child", men: "man", women: "woman", mice: "mouse", feet: "foot", teeth: "tooth", geese: "goose",
+	knives: "knife", wolves: "wolf", shelves: "shelf", halves: "half", loaves: "loaf", thieves: "thief", calves: "calf",
+	indices: "index", indice: "index", matrices: "matrix", matrice: "matrix", vertices: "vertex", vertice: "vertex", appendices: "appendix", appendice: "appendix",
+	helices: "helix", helice: "helix", vortices: "vortex", codices: "codex", cortices: "cortex",
+	criteria: "criterion", phenomena: "phenomenon", quizzes: "quiz", axis: "axe", theses: "thesis",
+	// ("Carrie" and "Eddie" are names, see NOT_IN_Y.)
+	carries: "carry", eddies: "eddy",
+};
+const list = (words: string) => new Set(words.split(" "));
+/** Words in "s" that are no plural, but may have one in "es". */
+const SINGULAR = list("lens canvas alias bias atlas gas chaos iris news series species always perhaps whereas status virus bus campus bonus focus census corpus octopus genius radius chorus circus plus minus surplus cactus apparatus sinus nexus walrus thesis platypus hippopotamus abacus crocus citrus fetus uterus consensus caucus hiatus prospectus eucalyptus lotus syllabus terminus stimulus nucleus");
+/** Small words in "s" that would become another word: French "mais" (but) and "mai" (May). Apart from the others: "danse" (dance) is not "dans" (in). */
+const SMALL = list("thus mais mois fois puis jamais depuis dans sans sous vers tous nous vous etwas");
+/** Names in "ie" that are not the word in "y": "Julie" is not "July". */
+const NOT_IN_Y = list("marie julie carrie eddie rosie");
+
+/**
+ * The form a word is indexed and looked for by. The singular and the plural have the same one, and
+ * nothing else is promised of it: it need not be a word ("cache" and "caches" are "cach"), so
+ * nobody is to be shown it (see `wordForms`). Endings only one of the two could have are not guessed at:
+ * "-ches" is the plural of "-ch" and of "-che" ("branches", "caches", French "fiches"), so both
+ * lose the "e", and no list of words is needed for that in any language. Only plurals, without the damage a full
+ * stemmer does to names and code.
+ */
 export function stem(token: string): string {
-	if (token.length <= 3 || /[^a-z]/.test(token)) return token;
-	if (token.endsWith("ies") && token.length > 4) return token.slice(0, -3) + "y";
-	if (token.endsWith("sses")) return token.slice(0, -2);
-	if (token.endsWith("s") && !/(ss|us|is)$/.test(token)) return token.slice(0, -1);
-	return token;
+	// Of "chess-robots" and "user_ids" the last word is in the plural.
+	const joint = Math.max(token.lastIndexOf("-"), token.lastIndexOf("_"), token.lastIndexOf("#"));
+	if (joint >= 0) {
+		const last = token.slice(joint + 1);
+		return token.slice(0, joint + 1) + (/^(?:id|in|on|up|by)s$/.test(last) ? last.slice(0, -1) : stem(last));
+	}
+	if (Object.hasOwn(IRREGULAR, token)) return IRREGULAR[token];
+	if (token.length <= 3 || /[^a-zß-ÿœ]/.test(token) || SINGULAR.has(token) || SMALL.has(token)) return token;
+	// "analysis" and "analyses" (and "analyse"), "hypothesis", "crisis", "synopsis".
+	if (/(?:[yop]s|cris|oas|phas|enes|.thes)is$/.test(token)) return `${token.slice(0, -2)}e`;
+	const one = token.endsWith("s") && !token.endsWith("ss") ? token.slice(0, -1) : token;
+	// "bodies" and "body", "movies" and "movie".
+	if (/^..+ie$/.test(one)) return NOT_IN_Y.has(one) ? one : `${one.slice(0, -2)}y`;
+	const short = one.slice(0, -1);
+	if (one.endsWith("e") && short.length > 2 && (/(?:ss|x|zz|tz|sh|ch|o)$/.test(short) || SINGULAR.has(short))) return short;
+	return one;
 }
 
-/** The index terms of a text: lower-cased words and numbers, plural-stemmed. */
+/** The words a word is put together from with "-", "_" or "#": "chess-robot" has a note about robots too. None for a date or a number. */
+function partsOf(token: string): string[] {
+	const parts = token.split(/[-_#]+/);
+	return parts.length > 1 && /\p{L}/u.test(token) ? parts.filter((p) => p.length > 1) : [];
+}
+
+/** The index terms of a text: lower-cased words and numbers in the form `stem` gives them, and beside a word with a hyphen the words it is made of. */
 export function lexTokens(text: string): string[] {
-	return tokenize(text).map(stem);
+	return tokenize(text).flatMap((t) => [t, ...partsOf(t)]).map(stem);
 }
 
-/** The terms a question is searched by: stop words dropped, stemmed, each once. */
+/** The words of a text by the form the index has them in, each as it is first written there (in small letters). */
+export function wordForms(text: string): Map<string, string> {
+	const out = new Map<string, string>();
+	for (const t of tokenize(text)) for (const w of [t, ...partsOf(t)]) if (!out.has(stem(w))) out.set(stem(w), w);
+	return out;
+}
+
+/** The terms a question is searched by: stop words dropped, in the form `stem` gives them, each once. */
 export function lexQueryTerms(query: string): string[] {
 	return Array.from(new Set(queryTerms(query).map(stem)));
+}
+
+/**
+ * Whether a text with these words (`lexTokens`) has a word of a question, in the form
+ * `lexQueryTerms` yields it: "chess-robot" also when it writes "chess robot".
+ */
+export function hasTerm(words: Set<string>, term: string): boolean {
+	if (words.has(term)) return true;
+	const parts = allParts(term);
+	return parts !== null && parts.every((p) => words.has(p));
+}
+
+/** The words that together say the same as one made of them, small ones too: "in" and "law" of "in-law". Null when they do not: "mail" is less than "e-mail". */
+function allParts(term: string): string[] | null {
+	const parts = partsOf(term);
+	return parts.length > 1 && parts.length === term.split(/[-_#]+/).length ? parts.map(stem) : null;
 }
 
 /**
@@ -38,7 +103,15 @@ const FILLER = new Set([
 	"he", "she", "his", "her", "there", "here", "today", "now", "hello", "hi", "hey", "thank", "thanks", "please", "tell", "show",
 	"give", "help", "know", "think", "want", "need", "get", "make", "go", "doing", "done", "been", "being", "am", "im", "if", "so",
 	"but", "just", "very", "well", "ok", "okay", "good", "fine", "yes", "no", "don", "doesn", "isn", "ll", "re", "ve",
-]);
+].map(stem));
+
+/** More words a question can have that are not what it is about: that no note has "explain" or "when" says nothing about the notes. */
+const ASKS = new Set([
+	"when", "where", "whose", "whom", "why", "than", "then", "these", "those", "some", "such", "each", "every", "other", "more", "most", "much", "many",
+	"into", "over", "after", "before", "between", "because", "while", "only", "also", "again", "ever", "already", "still", "both", "either", "same",
+	"anything", "something", "everything", "nothing", "anyone", "someone", "everyone", "anywhere", "somewhere",
+	"explain", "describe", "summarize", "summarise", "compare", "mention", "mentioned", "remind", "list", "find", "look", "search", "write", "wrote", "said",
+].map(stem));
 
 /**
  * The terms of a question that carry meaning: `lexQueryTerms` without the filler words, and without
@@ -46,7 +119,7 @@ const FILLER = new Set([
  * small talk; a passage that has "every word" of such a message has said nothing by it.
  */
 export function meaningfulTerms(query: string): string[] {
-	return lexQueryTerms(query).filter((t) => !FILLER.has(t) && !STOP.has(t));
+	return lexQueryTerms(query).filter((t) => !TELLS_NOTHING.has(t));
 }
 
 /** How many letters of a word decide whether the notes have it (see `LexicalIndex.absentWords`). */
@@ -64,9 +137,11 @@ function absenceKeys(word: string): string[] | null {
 	if (word.length < ABSENT_PREFIX || !/^\p{L}+$/u.test(word)) return null;
 	const s = stem(word);
 	if (s.length < ABSENT_PREFIX) return null;
-	const a = word.slice(0, ABSENT_PREFIX);
-	const b = s.slice(0, ABSENT_PREFIX);
-	return a === b ? [a] : [a, b];
+	const forms = [word, s];
+	// "copy" is "copied" and "copies" elsewhere, and "copied" is "copy".
+	for (const f of [word, s]) if (/[^aeiou]y$/.test(f)) forms.push(`${f.slice(0, -1)}i`);
+	if (/[^aeiou]ied$/.test(word)) forms.push(`${word.slice(0, -3)}y`);
+	return Array.from(new Set(forms.map((f) => f.slice(0, ABSENT_PREFIX))));
 }
 
 /**
@@ -76,7 +151,7 @@ function absenceKeys(word: string): string[] | null {
 export function absentFrom(words: string[], text: string): string[] {
 	if (words.length === 0) return words;
 	const starts = new Set<string>();
-	for (const t of tokenize(text)) starts.add(stem(t).slice(0, ABSENT_PREFIX));
+	for (const t of lexTokens(text)) starts.add(t.slice(0, ABSENT_PREFIX));
 	return words.filter((w) => {
 		const keys = absenceKeys(w);
 		return keys !== null && !keys.some((k) => starts.has(k));
@@ -123,18 +198,25 @@ const NEAR_SAME_NOTES = 0.7;
 const NEAR_REPEATED = 0.2;
 /** Never more words than this are looked up, whatever they turn out to be worth. */
 const NEAR_LOOKUPS = 100;
+/** A list up to this long is counted through to see how many of its chunks are still there. */
+const COUNTED = 5000;
 
 export interface NearHit {
 	path: string;
 	/** The chunk that has the most of the shared words. */
 	idx: number;
 	score: number;
-	/** The words both have, the weightiest first. */
+	/** The words both have, the weightiest first, in the form `stem` gives them. */
 	shared: string[];
 }
 
 /** The words that say nothing about a subject, in the form the index has them ("does" is "doe" there). */
 const TELLS_NOTHING = new Set([...STOP, ...FILLER].map(stem));
+
+/** The words of a text that say something about its subject, in the form `stem` gives them. */
+export function tellingWords(text: string): string[] {
+	return lexTokens(text).filter((t) => !TELLS_NOTHING.has(t));
+}
 
 /** The share of the notes in either that are in both. */
 function overlap(a: Map<string, number>, b: Map<string, number>): number {
@@ -297,7 +379,7 @@ export class LexicalIndex {
 	 */
 	absentWords(query: string): string[] {
 		if (this.live === 0) return [];
-		const words = Array.from(new Set(queryTerms(query))).filter((w) => absenceKeys(w) !== null);
+		const words = Array.from(new Set(queryTerms(query))).filter((w) => !TELLS_NOTHING.has(stem(w)) && !ASKS.has(stem(w)) && absenceKeys(w) !== null);
 		if (words.length === 0) return [];
 		const wanted = new Set(words.flatMap((w) => absenceKeys(w) ?? []));
 		const found = new Set<string>();
@@ -316,6 +398,15 @@ export class LexicalIndex {
 		return words.filter((w) => !(absenceKeys(w) ?? []).some((k) => found.has(k)));
 	}
 
+	/** In how many chunks a word is: those that were removed and not yet dropped from its list do not count. Counted, or in a very long list estimated. */
+	private liveIn(list: number[]): number {
+		if (this.dead === 0) return list.length;
+		if (list.length > COUNTED) return Math.round((list.length * this.live) / (this.live + this.dead));
+		let n = 0;
+		for (const packed of list) if (this.docs[Math.floor(packed / TF_BASE)]) n++;
+		return n;
+	}
+
 	/**
 	 * The notes that have the most telling words in common with a note, best first. `words` are the
 	 * note's own (`lexTokens`), each with how often it is used. A word tells more the rarer it is in
@@ -329,9 +420,9 @@ export class LexicalIndex {
 		for (const [term, n] of words) {
 			if (TELLS_NOTHING.has(term) || /^\d{1,3}$/.test(term)) continue;
 			const list = this.postings.get(term);
-			// The count includes chunks that were removed and not yet dropped: an estimate, at the price of a look-up.
-			if (!list || list.length > this.live) continue;
-			const weight = (1 + Math.log(n)) * Math.log(1 + (this.live - list.length + 0.5) / (list.length + 0.5));
+			const df = list ? this.liveIn(list) : 0;
+			if (!list || df === 0) continue;
+			const weight = (1 + Math.log(n)) * Math.log(1 + (this.live - df + 0.5) / (df + 0.5));
 			telling.push({ term, weight, list });
 		}
 		telling.sort((x, y) => y.weight - x.weight || (x.term < y.term ? -1 : 1));
@@ -362,6 +453,9 @@ export class LexicalIndex {
 		}
 		const hits: NearHit[] = [];
 		for (const [other, note] of notes) {
+			// "E-mail" and the "mail" in it are one word in common.
+			const within = new Set(note.terms.flatMap((w) => partsOf(w.term).map(stem)));
+			if (within.size > 0) note.terms = note.terms.filter((w) => !within.has(w.term));
 			if (note.terms.length < NEAR_SHARED) continue;
 			const sections = this.byPath.get(other)?.length ?? 1;
 			let id = -1;
@@ -392,29 +486,56 @@ export class LexicalIndex {
 	 * result (a note that is still in the index and no longer in view, see `SemanticIndex.inView`).
 	 */
 	search(query: string, limit: number, textOf?: (path: string, idx: number) => string | undefined, extraTerms: string[] = [], skip?: (path: string) => boolean): LexHit[] {
-		const terms = Array.from(new Set([...lexQueryTerms(query), ...extraTerms.map((t) => t.toLowerCase())]));
+		/** The words made of several, by the ones that say the same apart: a note that has all of those has the word. */
+		const joined = new Map<string, string[]>();
+		const named = lexQueryTerms(query).flatMap((t) => {
+			const parts = partsOf(t).filter((p) => !STOP.has(p)).map(stem);
+			// One that no note writes this way ("ESP32-C6") is looked for by its parts as well. When they are less than it
+			// ("mail" for "e-mail", "law" for "in-laws"), it stays one of the words, or a note about the law would have "every word".
+			const written = this.liveIn(this.postings.get(t) ?? []) > 0;
+			if (!written && parts.length > 0 && parts.length === t.split(/[-_#]+/).length) return parts;
+			joined.set(t, allParts(t) ?? []);
+			return written ? [t] : [t, ...parts];
+		});
+		const terms = Array.from(new Set([...named, ...extraTerms.map((t) => t.toLowerCase())]));
 		if (terms.length === 0 || this.live === 0) return [];
 		const avgLen = this.totalLen / this.live;
 		const acc = new Map<number, { score: number; matched: number }>();
-		for (const term of terms) {
+		const add = (id: number, score: number) => {
+			const a = acc.get(id);
+			if (a) {
+				a.score += score;
+				a.matched++;
+			} else acc.set(id, { score, matched: 1 });
+		};
+		/** What each chunk that has a term gets for it. */
+		const scores = (term: string): Map<number, number> => {
+			const out = new Map<number, number>();
 			const list = this.postings.get(term);
-			if (!list) continue;
-			let df = 0;
-			for (const packed of list) if (this.docs[Math.floor(packed / TF_BASE)]) df++;
-			if (df === 0) continue;
+			const df = list ? this.liveIn(list) : 0;
+			if (!list || df === 0) return out;
 			const idf = Math.log(1 + (this.live - df + 0.5) / (df + 0.5));
 			for (const packed of list) {
 				const id = Math.floor(packed / TF_BASE);
 				const doc = this.docs[id];
 				if (!doc) continue;
 				const tf = packed % TF_BASE;
-				const s = (idf * tf * (K1 + 1)) / (tf + K1 * (1 - B + (B * doc.len) / avgLen));
-				const a = acc.get(id);
-				if (a) {
-					a.score += s;
-					a.matched++;
-				} else acc.set(id, { score: s, matched: 1 });
+				out.set(id, (idf * tf * (K1 + 1)) / (tf + K1 * (1 - B + (B * doc.len) / avgLen)));
 			}
+			return out;
+		};
+		for (const term of terms) {
+			const found = scores(term);
+			const parts = joined.get(term) ?? [];
+			if (parts.length > 0) {
+				// A note that writes the word as it was asked for has its parts as well, and so comes before those that only have the parts.
+				const [first, ...rest] = parts.map(scores);
+				for (const [id, score] of first) {
+					if (!rest.every((r) => r.has(id))) continue;
+					found.set(id, rest.reduce((sum, r) => sum + (r.get(id) ?? 0), (found.get(id) ?? 0) + score));
+				}
+			}
+			for (const [id, score] of found) add(id, score);
 		}
 		// A chunk with every term beats one that repeats a single term.
 		const hits: LexHit[] = [];
@@ -526,18 +647,22 @@ export function dateTerms(query: string, now: Date): string[] {
 		add(nearest(a - 1, b, now, year));
 	}
 	if (/\btoday\b|\btonight\b|\bthis (morning|afternoon|evening)\b/.test(q)) add(iso(now));
-	if (/\byesterday\b|\blast night\b/.test(q)) add(iso(addDays(now, -1)));
-	if (/\btomorrow\b/.test(q)) add(iso(addDays(now, 1)));
+	if (/\byesterday\b|\blast night\b/.test(q.replace(/\bday before yesterday\b/g, " "))) add(iso(addDays(now, -1)));
+	if (/\btomorrow\b/.test(q.replace(/\bday after tomorrow\b/g, " "))) add(iso(addDays(now, 1)));
 	if (/\bday before yesterday\b/.test(q)) add(iso(addDays(now, -2)));
-	for (const m of q.matchAll(/\b(last|this|on|past)?\s*(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/g)) {
+	if (/\bday after tomorrow\b/.test(q)) add(iso(addDays(now, 2)));
+	for (const m of q.matchAll(/\b(last|this|on|past|next)?\s*(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/g)) {
 		const want = WEEKDAYS.indexOf(m[2]);
 		let back = (now.getDay() - want + 7) % 7;
 		if (m[1] === "last" && back === 0) back = 7;
+		// The one to come: from Tuesday on, "next Monday" is in six days.
+		if (m[1] === "next") back -= 7;
 		add(iso(addDays(now, -back)));
 	}
 	const monday = addDays(now, -((now.getDay() + 6) % 7));
 	if (/\bthis week\b/.test(q)) for (let d = monday; d.getTime() <= now.getTime(); d = addDays(d, 1)) add(iso(d));
 	if (/\blast week\b/.test(q)) for (let i = 7; i >= 1; i--) add(iso(addDays(monday, -i)));
+	if (/\bnext week\b/.test(q)) for (let i = 7; i <= 13; i++) add(iso(addDays(monday, i)));
 	const span = /\b(?:last|past|previous)\s+(\d{1,2}|two|three|four|five|six|seven)\s+days\b/.exec(q);
 	if (span) {
 		const words: Record<string, number> = { two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7 };

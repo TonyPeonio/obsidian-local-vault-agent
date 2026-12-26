@@ -79,7 +79,8 @@ export interface GardenMemory {
 	/** Finding key → how many reports listed it. */
 	seen: Record<string, number>;
 	/** The findings of the previous report, to see what was fixed by hand before the next one. */
-	last?: { broken: LastBroken[]; mentions: { path: string; target: string }[] };
+	/** `props`: links in the note's properties counted as well, which they did not before 0.17.1. */
+	last?: { broken: LastBroken[]; mentions: { path: string; target: string; props?: true }[] };
 }
 
 export function emptyMemory(): GardenMemory {
@@ -114,7 +115,7 @@ export function parseMemory(raw: unknown): GardenMemory {
 				const had = (x as { had?: unknown }).had;
 				return { path: x.path, target: x.target, ...(Array.isArray(had) ? { had: had.filter(str) } : {}) };
 			}),
-			mentions: (r.last.mentions as unknown[]).filter(pair).map((x) => ({ path: x.path, target: x.target })),
+			mentions: (r.last.mentions as unknown[]).filter(pair).map((x) => ({ path: x.path, target: x.target, ...((x as { props?: unknown }).props === true ? { props: true as const } : {}) })),
 		};
 	}
 	return m;
@@ -221,7 +222,8 @@ export function learnFromVault(
 	}
 	const stillMentioned = new Set(current.mentions.map(mentionKey));
 	for (const m of skip.mentions ? [] : last.mentions) {
-		if (stillMentioned.has(mentionKey(m))) continue;
+		// One that an older version listed can have had its link in the properties all along.
+		if (!m.props || stillMentioned.has(mentionKey(m))) continue;
 		if (linksNow(m.path).some((l) => l.to === m.target)) {
 			fixed++;
 			acted(mem, "mentions");
@@ -233,13 +235,12 @@ export function learnFromVault(
 /** What `learnAndApply` needs from the vault. */
 export interface LinkSource {
 	getMetadata(path: string): { links: string[] };
-	resolve(pathOrName: string): string | null;
-	resolveFile(path: string): string | null;
+	fileAt(path: string): string | null;
+	linkTarget(link: string, source: string): string | null;
 }
 
 /**
- * A note's links as written and where each goes; a link that names a folder only counts when the
- * file is in that folder. Asked of the plugin's vault, so a note or a target in an excluded folder
+ * A note's links as written and where each goes in Obsidian. Asked of the plugin's vault, so a note or a target in an excluded folder
  * is not there: nothing is learned from one.
  */
 export function linksOf(vault: LinkSource, path: string): { raw: string; to: string }[] {
@@ -247,11 +248,8 @@ export function linksOf(vault: LinkSource, path: string): { raw: string; to: str
 	for (const link of vault.getMetadata(path).links) {
 		const raw = (link.split("#")[0] ?? "").split("|")[0]?.trim() ?? "";
 		if (!raw) continue;
-		const to = vault.resolve(raw) ?? vault.resolveFile(raw);
-		if (!to) continue;
-		const wanted = noMd(raw).toLowerCase();
-		if (raw.includes("/") && !noMd(to).toLowerCase().endsWith(wanted) && !to.toLowerCase().endsWith(wanted)) continue;
-		out.push({ raw, to });
+		const to = vault.linkTarget(raw, path);
+		if (to) out.push({ raw, to });
 	}
 	return out;
 }
@@ -286,7 +284,7 @@ export function learnAndApply(
 	const since = learnFromVault(mem, raw, links, today, checks ? { broken: !checks.moved, mentions: !checks.mentions } : {});
 	if (since.fixed > 0) said.push(`Since the last report you fixed ${since.fixed} of its findings yourself.`);
 	for (const r of since.renames) said.push(`Learned from your fixes: ${r}.`);
-	const { report, visible, whole, said: applied } = applyLearned(mem, raw, (p) => vault.resolveFile(p) !== null, cap, cut, checks);
+	const { report, visible, whole, said: applied } = applyLearned(mem, raw, (p) => vault.fileAt(p) !== null, cap, cut, checks);
 	said.push(...applied);
 	const order = sectionOrder(mem, baseOrder);
 	// The order is something the memory applied too, so the report says it. Only when it can be seen:
@@ -490,7 +488,7 @@ export function noteShown(mem: GardenMemory, r: GardenReport, cap: number, links
 			const had = (linksNow?.(b.path) ?? []).filter((l) => baseOf(noMd(l.to)).toLowerCase() === name).map((l) => l.to);
 			return { path: b.path, target: b.target, ...(had.length ? { had } : {}) };
 		}),
-		mentions: r.mentions.map((m) => ({ path: m.path, target: m.target })),
+		mentions: r.mentions.map((m) => ({ path: m.path, target: m.target, props: true as const })),
 	};
 	// Keep the counts of findings that still exist; a fixed one need not be remembered.
 	const live = new Set([...all.broken.map(brokenKey), ...all.mentions.map(mentionKey), ...all.duplicates.map(copyKey)]);

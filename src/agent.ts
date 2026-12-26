@@ -7,7 +7,8 @@ import { foundBlock } from "./found";
 import { buildOutline, outlineBudget, type OutlineSize } from "./outline";
 import { fitsQuickAnswer, keepAliveMs, lastExchange, mayBecomeNotInPassages, quickMessages, quickPaysOff, quickSystemPrompt, readingSpeed, saysNotInPassages } from "./quick";
 import { weakMatch } from "./retrieval";
-import { ToolError, localDate, pathHasWords, toOllamaTools } from "./tools";
+import { localDate } from "./note-lines";
+import { ToolError, pathHasWords, toOllamaTools } from "./tools";
 import { INVALID_ARGUMENTS } from "./types";
 import { ATTACHED_OPENING } from "./mentions";
 import { safeMarkdown } from "./safe-markdown";
@@ -145,7 +146,7 @@ export function looksLikeVaultQuestion(text: string, firstTurn = true): boolean 
 function standaloneQuestion(text: string, firstTurn: boolean): boolean {
 	const t = text.trim();
 	if (t.length < 8 || t.length > 400 || t.includes("\n") || t.startsWith("/")) return false;
-	if (/\[\[[^\]]+\]\]|!\[/.test(t)) return false;
+	if (/\[\[[^\]]{1,1000}\]\]|!\[/.test(t)) return false;
 	if (EDIT_REQUEST.test(t)) return false;
 	if (!firstTurn && POINTS_BACK.test(t)) return false;
 	return /\?\s*$/.test(t) || QUESTION_WORD.test(t);
@@ -210,8 +211,46 @@ const VAULT_WORD = /\b(?:notes?|files?|pages?|docs?|documents?|sections?|heading
 const PRONOUN_OBJECT = /^(?:it|this|that|these|those|them)\b/i;
 /** A clause that only says when or how something is done: "what happens when I rename a note, then move it", "how to rename a note and move it". */
 const SUBORDINATE = /\b(?:how|when|if|whether|why|after|before|once|while)\s+(?:i|we|one|to)\b|\bhow\s+(?:do|does|can|could|should|would)\s+(?:i|we|one)\b/i;
-/** How the part before a colon begins when the sentence asks about what follows it: "What is the next step after this one: Remove the old belts." */
-const QUESTION_BEFORE_COLON = /^\W*(?:what|what's|whats|when|where|who|why|how|which|is|are|does|do|did|should|was|were)\b/i;
+/** A clause in which someone does something: what comes after it with an "and" can be done by them as well. */
+const SOMEONE_ACTS = /\b(?:how|when|if|whether|why|after|before|once|while|until)\s+(?:(?:do|does|can|could|should|would|must)\s+)?(?:i|we|one|to|you|they|he|she|somebody|someone)\b|\bwhat\s+(?:to|(?:i|we|you)\s+(?:should|must|have\s+to|need\s+to))\b/i;
+/**
+ * "… when users close the app and do the following": without a comma or a "please" before it, that is what the users
+ * do. In doubt it is, for a change nobody asked for costs more than a question. Where nobody does anything there is
+ * no doubt: "before Friday", "after the meeting", "once more", "tell me when the lecture is".
+ */
+function goesOnInClause(words: string): boolean {
+	const clause = words.slice(words.lastIndexOf(",") + 1);
+	const acts = /\b(?:when(?:ever)?|if|while|once(?!\s+(?:more|again)\s+(?:and|then)\b)|(?:after|before|until)(?!\s+(?:(?:the|my|our|this|that|next|last)\s+)?\S+\s+(?:and|then)\s))\s/i;
+	return acts.test(clause.replace(/\b(?:tell|show|remind)\s+(?:me|us)\s+(?:when|if)(?=\s+(?:(?!(?:and|then|to|can|could|may|might|will|would|should|must)\b)\S+\s+){0,14}?(?:is|are|was|were|has|needs|looks|(?:there|it|that|(?:any|some|every|no)thing)['’]s)\s+(?:left\s+to\s+do\s+|(?!(?:and|then|to|can|could|may|might|will|would|should|must)\b|(?:users?|people)\s+who\s+(?!(?:is|are|was|were|has|have|needs?)\b)|(?!(?:notes?|files?|pages?|folders?|tasks?|links?|sections?|lines?|items?|entries|tags?|(?:any|some|every|no)thing)\b)\S+\s+(?:which|that)\s+(?!(?:is|are|was|were|has|have|needs?|looks?|seems?)\b))\S+\s+){0,14}?(?:and|then)\s)/i, "")) && /\s(?:and|then)\s+(?:do|make|apply|carry\s+out)\s+(?:th(?:is|at|ese|ose|e))\b[^,]*$/i.test(clause);
+}
+/**
+ * Whether the words before a colon ask about what follows it: "What does this mean:", "Which of these are
+ * done:", "Tell me what this step means:", "Explain this:". Not "What I want:", "What needs to be done:"
+ * or "When you are done:", which announce what is to be done. `onItsLine`: the rest stands on the same
+ * line, where "How to do this: move a note" and "What to do first: …" ask as well; over a list they are headings.
+ */
+function asksAbout(words: string, onItsLine: boolean): boolean {
+	const s = (words.split(/[.!?]\s/).pop() ?? "").replace(/^[^\p{L}]+/u, "").replace(/['’]/g, "'").trim();
+	// "Do you mind making a few changes to Plan.md:". Not "… making a summary of this:".
+	// (What is made, not what is changed: "… making the following changes to the summary:" asks for changes.)
+	if (/^(?:do|would)\s+you\s+mind\s+(?:doing|making|applying)\b/i.test(s)) return /\bmind\s+(?:doing|making)\s+(?:(?!(?:to|in|of|for|on|if|this|that|these|those|following|changes?|edits?|steps?)\b)[\p{L}'-]+\s+){0,4}(?:summar(?:y|ies)|overview|translations?|explanations?|sense|maths?|sums?|calculations?|comparisons?)\b(?!\s+(?:notes?|changes?|edits?|steps?)\b)/iu.test(s);
+	// "Summarize Plan.md, then do the following:", "Tell me what is open and also:": what follows is the second thing asked for.
+	// Not in "Explain what happens when I stop the server and do the following:", where it belongs to what is asked about.
+	const second = /(?:,|\s(?:and|then|also))\s+(?:please\s+)?(?:then|also|(?:do|make|apply|carry\s+out)\s+(?:this|that|these|those|the\s+following|the)(?:\s+(?:things?|steps?|changes?|edits?))?)$/i.test(s) && !SOMEONE_ACTS.test(s) && !goesOnInClause(s);
+	if (/^(?:(?:please|now|then|and|also|(?:can|could|would|will) you)\s+)*(?:explain|describe|translate|rephrase|paraphrase|interpret|clarify|define|summari[sz]e)\b/i.test(s)) {
+		return !second;
+	}
+	if (/\b(?:tell|show|remind)\s+(?:me|us)\b/i.test(s) && second) return false;
+	if (/\bmeans?$|\b(?:tell|show|remind)\s+(?:me|us)\s+(?:what|why|how|who|which|when|where|whether|if)\b|\bi\s+(?:wonder|don't\s+(?:understand|get|know))\b/i.test(s)) return true;
+	if (/^what(?:\s+(?:still|also|now|else))*\s+(?:needs?\s+to|(?:has|have)\s+to|must|ought\s+to|remains\s+to|should\s+(?:be|happen|change))\b/i.test(s)) return false;
+	if (/^what\s+(?:i|we|you)\b/i.test(s)) return onItsLine && !/^what\s+(?:i|we|you)(?:'d)?\s+(?:\w+\s+){0,2}?(?:want|need|like|decided|agreed|ask|expect|should|must)\b/i.test(s);
+	if (/^(?:what|how)\s+to\b|^what\s+(?:the|my|our|it|this|that|needs?)\b/i.test(s)) return onItsLine;
+	return /^(?:what|what's|whats|why|which|who|how|is|are|does|did|was|were|should|has)\b|^(?:when|where)\s+(?:is|are|do|does|did|was|were|should|can|could|will|would|has|have)\b|^do\s+(?:i|we|you|they|my|our|any)\b|^(?:have|can|could|may|will|would)\s+(?:i|we|they|it|this|that|these|those|there|my|the)\b/i.test(s);
+}
+
+/** How a line begins with which a sentence goes on: "Why does the plan say\nMove the launch to May\nand not June?" */
+const GOES_ON = /^(?:and|or|but|not|if|instead|rather|by|to|in|on|at|for|with|from|than|as|because|before|after|until|while)\b(?!\s+(?:when|what|why|which|who|how|where|is|are|does|do|did|can|could|should|will|would)\b)/;
+
 /** What a note or a person is reported to say, to the end of the sentence: "The page says: delete all backups." is about the page. */
 const REPORTED = /\b(?:says?|said|saying|reads?|states?|stated|wrote|writes?|written|mentions?|mentioned|recommends?|recommended|suggests?|suggested|claims?|claimed|advises?|advised)\s*(?:that\s*)?[:,]\s*[^.!?\n]*/gi;
 const LIST_ITEM = /^(?:[-*+]|\d+[.)])\s/;
@@ -233,15 +272,65 @@ function typedWords(message: string): string {
 		.replace(/^[ \t]*>.*$/gm, QUOTED_BLOCK);
 }
 
-/** Whether the list item that begins at `at` stands under a line that asks a question ("Which of these did I already do?"). */
-function listUnderQuestion(text: string, at: number): boolean {
-	const lines = text.slice(0, at).split("\n");
-	for (let i = lines.length - 1; i >= 0; i--) {
-		const line = lines[i].trim();
-		if (!line || LIST_ITEM.test(line)) continue;
-		return ENDS_AS_QUESTION.test(line);
+/**
+ * What the lines of a message ask about: tells of the place where a verb stands whether it belongs to what
+ * is asked about there. That is an item of a list under a question ("Which of these did I already do?"),
+ * the block under a line like "What does this mean:", to its end, and the middle of a question that goes on
+ * over several lines. The lines are gone through once: a message may have a whole document pasted into it.
+ */
+function askedAboutIn(text: string): (at: number, item: boolean) => boolean {
+	const starts: number[] = [];
+	const lines = text.split("\n");
+	const inBlock: boolean[] = [];
+	const underQuestion: boolean[] = [];
+	let from = 0;
+	/** Whether the lines belong to a block that is asked about, and whether there were words and items in it so far. */
+	let asked = false;
+	let words = false;
+	let items = false;
+	let question = false;
+	let gap = false;
+	for (const raw of lines) {
+		starts.push(from);
+		from += raw.length + 1;
+		const line = raw.trim();
+		if (line) {
+			const item = LIST_ITEM.test(line);
+			// A sentence behind a list, and one behind a blank line, is the person's own again. What is indented belongs to its item.
+			if (asked && !item && !/^\s/.test(raw) && (items || (gap && words))) asked = false;
+			if (asked && item) items = true;
+			else if (asked) words = true;
+		}
+		inBlock.push(asked);
+		underQuestion.push(question);
+		if (!line) {
+			gap = true;
+			continue;
+		}
+		gap = false;
+		if (!LIST_ITEM.test(line)) question = ENDS_AS_QUESTION.test(line);
+		if (!asked && line.endsWith(":")) {
+			asked = asksAbout(line.slice(0, -1), false);
+			words = items = false;
+		}
 	}
-	return false;
+	/** Whether the question in the line above goes on in this line and ends in one after it. */
+	const goesOn = (n: number, rest: string): boolean => {
+		const above = lines[n - 1]?.trim() ?? "";
+		if (!/[^\s.!?:;,]$/.test(above) || !asksAbout(above, true) || /[.!?](?=\s|$)/.test(rest)) return false;
+		for (const line of lines.slice(n + 1, n + 5)) {
+			if (!GOES_ON.test(line.trim())) return false;
+			const end = /[.!?](?=\s|$)/.exec(line);
+			if (end) return end[0] === "?";
+		}
+		return false;
+	};
+	let n = 0;
+	return (at, item) => {
+		// (Asked from the start of the text to its end.)
+		while (n + 1 < starts.length && starts[n + 1] <= at) n++;
+		return inBlock[n] || (item && underQuestion[n]) || goesOn(n, lines[n].slice(at - starts[n]));
+	};
 }
 const PRODUCE_VERB = new RegExp(`^(?:${PRODUCE_VERBS})$`, "i");
 const MAKE_VERB = new RegExp(`^(?:${MAKE_VERBS})$`, "i");
@@ -275,10 +364,15 @@ const THING_MADE = /\b(?:a|an|another|one)\s+(?:[\p{L}\p{N}'-]+\s+){0,2}(?:note|
  */
 export function asksForChange(message: string): boolean {
 	const text = typedWords(message)
-		.replace(/\[\[[^\]\n]*\]\]/g, " [[note]] ")
-		.replace(/"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/g, ' "quoted" ')
+		// Empty space says nothing here, and a paste can have a lot of it.
+		.replace(/[^\S\n]+/g, " ")
+		.replace(/ (?=\n)/g, "")
+		.replace(/\n{3,}/g, "\n\n")
+		.replace(/\[\[[^\]\n]{0,500}\]\]/g, " [[note]] ")
+		.replace(/"[^"\n]*"|“[^”\n]{0,2000}”|`[^`\n]*`/g, ' "quoted" ')
 		.replace(REPORTED, ' says "quoted"');
 	if (DO_IT.test(text)) return true;
+	const askedAbout = askedAboutIn(text);
 	CHANGE_CLAUSE.lastIndex = 0;
 	let m: RegExpExecArray | null;
 	while ((m = CHANGE_CLAUSE.exec(text)) !== null) {
@@ -306,12 +400,11 @@ export function asksForChange(message: string): boolean {
 		else if (/^mark$/i.test(verb)) instruction = hasObject && !/^\p{Lu}/u.test(next);
 		// In a question the verb is what is asked about, unless the question is put to the agent or is the whole message's opening.
 		else if (question) instruction = hasObject && (upTo.trim() === "" || DIRECT_LEAD.test(before));
-		// Items of a list under a question are what is asked about ("Which of these did I already do?").
-		else if (LIST_ITEM.test(lead) && listUnderQuestion(text, at)) instruction = false;
+		else if (askedAbout(at, LIST_ITEM.test(lead))) instruction = false;
 		// A sentence that opens with the verb and is not a question is an instruction ("Fix typos in my daily note.").
 		else if (boundary === "" || /^[.!?;\n]/.test(boundary)) instruction = true;
 		// After a colon too, unless what stands before the colon asks about it.
-		else if (boundary.startsWith(":")) instruction = !QUESTION_BEFORE_COLON.test(before);
+		else if (boundary.startsWith(":")) instruction = !asksAbout(before.trimEnd().replace(/:$/, ""), true);
 		// After a comma or "and" the word is as often a noun ("the wiring, update schedule and budget"): it needs
 		// an object, and a clause that says when or how ("when I rename a note, then move it") is no instruction.
 		else instruction = hasObject && !SUBORDINATE.test(before);
@@ -378,7 +471,7 @@ export function nameInPaths(question: string, paths: string[]): string | null {
 	for (const m of question.matchAll(/["“]([^"“”\n]{3,60})["”]/g)) offer(m[1].trim());
 	for (const m of question.matchAll(/\p{Lu}[\p{L}\p{N}-]*(?:\s+[\p{Lu}\p{N}][\p{L}\p{N}-]*)*/gu)) {
 		const words = m[0].split(/\s+/);
-		const opensSentence = m.index === 0 || /[.?!:]\s*$/.test(question.slice(0, m.index));
+		const opensSentence = m.index === 0 || /[.?!:]\s*$/.test(question.slice(Math.max(0, m.index - 100), m.index));
 		// Longest stretch of the run first.
 		search: for (let n = words.length; n >= 1; n--) {
 			for (let from = 0; from + n <= words.length; from++) {
@@ -433,11 +526,14 @@ export function replyCap(numCtx: number): number {
 /** Appended to a reply the model did not finish. */
 export const CUT_OFF_NOTE = "*(This reply was cut off at the model's length limit. Ask me to continue.)*";
 
+/** Appended to a reply whose rest never came. */
+export const BROKEN_NOTE = "*(The server stopped in the middle of this reply. Ask me to continue.)*";
+
 /** A failure worth one more try: the server answered 5xx, or the connection dropped before any text came. */
 function isTransient(err: unknown): boolean {
 	if (!(err instanceof OllamaError)) return false;
 	if (err.status !== undefined) return err.status >= 500;
-	return /cannot reach|empty response body|terminated|network|socket|econnreset|fetch failed/i.test(err.message);
+	return /cannot reach|empty response body|in the middle of its answer|terminated|network|socket|econnreset|fetch failed/i.test(err.message);
 }
 
 export const AUTO_CONTINUE_TEXT =
@@ -622,12 +718,13 @@ export function unresolvedLinks(text: string, vault: VaultAccess): string[] {
 	const out = new Set<string>();
 	// Quoted text is not a citation: ignore code fences, inline code and embeds (![[file.m4a]]).
 	const prose = text.replace(/```[\s\S]*?```/g, "").replace(/`[^`\n]*`/g, "");
-	for (const m of prose.matchAll(/(!?)\[\[([^\]|#]+)(?:[#|][^\]]*)?\]\]/g)) {
+	for (const m of prose.matchAll(/(!?)\[\[([^\]|#]{1,500})(?:[#|][^\]]{0,500})?\]\]/g)) {
 		if (m[1] === "!") continue;
 		const target = m[2].trim();
 		if (!target) continue;
 		// Links to attachments (anything with a non-markdown extension) are not note citations.
-		if (/\.[a-z0-9]{1,5}$/i.test(target) && !/\.md$/i.test(target)) continue;
+		// ("Release 2.0" is a note: a kind of file has a letter in its name.)
+		if (/\.(?=\d*[a-z])[a-z0-9]{1,5}$/i.test(target) && !/\.md$/i.test(target)) continue;
 		if (!vault.resolve(target) && !vault.resolveFile(target)) out.add(target);
 	}
 	return Array.from(out);
@@ -832,7 +929,7 @@ export function buildSystemPrompt(
 		`The vault has ${notes.length} markdown notes. Each message from the user ends with a bracketed line giving today's date, the note open in the editor and today's daily note at that moment; the latest one is current.`,
 		"",
 		"Vault outline (every note, grouped by folder). Each line is `<file>.md — <gist or headings> <tags>`; a note's path is the folder plus the file name only, never the text after the dash:",
-		buildOutline(vault, { budgetChars: outlineBudget(cfg.numCtx, gist !== undefined, cfg.outlineSize ?? "full"), gist }),
+		buildOutline(vault, { budgetChars: outlineBudget(cfg.numCtx, notes.some((n) => gist?.(n.path) !== undefined), cfg.outlineSize ?? "full"), gist }),
 	];
 	if (conventions?.trim()) lines.push("", "The user's vault conventions (from their conventions note; follow them):", conventions.trim());
 	if (cfg.extraSystemPrompt.trim()) lines.push("", "Additional instructions from the user:", cfg.extraSystemPrompt.trim());
@@ -887,17 +984,24 @@ export class Agent {
 	 * notes have come or gone.
 	 */
 	private frozenSystem(conversation: Conversation, cfg: AgentConfig, tools: ToolDefinition[], conventions: string | null, written?: string): { system: string; drift: string } {
+		const { key, paths, kept } = this.keptSystem(conversation, cfg, tools, conventions);
+		if (kept) return kept;
+		const system = written ?? this.systemMessage(cfg, tools, conventions).content;
+		conversation.frozen = { key, system, notes: new Set(paths) };
+		return { system, drift: "" };
+	}
+
+	/** The prompt a conversation goes on with, and what came or went since it was written; `kept` is null when it has to be written (again). */
+	private keptSystem(conversation: Conversation, cfg: AgentConfig, tools: ToolDefinition[], conventions: string | null): { key: string; paths: string[]; kept: { system: string; drift: string } | null } {
 		// The outline's size is part of the key only when it is short, so a conversation kept from before the setting existed keeps its prompt.
 		const key = JSON.stringify([cfg.numCtx, cfg.answerLanguage ?? "", cfg.extraSystemPrompt, conventions ?? "", this.deps.gist !== undefined, tools.map((t) => t.name), this.deps.scope?.() ?? "", ...(cfg.outlineSize === "short" ? ["short outline"] : [])]);
 		const paths = this.deps.vault.listNotes().map((n) => n.path);
 		const kept = conversation.frozen;
 		if (kept && kept.key === key && conversation.messages.length > 0) {
 			const drift = outlineDrift(kept.notes, paths);
-			if (drift.changes <= OUTLINE_DRIFT_LIMIT) return { system: kept.system, drift: drift.text };
+			if (drift.changes <= OUTLINE_DRIFT_LIMIT) return { key, paths, kept: { system: kept.system, drift: drift.text } };
 		}
-		const system = written ?? this.systemMessage(cfg, tools, conventions).content;
-		conversation.frozen = { key, system, notes: new Set(paths) };
-		return { system, drift: "" };
+		return { key, paths, kept: null };
 	}
 
 	/** The warm-up in progress, if any: a turn waits for it rather than reading the same prompt beside it. */
@@ -1062,8 +1166,8 @@ export class Agent {
 		let written: string | undefined;
 		if (serverLimits(set, reported)) {
 			const fixedAt = (numCtx: number) => this.systemMessage(withContext(cfg, numCtx), tools, conventions).content.length + toolChars;
-			// A conversation under way has its prompt already; measured on that, nothing is written twice.
-			const kept = conversation.frozen?.system.length;
+			// A conversation under way has its prompt already; measured on that, nothing is written twice. (Not when it will be written again: that one can be longer.)
+			const kept = this.keptSystem(conversation, cfg, tools, conventions).kept?.system.length;
 			const fits = (kept !== undefined && fitsWindow(cfg.numCtx, kept + toolChars, this.charsPerToken)) || fitsWindow(cfg.numCtx, (written = this.systemMessage(cfg, tools, conventions).content).length + toolChars, this.charsPerToken);
 			if (!fits) {
 				this.askAgain = true;
@@ -1381,6 +1485,7 @@ export class Agent {
 			}
 			// Stopped at the length limit, not at its own end: say so, so half an answer is not taken for all of it.
 			if (response.doneReason === "length" && !assistant.tool_calls?.length && assistant.content.trim()) assistant.content = `${assistant.content.trimEnd()}\n\n${CUT_OFF_NOTE}`;
+			if (response.doneReason === "broken" && !assistant.tool_calls?.length) assistant.content = `${assistant.content.trimEnd()}\n\n${BROKEN_NOTE}`;
 			// Nothing in a reply may make the chat fetch from the network when it is drawn (see safe-markdown.ts).
 			if (assistant.content) assistant.content = safeMarkdown(linkifyNotePaths(assistant.content, vault));
 
@@ -1538,8 +1643,9 @@ export class Agent {
 						const m = /^# (.+?\.md) \(transcript/m.exec(result);
 						if (m && !readPaths.includes(m[1])) readPaths.push(m[1]);
 					} else if (READ_TOOLS.has(call.function.name)) {
-						const header = /^# (.+?)(?: \(lines [^)]*\))?$/m.exec(result);
-						if (header && !readPaths.includes(header[1].trim())) readPaths.push(header[1].trim());
+						// ("No heading matching…" lists headings, which look the same but name no note.)
+						const path = /^# (.+?)(?: \(lines [^)]*\))?$/m.exec(result)?.[1].trim();
+						if (path && !readPaths.includes(path) && vault.exists(path)) readPaths.push(path);
 					} else if (call.function.name === "grep_vault") noteGrepHits(result);
 					else if (call.function.name === "search_passages") notePassages(result);
 				}
@@ -1573,6 +1679,7 @@ export class Agent {
 			});
 		let message: ChatMessage = { role: "assistant", content: "" };
 		let failure = "";
+		let unfinished = "";
 		try {
 			// With the tool list first: the request then begins with exactly what Ollama has already
 			// read, and only the wrap-up line is new. Without the list the prompt differs from the
@@ -1581,6 +1688,7 @@ export class Agent {
 			let response = await ask(true);
 			if (response.message.tool_calls?.length || !response.message.content.trim()) response = await ask(false);
 			message = response.message;
+			unfinished = response.doneReason === "broken" ? BROKEN_NOTE : response.doneReason === "length" ? CUT_OFF_NOTE : "";
 		} catch (err) {
 			if (signal?.aborted) return;
 			failure = ` (${(err as Error).message})`;
@@ -1588,7 +1696,7 @@ export class Agent {
 		delete message.tool_calls;
 		// Never end a turn on nothing: say where things stand.
 		if (!message.content.trim()) message.content = `I stopped before finishing${failure}${writes ? `; ${writes} change${writes === 1 ? " was" : "s were"} made this turn` : ""}. Ask me to continue and I will pick up from here.`;
-		else message.content = safeMarkdown(linkifyNotePaths(message.content, vault));
+		else message.content = safeMarkdown(linkifyNotePaths([message.content.trimEnd(), unfinished].filter(Boolean).join("\n\n"), vault));
 		conversation.messages.push(message);
 		callbacks.onAssistantDone?.(message);
 	}
@@ -1601,7 +1709,7 @@ export class Agent {
 	 */
 	private async citePassages(answer: string, grounded: string[], cfg: AgentConfig, conversation: Conversation, turn: number, now: Date, signal?: AbortSignal): Promise<string> {
 		const { vault } = this.deps;
-		if (/\[\[[^\]]*#\^/.test(answer)) return answer;
+		if (/\[\[[^\]]{0,1000}#\^/.test(answer)) return answer;
 		const cited = linkedTargets(answer)
 			.map((t) => vault.resolve(t))
 			.filter((p): p is string => p !== null && grounded.includes(p));

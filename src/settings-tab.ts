@@ -78,6 +78,12 @@ export class LocalVaultAgentSettingTab extends PluginSettingTab {
 		}
 	}
 
+	/** The page is closed, maybe with the cursor still in the embedding model's field: it is not "changed" then. */
+	hide(): void {
+		super.hide();
+		void this.plugin.embeddingModelChanged();
+	}
+
 	private scopeSync: number | null = null;
 
 	/**
@@ -316,12 +322,14 @@ export class LocalVaultAgentSettingTab extends PluginSettingTab {
 					this.row(
 						"set.embed",
 						(st) =>
-							st.addText((tx) =>
+							st.addText((tx) => {
 								tx.setValue(s.embeddingModel).onChange(async (v) => {
 									s.embeddingModel = v.trim() || DEFAULT_SETTINGS.embeddingModel;
 									await save();
-								}),
-							),
+								});
+								// When the field is left or Enter pressed, not at every key: each of them is another model.
+								tx.inputEl.addEventListener("change", () => void p.embeddingModelChanged());
+							}),
 						{ visible: () => p.settings.semanticSearch },
 					),
 					{
@@ -334,6 +342,8 @@ export class LocalVaultAgentSettingTab extends PluginSettingTab {
 									? t("set.index.building", { done: status.indexedFiles, pending: status.pending })
 									: status.lastError
 										? t("set.index.error", { error: status.lastError })
+										: p.index.outdated
+											? t("set.index.outdated", { model: s.embeddingModel })
 										: t("set.index.ready", { notes: status.indexedFiles, chunks: status.totalChunks }),
 							);
 							st.addButton((b) =>
@@ -367,6 +377,7 @@ export class LocalVaultAgentSettingTab extends PluginSettingTab {
 									s.gists = v;
 									await save();
 									if (v) void p.gists.syncAll();
+									else p.gists.cancel();
 								}),
 							)
 							.addButton((b) =>

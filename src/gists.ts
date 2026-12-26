@@ -1,3 +1,4 @@
+import { propertiesLength, replaceBetween, withoutAtEnd } from "./note-lines";
 import type { OllamaClient } from "./ollama";
 import { OllamaError } from "./ollama";
 import type { VaultAccess } from "./types";
@@ -57,8 +58,8 @@ export function gistPrompt(path: string, content: string, maxChars: number): str
 
 /** Normalises a model reply into a single compact line. */
 export function cleanGist(text: string): string {
-	let t = text.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
-	t = t.replace(/^(gist|summary)\s*:\s*/i, "").replace(/^["'“]+|["'”]+$/g, "");
+	let t = replaceBetween(text, "<think>", "</think>", () => "").trim();
+	t = withoutAtEnd(t.replace(/^(gist|summary)\s*:\s*/i, "").replace(/^["'“]+/, ""), "\"'”");
 	t = t.replace(/\s+/g, " ").trim();
 	if (t.length > MAX_GIST_CHARS) t = t.slice(0, MAX_GIST_CHARS - 1).replace(/\s+\S*$/, "") + "…";
 	return t;
@@ -86,7 +87,8 @@ export class GistCache {
 	async load(): Promise<void> {
 		try {
 			const loaded = await this.store.load();
-			if (loaded && loaded.version === 1) this.data = loaded;
+			// A file that lost its list (cut short, edited by hand) is no list; its gists are written again.
+			if (loaded?.version === 1 && loaded.files && typeof loaded.files === "object") this.data = loaded;
 		} catch (err) {
 			this.lastError = `Could not load gists: ${(err as Error).message}`;
 		}
@@ -166,8 +168,16 @@ export class GistCache {
 		this.abort?.abort();
 	}
 
-	private async process(): Promise<void> {
-		if (this.processing) return;
+	private running: Promise<void> = Promise.resolve();
+
+	/** Works through the queue; the same rule as the index's (see `SemanticIndex.process`). */
+	private process(): Promise<void> {
+		if (this.processing) return this.abort?.signal.aborted ? this.running.then(() => (this.opts.isEnabled() ? this.process() : undefined)) : this.running;
+		this.running = this.drain();
+		return this.running;
+	}
+
+	private async drain(): Promise<void> {
 		this.processing = true;
 		this.abort = new AbortController();
 		const signal = this.abort.signal;
@@ -205,7 +215,7 @@ export class GistCache {
 	}
 
 	private async generate(path: string, content: string, signal: AbortSignal): Promise<string> {
-		const body = content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "").trim();
+		const body = content.slice(propertiesLength(content)).trim();
 		if (body.length < 80) return cleanGist(body) || "(empty note)";
 		const request = (think: boolean | undefined) =>
 			this.client.chat({

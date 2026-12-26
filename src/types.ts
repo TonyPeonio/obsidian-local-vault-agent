@@ -170,8 +170,25 @@ export interface VaultAccess {
 	modify(path: string, content: string): Promise<void>;
 	/** Non-markdown files (attachments), excluding excluded folders. */
 	listAttachments(): FileInfo[];
-	/** Resolve a path to an existing file of any type (exact path, forward slashes), or null. */
+	/** Resolve a path or file name to an existing file of any type, or null. As lenient as a link: a bare name finds the file in any folder. */
 	resolveFile(path: string): string | null;
+	/**
+	 * The file of any type that stands at exactly this path (small and capital letters are the same), or
+	 * null. To ask whether a place is taken: `resolve` and `resolveFile` would find a file of that name elsewhere.
+	 */
+	fileAt(path: string): string | null;
+	/** The folder at this path (small and capital letters are the same) as the vault writes it, also when nothing is in it, or null. */
+	folderAt(path: string): string | null;
+	/** The file that a link in the note `source` leads to in Obsidian, for the link's words between "[[" and "|" or "]]"; or null. */
+	linkTarget(link: string, source: string): string | null;
+	/** Whether a link in `source` leads into an excluded folder. Only for not calling it broken: say nothing of it. */
+	leadsToHidden(link: string, source: string): boolean;
+	/** How many links and embeds in `source` lead to the file `target`, as Obsidian counts them. */
+	linkCount(source: string, target: string): number;
+	/** Whether a note in an excluded folder links to this file. Which one is not said. */
+	linkedFromHidden(path: string): boolean;
+	/** Whether no other file, the ones in `without` aside, has this one's name: a link by name alone then leads to it from everywhere. */
+	hasOwnName(path: string, without: ReadonlySet<string>): boolean;
 	/** Move a note or attachment to the trash (never a permanent delete). */
 	trash(path: string): Promise<void>;
 	readBinary(path: string): Promise<ArrayBuffer>;

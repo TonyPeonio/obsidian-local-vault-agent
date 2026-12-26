@@ -29,27 +29,67 @@ function escapeRegExp(s: string): string {
 }
 
 /**
- * Text with secrets and personal paths taken out: query strings and credentials in URLs, bearer
- * tokens and API-key-looking strings, e-mail addresses, the vault path → `<vault>`, the home
- * folder → `~`, and any other user folder under /Users, /home or C:\Users → `~`.
+ * A server's error message without what the model was writing: the arguments of a tool call that
+ * could not be read are the note's path and its text. Ollama puts them into `raw='…', err=…` and
+ * llama.cpp behind "Failed to parse …:". The browser's own "Unexpected token" quotes the text too.
  */
-export function redact(text: string, paths: ReportPaths = {}): string {
-	let out = text;
-	// URLs: keep scheme, host, port and path; drop user:pass@, query and fragment.
-	out = out.replace(/\b([a-z][a-z0-9+.-]*:\/\/)(?:[^\s/@]+@)?([^\s/?#]+)([^\s?#]*)(?:\?[^\s#]*)?(?:#\S*)?/gi, "$1$2$3");
-	out = out.replace(/\b(Bearer|Token)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 <redacted>");
-	out = out.replace(/\b(sk|pk|rk|ghp|gho|ghs|github_pat|hf|xox[abp])[-_][A-Za-z0-9_-]{10,}\b/g, "<redacted-key>");
-	out = out.replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, "<email>");
-	const swap = (from: string | undefined, to: string) => {
-		if (!from || from.length < 3) return;
+export function withoutModelText(message: string): string {
+	return message
+		.replace(/raw='[^]*?(?:', err=|$)/, (m) => `raw=<left out>${m.endsWith("', err=") ? ", err=" : ""}`)
+		.replace(/(\bfailed to parse [^\n:]*:)[^]*/i, "$1 <left out>")
+		.replace(/(Unexpected token (?:'[^']*'|[^\s,]*),) [^\n]*? is not valid JSON/g, "$1 <left out> is not valid JSON");
+}
+
+/**
+ * A line of the log without the names of notes: "Note not found: Health/Diagnosis.md" names one by its
+ * place in the vault, which no folder of the computer stands before. From the sign or the quote before it
+ * to its ending, for a name may have spaces; what is lost of the message with it is no harm.
+ */
+export function withoutNoteNames(message: string): string {
+	return message.replace(/(^|[:"'`([]\s*)(?![\s*"'`])((?:[^:"'`*\n]|['`](?=\p{L})){0,1000}?)(\.(?:md|canvas|base|pdf|docx|txt|png|jpe?g|gif|webp|svg))(?![\p{L}\p{N}])/gu, "$1*$3");
+}
+
+/**
+ * Text with secrets and personal paths taken out: the vault path → `<vault>` and the name of a note
+ * after it → `*`, the home folder → `~`, any other user folder under /Users, /home or C:\Users →
+ * `~`, query strings and credentials in URLs, bearer tokens and API-key-looking strings, and e-mail
+ * addresses. The folders come first: one of them may hold an e-mail address (Google Drive's does).
+ *
+ * `typed`: the user wrote this text. A sentence that goes on after the vault's path is then theirs
+ * and stays; in the log it is taken for the rest of a file's name, which may have spaces and stops.
+ */
+export function redact(text: string, paths: ReportPaths = {}, typed = false): string {
+	// Line by line: a message that was cut has no end to its quote, and the rest of the report follows it.
+	let out = text.replace(/raw='[^\n]*?(?:', err=|$)/gm, withoutModelText);
+	/** The pattern of a folder's path, or null for one so short that it is everywhere. */
+	const folder = (from: string | undefined): string | null => {
+		if (!from || from.length < 3) return null;
 		// Any run of either slash between the segments, so a JSON-escaped path (doubled backslashes) is caught too.
 		// The empty first segment of a POSIX path is kept: it is what puts the leading separator in the pattern.
-		const pattern = from.replace(/[\\/]+$/, "").split(/[\\/]+/).map(escapeRegExp).join("[\\\\/]+");
-		out = out.replace(new RegExp(pattern, "gi"), to);
+		return from.replace(/[\\/]+$/, "").split(/[\\/]+/).map(escapeRegExp).join("[\\\\/]+");
 	};
-	swap(paths.vault, "<vault>");
-	swap(paths.home, "~");
+	const vault = folder(paths.vault);
+	const home = folder(paths.home);
+	if (vault) {
+		// What a system error says about a file: "EBUSY: resource busy or locked, open 'C:\…\Health\Diagnosis.md'".
+		// The name goes too, as far as the closing quote (an apostrophe in the name does not close it), or
+		// else to the end of the file name. A hidden folder (.obsidian) says nothing about the notes,
+		// but .trash holds notes under their own names.
+		const inside = "[\\\\/]+(?![\\\\/]|\\.(?!trash[\\\\/]))";
+		const name = typed ? "(?:(?![.;,:!?]\\s)[^\n]){0,150}?" : "[^\n]*?";
+		out = out
+			.replace(new RegExp(`'${vault}${inside}(?:(?:[^\n']|'(?!\\W[^'\n]*\\s'\\w))*?(\\.\\w{1,8})'|[^\n]*?'(?!\\w))`, "gi"), (_m, ext?: string) => `'<vault>/*${ext ?? ""}'`)
+			.replace(new RegExp(`(["\`])${vault}${inside}[^\n]*?(\\.\\w{1,8})?\\1`, "gi"), (_m, quote: string, ext?: string) => `${quote}<vault>/*${ext ?? ""}${quote}`)
+			.replace(new RegExp(`${vault}${inside}(?!\\s)(?:${name}(\\.(?:md|canvas|base|pdf|txt|json|docx|png|jpe?g|gif|webp|svg))\\b|[^\\s"'\`)]*)`, "gi"), (_m, ext?: string) => `<vault>/*${ext ?? ""}`)
+			.replace(new RegExp(vault, "gi"), "<vault>");
+	}
+	if (home) out = out.replace(new RegExp(home, "gi"), "~");
 	out = out.replace(/\b[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s"'`]+/gi, "~").replace(/\/(?:Users|home)\/[^/\s"'`]+/g, "~");
+	// URLs: keep scheme, host, port and path; drop user:pass@, query and fragment.
+	out = out.replace(/\b([a-z][a-z0-9+.-]{0,30}:\/\/)(?:[^\s/@]+@)?([^\s/?#]+)([^\s?#]*)(?:\?[^\s#]*)?(?:#\S*)?/gi, "$1$2$3");
+	out = out.replace(/\b(Bearer|Token)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 <redacted>");
+	out = out.replace(/\b(sk|pk|rk|ghp|gho|ghs|github_pat|hf|xox[abp])[-_][A-Za-z0-9_-]{10,}\b/g, "<redacted-key>");
+	out = out.replace(/\b[A-Za-z0-9._%+-]{1,100}@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, "<email>");
 	return out;
 }
 
@@ -133,14 +173,14 @@ export function withDescription(edited: string, fresh: string): string | null {
 export function withChatSection(edited: string, without: string, withChat: string, include: boolean): string | null {
 	const section = withChat.startsWith(without) ? withChat.slice(without.length) : "";
 	const exact = section ? edited.lastIndexOf(section) : -1;
-	if (include) return exact >= 0 || !section ? edited : edited.replace(/\s+$/, "") + section;
+	if (include) return exact >= 0 || !section ? edited : edited.trimEnd() + section;
 	if (exact >= 0) return edited.slice(0, exact) + edited.slice(exact + section.length);
 	// The user edited the chat itself: cut from its heading to the end of the block.
 	const start = edited.lastIndexOf(CHAT_SUMMARY);
 	if (start < 0) return edited;
 	const close = edited.lastIndexOf("</details>");
 	if (close < start) return null;
-	return edited.slice(0, start).replace(/\s+$/, "") + edited.slice(close + "</details>".length);
+	return edited.slice(0, start).trimEnd() + edited.slice(close + "</details>".length);
 }
 
 /** The issue body: what the user wrote, then the environment, settings and log, all redacted. */
@@ -150,7 +190,7 @@ export function buildReport(info: ReportInfo, description: string, opts: { paths
 	const body = [
 		"### What happened",
 		"",
-		description.trim() || "<!-- What did you do, what did you expect, what happened instead? -->",
+		redact(description, p, true).trim() || "<!-- What did you do, what did you expect, what happened instead? -->",
 		"",
 		"### Environment",
 		"",
@@ -158,7 +198,7 @@ export function buildReport(info: ReportInfo, description: string, opts: { paths
 		`- Provider: ${info.provider}${info.serverVersion ? ` ${info.serverVersion}` : " (not reachable)"}`,
 		`- Chat model: ${info.chatModel} · embedding: ${info.embeddingModel} · vision: ${info.visionModel || "(chat model if it can see)"}`,
 		`- Installed models: ${info.installedModels ? info.installedModels.join(", ") || "(none)" : "(server not reachable)"}`,
-		`- Vault: ${info.notes} notes · index: ${info.index}`,
+		`- Vault: ${info.notes} notes · index: ${withoutNoteNames(redact(info.index, p))}`,
 		`- Other enabled plugins: ${info.otherPlugins.length ? info.otherPlugins.join(", ") : "(none)"}`,
 		"",
 		"<details><summary>Settings (keys and personal text left out)</summary>",
@@ -171,7 +211,7 @@ export function buildReport(info: ReportInfo, description: string, opts: { paths
 		"<details><summary>Recent log</summary>",
 		"",
 		"```",
-		info.log.length ? info.log.map(formatLogLine).join("\n") : "(empty)",
+		info.log.length ? info.log.map((e) => formatLogLine({ ...e, message: withoutNoteNames(redact(withoutModelText(e.message), p)) })).join("\n") : "(empty)",
 		"```",
 		"</details>",
 	];
@@ -184,7 +224,7 @@ export function buildReport(info: ReportInfo, description: string, opts: { paths
  * the cut, so a URL is never cut in the middle of its credentials.
  */
 export function reportTitle(description: string, lastError?: string, paths: ReportPaths = {}): string {
-	const first = redact(description, paths).trim().split("\n")[0]?.trim() || redact(lastError ?? "", paths).trim() || "Problem report";
+	const first = redact(description, paths, true).trim().split("\n")[0]?.trim() || withoutNoteNames(redact(withoutModelText(lastError ?? ""), paths)).trim() || "Problem report";
 	return first.length > 80 ? first.slice(0, 77) + "…" : first;
 }
 

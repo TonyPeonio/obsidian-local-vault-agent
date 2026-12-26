@@ -1,0 +1,188 @@
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { englishKeys, t } from "../src/i18n";
+import { SLASH_COMMANDS } from "../src/mentions";
+import { DEFAULT_SETTINGS } from "../src/settings";
+import { ALL_TOOLS } from "../src/tools";
+
+/** Every text of the interface, with its places ({name}) left open. */
+const en: Record<string, string> = Object.fromEntries(englishKeys().map((k) => [k, t(k)]));
+
+/**
+ * The documentation, the release files and the workflows agree with the code. When one of these
+ * fails after a change, the document named in the message has to say what is true now.
+ */
+
+const read = (p: string) => readFileSync(p, "utf8").replace(/\r\n/g, "\n");
+const json = (p: string) => JSON.parse(read(p));
+const flat = (p: string) => read(p).replace(/\s+/g, " ");
+const DOCS = ["README.md", ...readdirSync("docs").filter((f) => f.endsWith(".md")).map((f) => `docs/${f}`)];
+
+interface Versions {
+	manifest: { version: string; minAppVersion: string };
+	beta: { version: string; minAppVersion: string };
+	package: string;
+	lock: string[];
+	list: Record<string, string>;
+	/** The tag that is being released, in the release job. */
+	tag?: string;
+}
+
+/**
+ * What is wrong with the version numbers. The store reads manifest.json and versions.json on main, so a
+ * beta may be in neither; only the release job of a beta copies manifest-beta.json over manifest.json.
+ */
+function wrongVersions(v: Versions): string[] {
+	const wrong: string[] = [];
+	const [stable, beta] = [v.manifest.version, v.beta.version];
+	const order = (s: string) => s.split(/[-.]/).filter((x) => x !== "beta").map(Number).concat(s.includes("-") ? [] : [Infinity]).slice(0, 4);
+	const older = (a: string, b: string) => order(a).map((x, i) => (x === order(b)[i] ? 0 : x - order(b)[i])).find((d) => d !== 0)! < 0;
+	for (const s of [stable, beta]) if (!/^\d+\.\d+\.\d+(?:-beta\.\d+)?$/.test(s)) return [`"${s}" is no version`];
+	const releasing = stable.includes("-") && stable === beta && v.tag === stable;
+	if (stable.includes("-") && !releasing) wrong.push(`manifest.json has a beta (${stable}): every user of the store would get it`);
+	if (!stable.includes("-") && v.list[stable] !== v.manifest.minAppVersion) wrong.push(`versions.json has no ${stable}, or another Obsidian for it`);
+	for (const s of Object.keys(v.list)) if (s.includes("-")) wrong.push(`versions.json has a beta (${s})`);
+	if (older(beta, stable)) wrong.push(`manifest-beta.json (${beta}) is older than manifest.json (${stable})`);
+	if (v.package !== stable && !(beta.includes("-") && v.package === beta) && !releasing) wrong.push(`package.json has ${v.package}, manifest.json ${stable}`);
+	if (v.lock.some((s) => s !== v.package)) wrong.push(`package-lock.json has ${v.lock.join(" and ")}, package.json ${v.package}`);
+	const { version: _, ...a } = v.manifest;
+	const { version: __, ...b } = v.beta;
+	if (JSON.stringify(a) !== JSON.stringify(b)) wrong.push("manifest-beta.json differs from manifest.json in more than its version");
+	return wrong;
+}
+
+describe("a version is the same everywhere", () => {
+	const version: string = json("manifest.json").version;
+
+	it("in the manifests, the package, its lock file and the list of versions (`npm version <x> --no-git-tag-version` writes them all)", () => {
+		const lock = json("package-lock.json");
+		expect(wrongVersions({ manifest: json("manifest.json"), beta: json("manifest-beta.json"), package: json("package.json").version, lock: [lock.version, lock.packages[""].version], list: json("versions.json"), tag: process.env.GITHUB_REF_NAME })).toEqual([]);
+	});
+
+	it("a beta is made as the guide says, and one that would reach the users of the store is not", () => {
+		const m = (v: string) => ({ version: v, minAppVersion: "1.7.2" });
+		const at = (stable: string, beta: string, pkg = stable, more: Partial<Versions> = {}): Versions => ({ manifest: m(stable), beta: m(beta), package: pkg, lock: [pkg, pkg], list: { [stable]: "1.7.2" }, ...more });
+		const good = { "a release": at("1.0.0", "1.0.0"), "a beta by hand": at("1.0.0", "1.1.0-beta.1"), "a beta by npm": at("1.0.0", "1.1.0-beta.1", "1.1.0-beta.1"), "the job that releases it": at("1.1.0-beta.1", "1.1.0-beta.1", "1.0.0", { list: { "1.0.0": "1.7.2" }, tag: "1.1.0-beta.1" }), "after ten betas": at("1.1.0", "1.2.0-beta.10") };
+		for (const [what, v] of Object.entries(good)) expect(wrongVersions(v), what).toEqual([]);
+		const bad = {
+			"a beta in manifest.json": at("1.1.0-beta.1", "1.1.0-beta.1", "1.1.0-beta.1", { list: {} }),
+			"a beta in versions.json": at("1.0.0", "1.1.0-beta.1", "1.0.0", { list: { "1.0.0": "1.7.2", "1.1.0-beta.1": "1.7.2" } }),
+			"the lock file forgotten": at("1.1.0", "1.1.0", "1.1.0", { lock: ["1.0.0", "1.0.0"] }),
+			"the package forgotten": at("1.1.0", "1.1.0", "1.0.0"),
+			"the beta manifest forgotten": at("1.1.0", "1.0.0"),
+			"the beta of the version that is out": at("1.1.0", "1.1.0-beta.2"),
+			"the list forgotten": at("1.1.0", "1.1.0", "1.1.0", { list: { "1.0.0": "1.7.2" } }),
+			"no version": at("1.1", "1.1"),
+		};
+		for (const [what, v] of Object.entries(bad)) expect(wrongVersions(v), what).toHaveLength(1);
+	});
+
+	it("has its release notes", () => {
+		for (const v of new Set([version, json("manifest-beta.json").version as string])) {
+			expect(existsSync(`release-notes/${v}.md`), `release-notes/${v}.md`).toBe(true);
+			expect(read(`release-notes/${v}.md`).trim().length).toBeGreaterThan(200);
+		}
+	});
+
+	it("the store's rules for the manifest: an id without 'obsidian', a description of at most 250 characters that ends with a full stop", () => {
+		const m = json("manifest.json");
+		expect(m.id).toBe("local-vault-agent");
+		expect(`${m.id} ${m.name} ${m.description}`.toLowerCase()).not.toContain("obsidian");
+		expect(m.description.length).toBeLessThanOrEqual(250);
+		expect(m.description).toMatch(/\.$/);
+		expect(m.isDesktopOnly).toBe(false);
+	});
+});
+
+describe("links and pictures in the documents", () => {
+	/** GitHub's name for a heading. */
+	const anchor = (h: string) => h.toLowerCase().replace(/`|\*|\[|\]\([^)]*\)/g, "").replace(/[^\p{L}\p{N}\s_-]/gu, "").trim().replace(/\s/g, "-");
+
+	it("lead somewhere", () => {
+		const broken: string[] = [];
+		for (const doc of DOCS) {
+			for (const m of read(doc).replace(/```[\s\S]*?```/g, "").matchAll(/\]\(([^)\s]+)\)|(?:src|href)="([^"]+)"/g)) {
+				const link = m[1] ?? m[2];
+				if (/^[a-z]+:/i.test(link)) continue;
+				const [file, hash] = link.split("#");
+				const target = file ? join(dirname(doc), decodeURIComponent(file)) : doc;
+				if (!existsSync(target)) broken.push(`${doc}: ${link}`);
+				else if (hash && target.endsWith(".md")) {
+					const names = Array.from(read(target).matchAll(/^#{1,6}\s+(.+)$/gm), (h) => anchor(h[1]));
+					if (!names.includes(hash)) broken.push(`${doc}: ${link} (no such heading)`);
+				}
+			}
+		}
+		expect(broken).toEqual([]);
+	});
+});
+
+describe("what the guide describes is what there is", () => {
+	const guide = flat("docs/guide.md");
+	const everything = DOCS.map(flat).join(" ");
+
+	it("every command of the chat", () => {
+		expect(SLASH_COMMANDS.filter((c) => !new RegExp(`\`${c.name}[\` ]`).test(everything)).map((c) => c.name)).toEqual([]);
+	});
+
+	it("every tool the model has, and how many", () => {
+		const NUMBER: Record<number, string> = { 18: "eighteen", 19: "nineteen", 20: "twenty", 21: "twenty-one", 22: "twenty-two" };
+		expect(guide).toContain(`The model gets ${NUMBER[ALL_TOOLS.length]} tools`);
+		expect(ALL_TOOLS.filter((x) => !guide.includes(`\`${x.name}\``)).map((x) => x.name)).toEqual([]);
+	});
+
+	it("every command of the command palette", () => {
+		const names = Object.entries(en).filter(([k]) => k.startsWith("cmd.") && k !== "cmd.prompt").map(([, v]) => v.replace(/ \([^)]*\)$/, ""));
+		expect(names.length).toBeGreaterThan(20);
+		expect(names.filter((n) => !everything.toLowerCase().includes(n.toLowerCase()))).toEqual([]);
+	});
+});
+
+describe("the numbers the documents give are the defaults", () => {
+	const settings = flat("docs/settings.md");
+	it.each([
+		["**Context window (`num_ctx`)** — default 32768", DEFAULT_SETTINGS.numCtx, 32768],
+		["**Temperature** — default 0.6", DEFAULT_SETTINGS.temperature, 0.6],
+		["**Note gists** — off by default", DEFAULT_SETTINGS.gists, false],
+		["**Search before the first reply** — on by default", DEFAULT_SETTINGS.preSearch, true],
+		["It hands over four passages", DEFAULT_SETTINGS.preSearchPassages, 4],
+		["**Quick answers on a slow computer** — on by default", DEFAULT_SETTINGS.quickAnswers, true],
+		["**Vault outline** — *Full* by default", DEFAULT_SETTINGS.outlineSize, "full"],
+		["**Past chats to keep** — 100", DEFAULT_SETTINGS.pastChats, 100],
+		["**Get the model ready while you type** — on by default", DEFAULT_SETTINGS.warmUp, true],
+		["**Folder of your prompts** — `Prompts` by default", DEFAULT_SETTINGS.promptsFolder, "Prompts"],
+		["**Conventions note** — `AGENT.md` by default", DEFAULT_SETTINGS.conventionsNote, "AGENT.md"],
+	])("%s", (sentence, now, then) => {
+		expect(settings).toContain(sentence);
+		expect(now).toEqual(then);
+	});
+});
+
+describe("the tests in a real Obsidian", () => {
+	const workflow = read(".github/workflows/e2e-obsidian.yml");
+	const steps = Array.from(workflow.matchAll(/grep -F "✓ ([^"]+)" wdio\.log/g), (m) => m[1]);
+	const files = readdirSync("e2e-obsidian/specs").map((f) => ({ f, specs: Array.from(read(`e2e-obsidian/specs/${f}`).matchAll(/\bit\((["'`])(.+?)\1,/g), (m) => m[2]) })).filter((x) => x.specs.length);
+	const specs = files.flatMap((x) => x.specs);
+
+	it("every step of the workflow looks for a test that exists: a renamed one would fail for no reason", () => {
+		expect(steps.filter((s) => !specs.some((x) => x.includes(s)))).toEqual([]);
+	});
+
+	it("a failing test turns the run red, and so does a file of tests that was never run (each file has a step of its own)", () => {
+		expect(specs.length).toBeGreaterThan(30);
+		expect(workflow).toContain('! grep -Eq "[0-9]+ failing" wdio.log');
+		expect(files.filter((x) => !x.specs.some((s) => steps.some((step) => s.includes(step)))).map((x) => x.f)).toEqual([]);
+	});
+});
+
+describe("the workflows", () => {
+	it("test and build before anything is published", () => {
+		const release = read(".github/workflows/release.yml");
+		const at = (s: string) => release.indexOf(s);
+		expect(at("npm test")).toBeGreaterThan(0);
+		expect(at("npm run build")).toBeGreaterThan(at("npm test"));
+		expect(at("gh release create")).toBeGreaterThan(at("npm run build"));
+		expect(read(".github/workflows/ci.yml")).toMatch(/npm test[\s\S]*npm run build/);
+	});
+});

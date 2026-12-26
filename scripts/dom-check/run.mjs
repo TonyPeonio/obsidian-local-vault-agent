@@ -12,6 +12,7 @@
  */
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import esbuild from "esbuild";
@@ -120,6 +121,19 @@ export function connect(url) {
 	});
 }
 
+/** A web server on this computer that remembers what it was asked for: GET /asked gives the list. */
+export function countingServer() {
+	const asked = [];
+	const server = createServer((request, response) => {
+		response.setHeader("Access-Control-Allow-Origin", "*");
+		if (request.url === "/asked") return response.end(JSON.stringify(asked));
+		asked.push(request.url);
+		response.statusCode = 404;
+		response.end();
+	});
+	return new Promise((ready) => server.listen(0, "127.0.0.1", () => ready({ port: server.address().port, close: () => server.close() })));
+}
+
 async function main() {
 	const browser = findBrowser();
 	if (!browser) {
@@ -127,12 +141,15 @@ async function main() {
 		return 0;
 	}
 	const page = await build();
-	const codes = await Promise.all([runPart(browser, page, "chat", 9300), runPart(browser, page, "setup", 9800)]);
+	const counting = await countingServer();
+	const codes = await Promise.all([runPart(browser, page, `chat&counting=${counting.port}`, 9300), runPart(browser, page, "setup", 9800)]);
+	counting.close();
 	return Math.max(...codes);
 }
 
 /** One part of the check in its own browser; its lines are printed together when it is done. */
-async function runPart(browser, page, part, firstPort) {
+async function runPart(browser, page, query, firstPort) {
+	const part = query.split("&")[0];
 	const lines = [];
 	const print = (line) => lines.push(line);
 	const profile = join(out, `profile-${part}`);
@@ -144,7 +161,7 @@ async function runPart(browser, page, part, firstPort) {
 	// and scroll events come with frames.
 	const child = spawn(
 		browser,
-		["--headless=new", `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--disable-gpu", "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--window-size=1340,1240", `${pathToFileURL(page).href}?part=${part}`],
+		["--headless=new", `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--disable-gpu", "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--window-size=1340,1240", `${pathToFileURL(page).href}?part=${query}`],
 		{ stdio: "ignore" },
 	);
 	let code = 1;

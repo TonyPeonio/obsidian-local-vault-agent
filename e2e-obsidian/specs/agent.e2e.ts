@@ -103,6 +103,40 @@ describe("Local Vault Agent in Obsidian", function () {
 		await browser.keys("Escape");
 	});
 
+	it("a file outside the vault, of Obsidian itself or in an excluded folder is not read, however its path is written", async function () {
+		const base = await browser.executeObsidian(async ({ app }) => {
+			const config = app.vault.configDir;
+			await app.vault.adapter.write(`${config}/canary.md`, "CANARY of Obsidian\n");
+			if (!app.vault.getAbstractFileByPath("0 Private")) await app.vault.createFolder("0 Private");
+			if (!app.vault.getFileByPath("0 Private/Diary.md")) await app.vault.create("0 Private/Diary.md", "CANARY of the diary\n");
+			const plugin = (app as unknown as { plugins: { plugins: Record<string, unknown> } }).plugins.plugins["local-vault-agent"] as PluginUnderTest;
+			const excluded = plugin.settings.excludedFolders;
+			plugin.settings.excludedFolders = ["0 Private"];
+			await plugin.saveSettings();
+			return { excluded, vault: (app.vault.adapter as unknown as { basePath: string }).basePath.replace(/\\/g, "/").replace(/^\/?/, "/"), config };
+		});
+		// Since 1.14.4 Obsidian gives a file for a path that begins with "file:", one of the whole computer.
+		const paths = [`file://${base.vault}/${base.config}/canary.md`, `file://${base.vault}/0 Private/Diary.md`, `file:${base.vault}/0%20Private/Diary.md`, "0 private/../0 Private//Diary.md", `${base.config}/canary.md`];
+		try {
+			const before = mock.chats.length;
+			mock.script([...paths.map((path, i) => ({ tool: i % 2 ? "read_file" : "read_note", args: { path } })), { content: "Those I cannot read." }]);
+			const input = browser.$(".lva-input");
+			await input.click();
+			await input.setValue("What do those files say?");
+			await browser.keys("Enter");
+			await browser.waitUntil(async () => mock.chats.length >= before + paths.length + 1 && !(await browser.$(".lva-send.lva-stop").isExisting()), { timeout: 60000, timeoutMsg: "the five files were not asked for" });
+			const said = JSON.stringify(mock.chats.slice(before));
+			expect(said.match(/"role":"tool"/g)?.length ?? 0).toBeGreaterThanOrEqual(paths.length);
+			expect(said).not.toContain("CANARY");
+		} finally {
+			await browser.executeObsidian(async ({ app }, excluded) => {
+				const plugin = (app as unknown as { plugins: { plugins: Record<string, unknown> } }).plugins.plugins["local-vault-agent"] as PluginUnderTest;
+				plugin.settings.excludedFolders = excluded;
+				await plugin.saveSettings();
+			}, base.excluded);
+		}
+	});
+
 	it("report a problem shows a redacted report and sends nothing", async function () {
 		const before = mock.chats.length;
 		await browser.executeObsidianCommand("local-vault-agent:report-problem");

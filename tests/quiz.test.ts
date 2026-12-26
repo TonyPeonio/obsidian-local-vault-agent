@@ -94,7 +94,19 @@ describe("questions and grades", () => {
 		expect(qs[1].cite).toBe("[[Courses/CSCI 470/2026-10-02#Transcript|2026-10-02 › 14:00]]");
 	});
 
+	it("takes one question in whatever shape the model puts it", () => {
+		const one = { question: "What does contamination default to?", answer: "0.05", source: "L.md", quote: "defaults to 0.05" };
+		const notes = [{ path: "L.md", content: LECTURE }];
+		for (const raw of [{ questions: [one] }, [one], one]) {
+			const text = JSON.stringify(raw);
+			for (const said of [text, "```json\n" + text + "\n```", `Here is [1] question:\n${text}\nGood luck!`]) expect(parseQuestions(said, notes).map((q) => q.question), said).toEqual([one.question]);
+		}
+		for (const raw of ["[]", "{}", "[null, 7, \"x\"]", "null", '{"questions":7}', '{"questions":[null]}', ""]) expect(parseQuestions(raw, notes), raw).toEqual([]);
+	});
+
 	it("reads grades, and treats skips as wrong", () => {
+		expect(parseGrade('[{"verdict":"correct","feedback":"Yes."}]')).toEqual({ verdict: "correct", feedback: "Yes." });
+		expect(() => parseGrade("[]")).not.toThrow();
 		expect(parseGrade('{"verdict":"correct","feedback":"Yes."}')).toEqual({ verdict: "correct", feedback: "Yes." });
 		expect(parseGrade('{"verdict":"Partially correct","feedback":"Half."}').verdict).toBe("partial");
 		expect(parseGrade('{"verdict":"incorrect","feedback":"No."}').verdict).toBe("wrong");
@@ -172,7 +184,7 @@ describe("QuizEngine", () => {
 		writing.release();
 
 		const grading = gate.acquire("quiz")!;
-		const q = { question: "Default contamination?", answer: "0.05", source: "L.md", quote: "The contamination parameter defaults to 0.05" };
+		const q = { question: "Default contamination?", answer: "0.05", source: "L.md", quote: "The contamination parameter defaults to 0.05", cite: "[[L]]" };
 		const grade = engine.grade(q, "0.5", LECTURE, grading.signal);
 		grading.stop();
 		await expect(grade).rejects.toMatchObject({ name: "AbortError" });

@@ -1,3 +1,5 @@
+import { CodeFences, headingIn, propertiesLength } from "./note-lines";
+
 /**
  * Splits a markdown note into embedding-sized chunks along heading and paragraph
  * boundaries. Pure function so it is unit-tested directly.
@@ -29,9 +31,8 @@ export interface ChunkOptions {
 const DEFAULTS: Required<ChunkOptions> = { target: 1400, max: 2200 };
 
 export function stripFrontmatter(content: string): { frontmatter: string; body: string } {
-	const m = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
-	if (!m) return { frontmatter: "", body: content };
-	return { frontmatter: m[1], body: content.slice(m[0].length) };
+	const length = propertiesLength(content);
+	return { frontmatter: content.slice(0, length).split(/\r?\n/).slice(1).join("\n").replace(/\n?---[ \t]*\n?$/, ""), body: content.slice(length) };
 }
 
 /**
@@ -42,7 +43,8 @@ export function stripFrontmatter(content: string): { frontmatter: string; body: 
  */
 export function unchunkedText(content: string): string {
 	const { frontmatter, body } = stripFrontmatter(content);
-	const headings = body.split(/\r?\n/).filter((line) => /^#{1,6}\s/.test(line));
+	const fences = new CodeFences();
+	const headings = body.split(/\r?\n/).filter((line) => !fences.take(line) && /^#{1,6}\s/.test(line));
 	return [frontmatter, ...headings].filter(Boolean).join("\n");
 }
 
@@ -53,20 +55,19 @@ export function chunkMarkdown(content: string, opts: ChunkOptions = {}): Chunk[]
 
 	// 1. Split into sections by heading.
 	const sections: { heading: string; crumb: string; lines: string[] }[] = [{ heading: "", crumb: "", lines: [] }];
-	let inFence = false;
+	const fences = new CodeFences();
 	/** The headings the current line is nested under, outermost first. */
 	const stack: { level: number; text: string }[] = [];
 	let h1Count = 0;
 	let firstH1 = "";
 	for (const line of lines) {
-		if (/^\s*(```|~~~)/.test(line)) inFence = !inFence;
-		const h = !inFence && line.match(/^(#{1,6})\s+(.+?)\s*#*\s*$/);
-		if (h) {
-			const level = h[1].length;
-			if (level === 1 && h1Count++ === 0) firstH1 = h[2].trim();
+		const h = fences.take(line) ? null : headingIn(line);
+		if (h?.text) {
+			const { level, text } = h;
+			if (level === 1 && h1Count++ === 0) firstH1 = text;
 			while (stack.length && stack[stack.length - 1].level >= level) stack.pop();
-			stack.push({ level, text: h[2].trim() });
-			sections.push({ heading: h[2].trim(), crumb: stack.map((s) => s.text).join(CRUMB_SEPARATOR), lines: [] });
+			stack.push(h);
+			sections.push({ heading: text, crumb: stack.map((s) => s.text).join(CRUMB_SEPARATOR), lines: [] });
 		} else {
 			sections[sections.length - 1].lines.push(line);
 		}
@@ -104,7 +105,7 @@ export function chunkMarkdown(content: string, opts: ChunkOptions = {}): Chunk[]
 export function splitSentences(text: string): string[] {
 	const out: string[] = [];
 	let start = 0;
-	const re = /[.!?]+\s+/g;
+	const re = /[.!?]\s+/g;
 	let m: RegExpExecArray | null;
 	while ((m = re.exec(text)) !== null) {
 		out.push(text.slice(start, m.index + m[0].length).trimEnd());
@@ -114,12 +115,15 @@ export function splitSentences(text: string): string[] {
 	return out.filter((s) => s.length > 0);
 }
 
-/** The line under a table's heading row: `|---|:--:|`, with or without the outer bars. */
+/** The line under a table's heading row: `|---|:--:|`, with or without the outer bars. (`isRule` asks it.) */
 const TABLE_RULE = /^(?:\s*>)*\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)+\|?\s*$|^(?:\s*>)*\s*\|\s*:?-+:?\s*\|\s*$/;
+
+/** Whether a line is a table's rule. How much space is in it says nothing, and a lot of it takes long. */
+const isRule = (line: string): boolean => /-/.test(line) && TABLE_RULE.test(line.replace(/\s+/g, " "));
 
 /** Where a table in these lines begins, looking from line `from` on: the index of its heading row, or -1. A table inside a callout or a quote (`> | a | b |`) is one too. */
 export function tableStart(lines: string[], from = 0): number {
-	for (let i = Math.max(1, from + 1); i < lines.length; i++) if (TABLE_RULE.test(lines[i]) && lines[i - 1].includes("|")) return i - 1;
+	for (let i = Math.max(1, from + 1); i < lines.length; i++) if (lines[i - 1].includes("|") && isRule(lines[i])) return i - 1;
 	return -1;
 }
 
@@ -154,7 +158,7 @@ function splitTable(para: string, max: number): string[] | null {
 	};
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i];
-		if (i + 1 < lines.length && line.includes("|") && TABLE_RULE.test(lines[i + 1])) {
+		if (i + 1 < lines.length && line.includes("|") && isRule(lines[i + 1])) {
 			head = [line, lines[i + 1]];
 			const first = lines[i + 2]?.includes("|") ? lines[i + 2].length + 1 : 0;
 			if (current.length && size + line.length + lines[i + 1].length + 2 + first > max) push();

@@ -31,7 +31,7 @@ import { CHAT_CAP, GARDEN_SECTIONS, capReport, gardenVault, planLinkRepairs, pla
 import LocalVaultAgentPlugin from "../src/main";
 import { isExcluded } from "../src/settings";
 import type { AgentView } from "../src/view";
-import { FakeVault } from "./fakes";
+import { bare, FakeVault } from "./fakes";
 import { Notice } from "./obsidian-mock";
 
 /**
@@ -386,8 +386,8 @@ describe("the excluded folders are a boundary for what was learned", () => {
 		// What ObsidianVault does with an excluded path: it does not resolve.
 		const source = {
 			getMetadata: () => ({ links: ["Private/New/x"] }),
-			resolve: () => null,
-			resolveFile: () => null,
+			fileAt: () => null,
+			linkTarget: () => null,
 		};
 		const mem = emptyMemory();
 		noteShown(mem, report({ broken: [{ path: "A.md", target: "Old/x" }] }), CHAT_CAP);
@@ -415,7 +415,7 @@ describe("/garden in the plugin", () => {
 				return true;
 			},
 		} as unknown as AgentView;
-		const p = Object.assign(Object.create(LocalVaultAgentPlugin.prototype) as LocalVaultAgentPlugin, {
+		const p = bare(LocalVaultAgentPlugin, {
 			settings: { gardenLearning: opts.learning, semanticSearch: false, conventionsNote: "", dailyInboxHeading: "Capture", excludedFolders: opts.excluded ?? [], autoApproveEdits: false },
 			index: { ready: false },
 			vault,

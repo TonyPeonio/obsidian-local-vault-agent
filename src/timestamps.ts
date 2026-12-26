@@ -62,7 +62,7 @@ function opensTurn(m: ChatMessage): boolean {
 }
 
 const ATTACHED_NOTE = /^--- Attached note: (.+) ---$/gm;
-const WIKILINK = /\[\[([^\]|#^]+)[^\]]*\]\]/g;
+const WIKILINK = /\[\[([^\]|#^]{1,500})(?:[|#^][^\]]{0,500})?\]\]/g;
 const TRANSCRIPT_HEAD = /^# (.+?) \(transcript/;
 
 /** Where the turn around `messages[index]` starts: its opening user message, or 0. */
@@ -133,7 +133,7 @@ export async function playAt(api: unknown, path: string, seconds: number, failed
 }
 
 /** Elements whose text is left as it is: code, links and controls. */
-const SKIP = new Set(["CODE", "PRE", "A", "BUTTON", "KBD", "SCRIPT", "STYLE", "TEXTAREA"]);
+const SKIP = new Set(["CODE", "SAMP", "PRE", "A", "BUTTON", "KBD", "SCRIPT", "STYLE", "TEXTAREA"]);
 
 /**
  * Replaces each timestamp in the text under `root` with the node `make` returns for it, except in

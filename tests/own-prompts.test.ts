@@ -74,6 +74,8 @@ describe("what is sent", () => {
 
 	it("is nothing when something it needs is missing, and says what", () => {
 		expect(fillPrompt("---\na: 1\n---\n\n", none)).toEqual({ missing: "empty" });
+		// A block with nothing in it ends at once, and not at a line across the page further down.
+		for (const mark of ["", "\uFEFF"]) expect(fillPrompt(`${mark}---\n---\nTranslate this:\n\n{{input}}\n\n---\nKeep the links.\n`, { ...none, input: "Hello" })).toEqual({ text: "Translate this:\n\nHello\n\n---\nKeep the links." });
 		expect(fillPrompt("{{selection}} {{input}}", none)).toEqual({ missing: "selection" });
 		expect(fillPrompt("{{note}}", none)).toEqual({ missing: "note" });
 		expect(fillPrompt("{{input}}", none)).toEqual({ missing: "input" });

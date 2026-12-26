@@ -1,6 +1,6 @@
 import { chunkMarkdown, unchunkedText, type Chunk } from "./chunker";
 import type { NearNote } from "./index";
-import { LexicalIndex, lexTokens, wordPassages } from "./retrieval";
+import { LexicalIndex, lexTokens, wordForms, wordPassages } from "./retrieval";
 import type { Passage, VaultAccess } from "./types";
 
 /**
@@ -114,8 +114,11 @@ export class WordIndex {
 		const own = this.files.get(path);
 		if (!own || !this.opts.shouldIndex(path)) return null;
 		const words = new Map<string, number>();
+		/** How this note writes a word, to show it: the index has it in a form that need not be one. */
+		const written = new Map<string, string>();
 		const count = (text: string, times: number) => {
 			for (const w of lexTokens(text)) words.set(w, (words.get(w) ?? 0) + times);
+			for (const [form, w] of wordForms(text)) if (!written.has(form)) written.set(form, w);
 		};
 		// The name says what the note is about, more than any one line of it.
 		count(noteTitle(path), 3);
@@ -124,7 +127,11 @@ export class WordIndex {
 		const out: NearNote[] = [];
 		for (const h of this.lex.near(path, words, limit, (p) => !this.opts.shouldIndex(p) || (skip?.(p) ?? false))) {
 			const chunk = this.files.get(h.path)?.chunks[h.idx];
-			if (chunk) out.push({ path: h.path, score: h.score, heading: chunk.heading, crumb: chunk.crumb, text: chunk.text, shared: h.shared });
+			if (!chunk) continue;
+			// As the passage shown writes them, so that they are found in it.
+			const there = wordForms(chunk.text);
+			const shared = h.shared.map((form) => there.get(form) ?? written.get(form) ?? form);
+			out.push({ path: h.path, score: h.score, heading: chunk.heading, crumb: chunk.crumb, text: chunk.text, shared });
 		}
 		return out;
 	}

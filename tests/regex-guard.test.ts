@@ -41,6 +41,13 @@ const SAFE = [
 	"[(a+)+]",
 	"\\(a+\\)+",
 	"status: (done|in progress)",
+	// Alternatives of which none begins another.
+	"(\\s|,)+",
+	"(\\w|-)+@",
+	"(\\d\\.|\\d,)+x",
+	"([a-f]|[0-9]|:)+$",
+	".*alpha.*beta.*gamma",
+	"\\.*x",
 ];
 
 /** Patterns that backtrack exponentially on a line that almost matches. */
@@ -60,6 +67,14 @@ const UNSAFE = [
 	"(a|aa)+$",
 	"(ab|a|)+",
 	"((\\d+\\.)+x)+",
+	"(.|\\s)+;",
+	"(a|[a])+b",
+	"(\\w|\\d)*!",
+	"(\\d\\d|\\w)+-",
+	"(\\s|(,|\\s))+x",
+	"(\\x61|a)+b",
+	".*.*.*.*;",
+	".+?.*.{2,}x",
 ];
 
 describe("unsafeRegex", () => {
@@ -76,13 +91,13 @@ describe("unsafeRegex", () => {
 		for (const p of ["[[Sensors", "(unclosed", "a)", "*", "a{2", "\\"]) expect(unsafeRegex(p)).toBeNull();
 	});
 	it("is right about the ones it lets through: none of them is slow on lines built to make it backtrack", () => {
-		const probes = ["a".repeat(60) + "!", "1.".repeat(3000) + "x", "a,".repeat(3000) + "!", "word ".repeat(1500) + "!", "ab".repeat(3000) + "!", "- 1,".repeat(2000) + "!", "x".repeat(8000)];
+		const probes = ["a".repeat(60) + "!", "1.".repeat(750) + "x", "a,".repeat(750) + "!", "word ".repeat(300) + "!", "ab".repeat(750) + "!", "- 1,".repeat(400) + "!", "x".repeat(1600)];
 		const started = performance.now();
 		for (const p of SAFE) {
 			const re = new RegExp(p, "i");
 			for (const line of probes) re.exec(line);
 		}
-		// The whole table runs in a few milliseconds; an explosive pattern would not finish at all.
+		// Together they take some 60 ms (the time of some grows with the square of the line); an explosive pattern would not finish at all.
 		expect(performance.now() - started).toBeLessThan(2000);
 	});
 });

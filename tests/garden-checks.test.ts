@@ -19,7 +19,7 @@ import { CHAT_CAP, GARDEN_SECTIONS, capReport, gardenFixes, gardenVault, renderG
 import LocalVaultAgentPlugin from "../src/main";
 import { DEFAULT_SETTINGS, migrateSettings } from "../src/settings";
 import { AgentView } from "../src/view";
-import { FakeVault } from "./fakes";
+import { bare, FakeVault } from "./fakes";
 
 /**
  * The checks of /garden that can be turned off: the sentence in the chat that does it (and the
@@ -480,7 +480,7 @@ describe("the plugin's report with a check turned off", () => {
 				return true;
 			},
 		} as unknown as AgentView;
-		const p = Object.assign(Object.create(LocalVaultAgentPlugin.prototype) as LocalVaultAgentPlugin, {
+		const p = bare(LocalVaultAgentPlugin, {
 			settings: { gardenLearning: learning, semanticSearch: false, conventionsNote: "", dailyInboxHeading: "Capture", excludedFolders: [], autoApproveEdits: true, ...(gardenChecks ? { gardenChecks } : {}) },
 			index: { ready: false },
 			vault,

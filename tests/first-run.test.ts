@@ -13,7 +13,7 @@ import { DEFAULT_SETTINGS } from "../src/settings";
 import { RECOMMENDED, bestInstalled, downloadSize, evaluateSetup, formatProgress, isSetupProblem, setupPlan, type SetupInput } from "../src/setup";
 import { starters, type StarterInput } from "../src/starters";
 import type { NoteInfo } from "../src/types";
-import { FakeVault } from "./fakes";
+import { bare, FakeVault } from "./fakes";
 
 /** The first minutes with the plugin: which model it recommends, what it offers when no server answers, and what the empty chat shows. */
 
@@ -148,6 +148,15 @@ describe("the checklist without a server", () => {
 });
 
 describe("the checklist with a server", () => {
+	it("an index made with another embedding model is not 'all set': it is not used until it is made again", () => {
+		const index = (over: object) => evaluateSetup({ ...BASE, models: [model("qwen3.5:9b", 6), model("nomic-embed-text", 0.3, ["embedding"])], index: { indexedFiles: 5, building: false, pending: 0, ...over } }).find((s) => s.id === "index")!;
+		expect(index({})).toMatchObject({ state: "ok", detail: "5 notes indexed." });
+		expect(index({ outdated: true })).toMatchObject({ state: "missing", fix: { kind: "index" } });
+		expect(index({ outdated: true, building: true }).state).toBe("warn");
+		// Before the first note there is none that could be outdated.
+		expect(index({ outdated: true, indexedFiles: 0 }).detail).toContain("None of your 10 notes");
+	});
+
 	it("offers a model that is already here beside the download", () => {
 		const chat = evaluateSetup({ ...BASE, models: [model("llama3.1:8b", 4.9)] })[1];
 		expect(chat).toMatchObject({ state: "missing", fix: { kind: "pull", model: "qwen3.5:4b", role: "chat" }, alt: { kind: "use", model: "llama3.1:8b", role: "chat" } });
@@ -226,7 +235,7 @@ describe("switching to a server that was found", () => {
 	const shown = () => (Notice as unknown as { shown: string[] }).shown;
 
 	function plugin(models: ModelInfo[] | null) {
-		const p = Object.assign(Object.create(LocalVaultAgentPlugin.prototype) as LocalVaultAgentPlugin, {
+		const p = bare(LocalVaultAgentPlugin, {
 			settings: { ...DEFAULT_SETTINGS },
 			client: {
 				listModels: async () => {
@@ -241,7 +250,7 @@ describe("switching to a server that was found", () => {
 		});
 		p.saveSettings = async () => void (p as unknown as { saved: number }).saved++;
 		(p as unknown as { index: unknown }).index = { syncAll: async () => void (p as unknown as { synced: number }).synced++ };
-		return p as LocalVaultAgentPlugin & { saved: number; synced: number };
+		return p as typeof p & { useServer: LocalVaultAgentPlugin["useServer"] };
 	}
 
 	it("takes its address, a chat model and an embedding model it has, and keeps Ollama's address", async () => {
@@ -321,7 +330,7 @@ describe("questions made from the vault", () => {
 	it("are read from Obsidian's cache: links from excluded folders, the sample notes and daily notes do not count", () => {
 		const paths = ["Projects/Robot.md", "a.md", "b.md", "c.md", `${SAMPLE_FOLDER}/Start here.md`, "Daily/2026-01-01.md"];
 		const links = Object.fromEntries([["a.md", 1], ["b.md", 2], ["Secret/x.md", 1]].map(([from]) => [from, { "Projects/Robot.md": 1 }]));
-		const p = Object.assign(Object.create(LocalVaultAgentPlugin.prototype) as LocalVaultAgentPlugin, {
+		const p = bare(LocalVaultAgentPlugin, {
 			settings: { ...DEFAULT_SETTINGS },
 			dailyFolder: "Daily",
 			vault: { listNotes: () => paths.map((x) => note(x, 1, 50)), resolve: () => null },

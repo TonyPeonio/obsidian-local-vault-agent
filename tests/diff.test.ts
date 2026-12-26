@@ -2,6 +2,18 @@ import { describe, expect, it } from "vitest";
 import { applyTextEdit, computeDiff } from "../src/diff";
 
 describe("computeDiff", () => {
+	it("a long table changed in every row is shown at once, and to the letter", () => {
+		const table = (cell: string) => `# Prices\n\n${Array.from({ length: 6000 }, (_, i) => `| ${i} | ${cell} |\n`).join("")}\nThe end`;
+		const from = performance.now();
+		const d = computeDiff(table("value"), table("x"));
+		expect(performance.now() - from).toBeLessThan(3000);
+		expect([d.added, d.removed]).toEqual([6000, 6000]);
+		const lines = (type: string) => d.lines.filter((l) => l.type === type).map((l) => l.text);
+		expect(lines("remove")).toEqual(table("value").split("\n").slice(2, 6002));
+		expect(lines("add")).toEqual(table("x").split("\n").slice(2, 6002));
+		expect(lines("same")).toEqual(["# Prices", "", "", "The end"]);
+	});
+
 	it("counts added and removed lines", () => {
 		const d = computeDiff("a\nb\nc\n", "a\nB\nc\nd\n");
 		expect(d.added).toBe(2);

@@ -1,7 +1,7 @@
 import { CARD_SNIPPET_CHARS, readablePassage } from "./found";
-import { LEGACY_SUGGESTIONS_NOTE, dailyNoteTest } from "./gardener";
+import { LEGACY_SUGGESTIONS_NOTE, dailyNoteTest, unlinkable } from "./gardener";
 import type { NearNote } from "./index";
-import { unlinkable } from "./orphan-homes";
+import { linkedNotes } from "./linked-notes";
 import { snippetNear } from "./search";
 import type { FoundKind, VaultAccess } from "./types";
 
@@ -45,14 +45,8 @@ export function nearSkip(opts: { dailyFolder?: string; conventions?: string | nu
 }
 
 /** The notes this one links to and the ones that link to it. */
-export function linkedWith(vault: Pick<VaultAccess, "getMetadata" | "resolve">, note: string): Set<string> {
-	const meta = vault.getMetadata(note);
-	const out = new Set(meta.backlinks);
-	for (const raw of meta.links) {
-		const target = (raw.split("#")[0] ?? "").split("|")[0]?.trim() ?? "";
-		const to = target ? vault.resolve(target) : null;
-		if (to) out.add(to);
-	}
+export function linkedWith(vault: Pick<VaultAccess, "getMetadata" | "linkTarget">, note: string): Set<string> {
+	const out = new Set([...vault.getMetadata(note).backlinks, ...linkedNotes(vault, note)]);
 	out.delete(note);
 	return out;
 }

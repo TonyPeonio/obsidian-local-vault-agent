@@ -134,8 +134,15 @@ stay clean. Under the report is one button per section, and each acts on the fin
 - *Repoint moved links* — a link like `[[Old folder/Note]]` whose note now lives elsewhere is
   rewritten to where it is (only when exactly one note or file has that name).
 - *Link mentions* — the first plain mention of a note's name becomes `[[path|the words as written]]`.
-- *Remove identical copies* — when the same text exists twice (a copied folder, a sync conflict),
-  links to the copy are repointed to the note that stays and the copy goes to the trash.
+- *Remove identical copies* — when a note exists twice (a copied folder, a sync conflict), links to
+  the copy are repointed to the note that stays and the copy goes to the trash. A copy that is still
+  linked to (a note changed while its diff was open) is kept. Two notes are copies only when their
+  names say so (*Plan* and *Plan 1*, *Plan copy*, or *Plan* in another folder), their text is the
+  same, their links lead to the same notes, and the one that goes has no property the other lacks (two
+with one text and other properties are listed, without the button).
+  Daily notes, lectures or people whose template is not filled in yet have the same text and are not
+  copies; of two or three notes with one text and different names the report says so, without this
+  button.
 - *Process daily inboxes* opens the daily-notes dialog.
 - *Suggest links for orphans* — shows at once, without the model, one line per orphan: `[[orphan]]
   ← [[note that should link to it]]` and why, then the ones with no good home in one sentence.
@@ -389,7 +396,8 @@ single diff you approve; reject it and the link points at the heading. That was 
 **Quiz me.** *"Quiz me on CSCI 470 since October 1"* (or the command, or `/quiz`) picks the notes:
 the course's lectures from Lecture Companion when it is installed, otherwise notes whose path has
 the topic's words, otherwise a search. Dates can be written as `2026-10-01`, `last week`,
-`the last 2 weeks`, `monday`, `Oct 3`. The chat model writes the questions with the notes in front
+`the last 2 weeks`, `monday`, `Oct 3`, `October`; with a date alone (*"Quiz me since monday"*) it is
+about everything since then. The chat model writes the questions with the notes in front
 of it (a question whose source is not one of those notes is dropped), the chat asks them one at a
 time, and each answer is graded against the source passage, with the answer and a link to the
 paragraph. *skip* passes, *stop* ends. At the end the missed ones are added to
@@ -454,7 +462,7 @@ It needs no chat model, and no model at all to begin with:
   A word tells more the rarer it is in your vault, headings are left out, and words that always
   stand in the same notes (the fields of a template, the two parts of a name) count about once. Each
   card names the words both have. The first list reads every note once: about four seconds for
-  10,000 short notes on the desktop it was tried on, and a tenth of a second for each list after it.
+  10,000 short notes on the laptop it was tried on, and a tenth of a second for each list after it.
 
 Unlike `/related`, which proposes links and names a note only when it stands out, this is a list to
 look through: the closest are always shown, in order, also when none is very close. Excluded
@@ -468,7 +476,8 @@ checked at start-up and every minute. A job never writes: it runs against an in-
 the vault, and what it would have written waits in `pending.json` until you are back at the
 keyboard, when a notice and a status-bar badge (*🤖 3 to review*) offer the review. Each change is
 then an ordinary diff; one whose note you edited in the meantime is carried over when the edits do
-not overlap and skipped when they do. The commands *Run the nightly daily-notes job now* and
+not overlap and skipped when they do. An inbox item leaves its daily note only when a topic note got
+it in the same review: one that is found in no topic note stays where it was. The commands *Run the nightly daily-notes job now* and
 *Write this week's digest now* run them on demand. A job and a chat turn never run at the same
 time: a job that comes due while you chat waits a minute, and a message sent while a job runs
 waits in the chat's queue until the job has finished. While a job runs the chat shows a bar with **Stop** (also the command
@@ -636,7 +645,18 @@ with a version that cannot search yet (before 0.8.0), it says so in one sentence
 Semantic search chunks each note by heading, embeds the chunks with the embedding model, and
 stores the vectors in the plugin's folder (`index-shards/`, see [Large vaults](benchmarks.md#large-vaults)).
 The index updates incrementally when you change notes. A passage is ranked by meaning and by
-the question's words together.
+the question's words together. A word is found in the singular and the plural (*box*, *boxes*), and
+one with a hyphen by its parts too (*robot* finds *chess-robot*); where a note has the whole word, those
+with only a part of it are left out. With another embedding model the
+stored vectors say nothing: until the index is built again (`/index`, or the button in the settings)
+the search goes by words alone, and the settings say so.
+
+**Settings on several computers.** When a sync brings settings that were changed elsewhere, they are
+used at once, without a restart. A settings file that cannot be read (a sync that broke off) is kept
+beside the new one as `data-unreadable.json` (a second one as `data-unreadable-2.json`), and a notice says
+so. The folders you had excluded were in it: check *Excluded folders* then. One that another program only holds
+is read again; as long as it cannot be, the plugin does not start, because it could not tell which folders are private, and a
+notice says so. When a scheduled job last ran is taken from the computer where it ran later.
 
 ## Languages
 
@@ -681,7 +701,7 @@ browser makes when you submit the issue.
 
 What is left out, by construction and with tests: API keys and anything named like a key or
 token; URL query strings and credentials; e-mail addresses; your *Extra instructions* (only their
-length); the vault's path (shown as `<vault>`) and your home folder (`~`); note contents and
+length); the vault's path (shown as `<vault>`) with the name of a note after it (`<vault>/*.md`), and your home folder (`~`); note contents and
 chat text, unless you tick *Include the last chat*, which adds the questions, the answers and
 the names and sizes of the tool calls. The log is kept in memory only (200 lines) and is gone
 when Obsidian closes.

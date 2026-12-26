@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { SemanticIndex, type IndexData } from "../src/index";
 import LocalVaultAgentPlugin from "../src/main";
 import type { OllamaClient } from "../src/ollama";
-import { FakeOllama, FakeVault } from "./fakes";
+import { bare, FakeOllama, FakeVault } from "./fakes";
 
 /**
  * Review of 24f190f and 7269840 (the index while a note is in the embedding request, and the size
@@ -286,7 +286,7 @@ describe("the keyword scan of a large vault asks the index with the note's size 
 		vault.seed(NOTE, "The printer bed is levelled with three screws. The nozzle temperature for PETG is 240 degrees.", T);
 		// The embedding server does not answer, so the search falls back to the keyword scan.
 		state.down = true;
-		const p = Object.assign(Object.create(LocalVaultAgentPlugin.prototype) as LocalVaultAgentPlugin, { index, vault, app: { metadataCache: { getCache: () => null } } });
+		const p = bare(LocalVaultAgentPlugin, { index, vault, app: { metadataCache: { getCache: () => null } } });
 		const hits = await p.hybridSearch("nozzle temperature PETG", 5);
 		expect(hits.map((h) => h.path)).toContain(NOTE);
 		// An unchanged note is still answered from memory: the scan does not read 2,000 files.

@@ -24,7 +24,7 @@ export interface StoredChunk {
  * 1 used the title and the nearest heading only. A stored note with another value is chunked
  * again on the next sync; chunks whose embedded text did not change keep their vectors.
  */
-export const EMBED_FORMAT = 2;
+export const EMBED_FORMAT = 3;
 
 export interface StoredFile {
 	mtime: number;
@@ -44,6 +44,8 @@ export interface StoredFile {
 	 * kept: such a note is read again on the next sync (its vectors are kept, nothing is embedded).
 	 */
 	rest?: string;
+	/** The note's name its vectors were made with, while that is another one than it has now: it was renamed and is to be embedded again. */
+	title?: string;
 }
 
 export interface IndexData {
@@ -192,6 +194,8 @@ interface MemFile {
 	chunks: MemChunk[];
 	/** See `StoredFile.rest`. */
 	rest: string;
+	/** See `StoredFile.title`. */
+	title?: string;
 	/** Length of the sum of the chunk vectors, worked out when it is first needed (`nearNotes`). */
 	sumLength?: number;
 }
@@ -283,6 +287,8 @@ export class SemanticIndex {
 	private running: Promise<void> = Promise.resolve();
 	private building = false;
 	private lastError: string | undefined;
+	/** Why the index could not be saved the last time; gone with the next save that works. */
+	private saveError: string | undefined;
 	private saveTimer: number | null = null;
 	private abort: AbortController | null = null;
 	private dirty = false;
@@ -341,6 +347,9 @@ export class SemanticIndex {
 	private ensureLex(): Promise<void> {
 		if (this.lexBuilt) return Promise.resolve();
 		this.lexBuilding ??= (async () => {
+			// Not before `lexBuilding` is set: a small vault is done without a pause, and the promise
+			// stored after it was over would stay there, so that no rebuild ever built the words again.
+			await Promise.resolve();
 			this.lex.clear();
 			this.lexStale.clear();
 			let n = 0;
@@ -358,10 +367,14 @@ export class SemanticIndex {
 	}
 
 	private clear(): void {
+		// What is being embedded right now is for the index that is thrown away, perhaps by another model.
+		if (this.inHand !== null) this.inHandGone = true;
+		// A word index that is being built goes on with the notes there were: they are looked at again after it.
+		if (this.lexBuilding) for (const path of this.files.keys()) this.lexStale.add(path);
+		else this.lexStale.clear();
 		this.files.clear();
 		this.lex.clear();
 		this.lexBuilt = false;
-		this.lexStale.clear();
 		this.totalChunks = 0;
 		this.dims = 0;
 		this.model = this.opts.getModel();
@@ -383,7 +396,7 @@ export class SemanticIndex {
 			// An older embed format stays searchable as it is, and is chunked again on the next sync. So
 			// is an entry without the words outside its chunks: until that sync has read the note, it is
 			// out of date like any other and `absentWords` reads it (or says nothing).
-			this.files.set(path, { mtime: (f.fmt ?? 1) === EMBED_FORMAT && f.rest !== undefined ? f.mtime : STALE_MTIME, ...(typeof f.size === "number" ? { size: f.size } : {}), chunks, rest: f.rest ?? "" });
+			this.files.set(path, { mtime: (f.fmt ?? 1) === EMBED_FORMAT && f.rest !== undefined ? f.mtime : STALE_MTIME, ...(typeof f.size === "number" ? { size: f.size } : {}), ...(typeof f.title === "string" ? { title: f.title } : {}), chunks, rest: f.rest ?? "" });
 			this.totalChunks += chunks.length;
 			this.lexUpdate(path);
 		}
@@ -444,12 +457,18 @@ export class SemanticIndex {
 			indexedFiles: this.files.size,
 			totalChunks: this.totalChunks,
 			pending: this.queue.size,
-			lastError: this.lastError,
+			lastError: this.lastError ?? this.saveError,
 		};
 	}
 
+	/** Whether there is something to search by meaning. Not while another embedding model is set than the index was made with: vectors of two models say nothing about each other. */
 	get ready(): boolean {
-		return this.opts.isEnabled() && this.files.size > 0;
+		return this.opts.isEnabled() && this.files.size > 0 && !this.outdated;
+	}
+
+	/** Whether the index was made with another embedding model than the one set now. `syncAll` begins it again. */
+	get outdated(): boolean {
+		return this.model !== this.opts.getModel();
 	}
 
 	/**
@@ -499,7 +518,7 @@ export class SemanticIndex {
 			if (!this.opts.shouldIndex(note.path)) continue;
 			live.add(note.path);
 			const stored = this.files.get(note.path);
-			if (!stored || !sameVersion(stored, note.mtime, note.size)) {
+			if (!stored || !sameVersion(stored, note.mtime, note.size) || stored.title !== undefined) {
 				this.queue.add(note.path);
 				if (!this.unread.has(note.path)) this.unread.set(note.path, ++this.unreadSeq);
 			} else if (stored.size === undefined) {
@@ -515,6 +534,8 @@ export class SemanticIndex {
 		for (const path of Array.from(this.files.keys())) {
 			if (!live.has(path)) this.remove(path);
 		}
+		// So is the note being embedded right now, which may have no entry yet.
+		if (this.inHand !== null && !live.has(this.inHand)) this.inHandGone = true;
 		// A note marked unread that is gone, or no longer indexed (its folder was excluded), is nobody's to read.
 		for (const path of Array.from(this.unread.keys())) {
 			if (!live.has(path)) this.unread.delete(path);
@@ -611,8 +632,17 @@ export class SemanticIndex {
 		this.remove(oldPath);
 		if (this.opts.shouldIndex(newPath)) {
 			if (entry) {
-				this.setFile(newPath, entry);
+				// The name is part of what was embedded: with a new one the note is embedded again, or it
+				// would be found by its old name for good. Until then its old vectors serve.
+				const { title: earlier, ...rest } = entry;
+				const title = earlier ?? noteTitle(oldPath);
+				const renamed = title !== noteTitle(newPath);
+				this.setFile(newPath, renamed ? { ...rest, title } : rest);
 				this.scheduleSave();
+				if (renamed && !unread && this.opts.isEnabled()) {
+					this.queue.add(newPath);
+					void this.process();
+				}
 			}
 			if (unread) {
 				this.unread.set(newPath, ++this.unreadSeq);
@@ -897,8 +927,9 @@ export class SemanticIndex {
 		while (this.processing) await this.running;
 	}
 
+	/** Works through the queue. While a run is under way it takes what was queued since too, so that run is what there is to wait for; one that was cancelled takes nothing more, and another follows it. */
 	private process(): Promise<void> {
-		if (this.processing) return Promise.resolve();
+		if (this.processing) return this.abort?.signal.aborted ? this.running.then(() => (this.opts.isEnabled() ? this.process() : undefined)) : this.running;
 		this.running = this.drain();
 		return this.running;
 	}
@@ -924,8 +955,12 @@ export class SemanticIndex {
 		let lastEmit = 0;
 		try {
 			while (this.queue.size > 0 && !signal.aborted) {
+				// Another model was set, and nobody has begun the index again yet: its vectors do not belong in this one.
+				if (this.outdated) break;
 				const path = this.queue.values().next().value as string;
 				this.queue.delete(path);
+				// In a folder excluded since. What there is of it goes with the next sync.
+				if (!this.opts.shouldIndex(path)) continue;
 				if (!this.vault.exists(path)) {
 					this.remove(path);
 					continue;
@@ -943,7 +978,7 @@ export class SemanticIndex {
 					this.remove(path);
 					continue;
 				}
-				const model = this.opts.getModel();
+				const model = this.model;
 				const chunks = chunkMarkdown(content);
 				// A chunk whose heading and text are unchanged keeps its vector; only new or edited
 				// chunks go to the embedding model. A note that grows a paragraph at a time (a lecture
@@ -951,7 +986,8 @@ export class SemanticIndex {
 				// on each save, which on a laptop is a GPU burst every few seconds for nothing.
 				const chunkKey = (c: { crumb: string; text: string }) => `${c.crumb}\n${c.text}`;
 				const known = new Map<string, Float32Array>();
-				for (const c of this.files.get(path)?.chunks ?? []) known.set(chunkKey(c), c.vec);
+				const had = this.files.get(path);
+				if (had && had.title === undefined) for (const c of had.chunks) known.set(chunkKey(c), c.vec);
 				const vecs: (Float32Array | undefined)[] = chunks.map((c) => known.get(chunkKey(c)));
 				const missing = chunks.map((_, i) => i).filter((i) => vecs[i] === undefined);
 				const inputs = missing.map((i) =>
@@ -959,12 +995,13 @@ export class SemanticIndex {
 				);
 				for (let i = 0; i < inputs.length; i += batchSize) {
 					const vectors = await this.client.embed(model, inputs.slice(i, i + batchSize), signal);
+					if (this.inHandGone) break;
 					if (vectors.length && this.dims === 0) this.dims = vectors[0].length;
 					vectors.forEach((v, k) => (vecs[missing[i + k]] = normalize(new Float32Array(v))));
 				}
 				// Deleted, renamed or moved to an excluded folder while it was being read or embedded: what
 				// was computed belongs to a path that is gone (a rename has queued the new one).
-				if (this.inHandGone) continue;
+				if (this.inHandGone || !this.opts.shouldIndex(path)) continue;
 				this.inHand = null;
 				this.setFile(path, { mtime: stat?.mtime ?? Date.now(), ...(stat ? { size: stat.size } : {}), rest: unchunkedText(content), chunks: chunks.map((c, i) => ({ heading: c.heading, crumb: c.crumb, text: c.text, vec: vecs[i] as Float32Array })) });
 				// The index now holds the text that was read, unless the note changed again meanwhile.
@@ -980,6 +1017,8 @@ export class SemanticIndex {
 				}
 				if (this.sharded && now - this.lastFlush > 60_000) await this.flush();
 			}
+			// Everything is read: what went wrong before is over.
+			if (!signal.aborted && this.queue.size === 0 && this.unread.size === 0) this.lastError = undefined;
 		} catch (err) {
 			if (!signal.aborted) this.lastError = (err as Error).message;
 		} finally {
@@ -1003,7 +1042,7 @@ export class SemanticIndex {
 	}
 
 	private stored(file: MemFile): StoredFile {
-		return { mtime: file.mtime, ...(file.size !== undefined ? { size: file.size } : {}), fmt: EMBED_FORMAT, rest: file.rest, chunks: file.chunks.map((c) => ({ heading: c.heading, ...(c.crumb !== c.heading ? { crumb: c.crumb } : {}), text: c.text, vec: encodeVec(c.vec) })) };
+		return { mtime: file.mtime, ...(file.size !== undefined ? { size: file.size } : {}), fmt: EMBED_FORMAT, rest: file.rest, ...(file.title !== undefined ? { title: file.title } : {}), chunks: file.chunks.map((c) => ({ heading: c.heading, ...(c.crumb !== c.heading ? { crumb: c.crumb } : {}), text: c.text, vec: encodeVec(c.vec) })) };
 	}
 
 	/** Saves what changed. Calls queue up: a second flush starting while one is still writing could have its newer shard overwritten by the first one's older copy. */
@@ -1046,10 +1085,11 @@ export class SemanticIndex {
 				for (const [path, file] of this.files) files[path] = this.stored(file);
 				await this.store.save({ version: 1, model: this.model, dims: this.dims, files });
 			}
+			this.saveError = undefined;
 		} catch (err) {
 			this.dirty = true;
 			for (const i of shards) this.dirtyShards.add(i);
-			this.lastError = `Could not save index: ${(err as Error).message}`;
+			this.saveError = `Could not save index: ${(err as Error).message}`;
 			this.emit();
 		}
 	}

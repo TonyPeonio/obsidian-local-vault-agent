@@ -1,5 +1,6 @@
 import { stripFrontmatter } from "./chunker";
 import { matchPassages, passageLink, plainText } from "./citations";
+import { localDate } from "./note-lines";
 import { OllamaError, type OllamaClient } from "./ollama";
 import type { LectureInfo, NoteInfo } from "./types";
 
@@ -36,107 +37,163 @@ export interface QuizResult {
 	feedback: string;
 }
 
-function iso(d: Date): string {
-	return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
-const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+const NUMBERS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
+/** "5", "five", "a", "a couple of", "few". */
+const COUNT = `\\d+|an?|(?:a\\s+)?(?:couple\\s+of|few)|${NUMBERS.slice(1).join("|")}`;
+const UNIT = "day|week|month|year";
+const LAST = new RegExp(`^(?:last|past)\\s+(?:(${COUNT})\\s+)?(${UNIT})s?$`);
+const AGO = new RegExp(`^(${COUNT})\\s+(${UNIT})s?\\s+ago$`);
+/** Months that are a name or a word as well: "feedback from April", "what happened after May", "letters from Jan". */
+const ALSO_A_NAME = /^(?:jan|mar|march|apr|april|may|jun|june|aug|august)\.?$/i;
 const DAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 
 /**
  * A date phrase as YYYY-MM-DD, relative to `now`: "2026-10-01", "yesterday", "last week",
- * "last month", "3 days ago", "the last 2 weeks", "monday", "Oct 3", "October 3rd", "10/3".
+ * "last month", "3 days ago", "the last five weeks", "monday", "last Tues", "Oct 3", "October 3rd",
+ * "3 October", "October", "10/3", "10/3/26".
  * Null when it is not a date.
  */
 export function parseSince(phrase: string, now: Date): string | null {
-	const p = phrase.trim().toLowerCase().replace(/[.,!?]+$/, "").replace(/^(the|this)\s+/, "");
+	// ("The sun", "the SAT" and "the march" are no days and no month.)
+	const p = phrase.trim().toLowerCase().replace(/[.,!?]+$/, "").replace(/^(?:this|the(?=\s+(?:last|past|\d)))\s+/, "");
 	const d = new Date(now.getFullYear(), now.getMonth(), now.getDate());
 	const isoM = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(p);
 	if (isoM) return `${isoM[1]}-${isoM[2].padStart(2, "0")}-${isoM[3].padStart(2, "0")}`;
-	if (p === "today") return iso(d);
-	if (p === "yesterday") return iso(new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1));
+	if (p === "today") return localDate(d);
+	if (p === "yesterday") return localDate(new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1));
 	const unit = (u: string) => (u.startsWith("day") ? 1 : u.startsWith("week") ? 7 : u.startsWith("month") ? 30 : u.startsWith("year") ? 365 : 0);
-	const last = /^(?:last|past)\s+(?:(\d+|a|one|two|three|four)\s+)?(day|days|week|weeks|month|months|year|years)$/.exec(p);
-	const ago = /^(\d+|a|one|two|three|four)\s+(day|days|week|weeks|month|months|year|years)\s+ago$/.exec(p);
-	const m = last ?? ago;
+	const m = LAST.exec(p) ?? AGO.exec(p);
 	if (m) {
-		const words: Record<string, number> = { a: 1, one: 1, two: 2, three: 3, four: 4 };
-		const n = m[1] === undefined ? 1 : (words[m[1]] ?? Number(m[1]));
-		return iso(new Date(d.getFullYear(), d.getMonth(), d.getDate() - n * unit(m[2])));
+		const said = m[1] ?? "a";
+		const n = /^an?$/.test(said) ? 1 : /couple/.test(said) ? 2 : /few/.test(said) ? 3 : NUMBERS.includes(said) ? NUMBERS.indexOf(said) : Number(said);
+		return localDate(new Date(d.getFullYear(), d.getMonth(), d.getDate() - n * unit(m[2])));
 	}
-	const dayIdx = DAYS.findIndex((x) => p === x || p === `last ${x}` || p === x.slice(0, 3));
+	const weekday = p.replace(/^last\s+/, "").replace(/\.$/, "");
+	const dayIdx = weekday.length < 3 ? -1 : DAYS.findIndex((x) => x.startsWith(weekday));
 	if (dayIdx >= 0) {
 		const back = ((d.getDay() - dayIdx + 7) % 7) || 7;
-		return iso(new Date(d.getFullYear(), d.getMonth(), d.getDate() - back));
+		return localDate(new Date(d.getFullYear(), d.getMonth(), d.getDate() - back));
 	}
-	const md = /^([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?$/.exec(p) ?? null;
-	const slash = /^(\d{1,2})\/(\d{1,2})(?:\/(\d{4}))?$/.exec(p);
+	// The month by its name or the beginning of it: "Mar 5", not "Mark 5".
+	const monthOf = (name: string) => MONTHS.findIndex((x) => x.startsWith(name));
+	const md = /^([a-z]{3,9})\.?(?:\s+(\d{1,2})(?:st|nd|rd|th)?)?(?:,?\s+(\d{4}))?$/.exec(p);
+	const dm = /^(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?([a-z]{3,9})\.?(?:,?\s+(\d{4}))?$/.exec(p);
+	const slash = /^(\d{1,2})\/(\d{1,2})(?:\/(\d{4}|\d{2}))?$/.exec(p);
 	let month = -1;
 	let day = 0;
 	let year: number | null = null;
-	if (md && MONTHS.includes(md[1].slice(0, 3))) {
-		month = MONTHS.indexOf(md[1].slice(0, 3));
-		day = Number(md[2]);
+	if (md && monthOf(md[1]) >= 0) {
+		month = monthOf(md[1]);
+		day = Number(md[2] ?? 1);
 		year = md[3] ? Number(md[3]) : null;
+	} else if (dm && monthOf(dm[2]) >= 0) {
+		month = monthOf(dm[2]);
+		day = Number(dm[1]);
+		year = dm[3] ? Number(dm[3]) : null;
 	} else if (slash) {
 		month = Number(slash[1]) - 1;
 		day = Number(slash[2]);
-		year = slash[3] ? Number(slash[3]) : null;
+		year = slash[3] ? Number(slash[3]) + (slash[3].length === 2 ? 2000 : 0) : null;
 	}
 	if (month >= 0 && month < 12 && day >= 1 && day <= 31) {
 		let y = year ?? d.getFullYear();
 		if (year === null && new Date(y, month, day).getTime() > d.getTime()) y--;
-		return iso(new Date(y, month, day));
+		return localDate(new Date(y, month, day));
 	}
 	return null;
 }
 
+/** `text` without the signs of `signs` at its end. (A pattern would look at a long run of them again from each of them.) */
+function withoutEnd(text: string, signs: string): string {
+	let end = text.length;
+	while (end > 0 && signs.includes(text[end - 1])) end--;
+	return text.slice(0, end);
+}
+
+/** A date stands in the last words of a request; what is before them may be a whole page that was pasted. */
+const DATE_WITHIN = 60;
+
 /** "Quiz me on CSCI 470 since October 1" → { topic, since }, or null when the text is not a quiz request. */
 export function parseQuizRequest(text: string, now: Date): QuizRequest | null {
-	const t = text.trim().replace(/[.!?]+$/, "");
-	const m = /^(?:please\s+)?(?:quiz|test)\s+me(?:\s+(?:on|about|over|from))?\s*(.*)$/i.exec(t);
+	const t = withoutEnd(text.trim(), ".!?");
+	// "me" is a word: "Test methods for the sensor" is a question for the assistant.
+	const m = /^(?:please\s+)?(?:quiz|test)\s+me(?![\p{L}\p{N}_'’-])[\s,:;.!?–—-]*(?:topic\s*:\s*)?(.*)$/iu.exec(t);
 	if (!m) return null;
 	let rest = m[1].trim();
+	if (/(?:^|[\s,])please$/i.test(rest)) rest = withoutEnd(rest.slice(0, -"please".length), " \t,");
+	const start = Math.max(0, rest.length - DATE_WITHIN);
+	const end = rest.slice(start);
 	let since: string | undefined;
-	const sinceM = /\s*\b(?:since|from|after|starting)\s+(.+)$/i.exec(rest) ?? /\s*\b(?:in|from|over)\s+(the\s+(?:last|past)\s+.+)$/i.exec(rest) ?? /\s*\b((?:last|this)\s+(?:week|month))$/i.exec(rest);
-	if (sinceM) {
-		const parsed = parseSince(sinceM[1].replace(/^this\s+week$/i, "last week").replace(/^this\s+month$/i, "last month"), now);
-		if (parsed) {
-			since = parsed;
-			rest = rest.slice(0, sinceM.index).trim();
-		}
+	// The first word a date can follow, and is followed by one to the end: "quotes from Kant since October 1".
+	const dates = Array.from(end.matchAll(/(?:^|\s)(?=((?:since|from|after|starting|in|over)\s+)(.+)$)/gi), (x) => ({ at: start + x.index, by: x[1].trim().toLowerCase(), phrase: x[2] }));
+	const last = /(?:^|\s)((?:the\s+)?(?:last|this)\s+(?:week|month))$/i.exec(end);
+	if (last) {
+		const before = end.slice(0, last.index);
+		// ("Letters from his last week" are of no date; "vitamin A last week" are.)
+		const owned = /last/i.test(last[1]) && (/(?:\b(?:his|her|its|their|my|our|your)|['’]s?)$/i.test(before) || /\ba$/.test(before));
+		if (!owned) dates.push({ at: start + last.index, by: "", phrase: last[1] });
 	}
-	rest = rest.replace(/^(?:my|the)\s+/i, "").replace(/\s+(?:notes|lectures|course)$/i, "").trim();
-	return { topic: rest, since };
+	for (const { at, by, phrase } of dates) {
+		// After "in" and "over" only a time is one: "in the last two weeks", not "in May".
+		if (/^(?:in|over)$/.test(by) && !/^(?:the\s+)?(?:last|past|this)\s/i.test(phrase)) continue;
+		// "Since April" is a date; from or after April may be a person.
+		if (/^(?:from|after)$/.test(by) && ALSO_A_NAME.test(phrase.trim())) continue;
+		const parsed = parseSince(phrase.replace(/^this\s+(?=(?:week|month)$)/i, "last "), now) ?? (by === "since" ? parseSince(`${phrase} ago`, now) : null);
+		if (!parsed) continue;
+		since = parsed;
+		rest = rest.slice(0, at).trim();
+		break;
+	}
+	rest = rest
+		.replace(/^(?:on|about|over|from)(?:\s+|$)/i, "")
+		.replace(/^(?:my|the)\s+/i, "")
+		.replace(/\s(?:notes|lectures|course)$/i, "")
+		.trim();
+	// "My notes since October 1" are all of them. "My lectures" may be in a folder of that name.
+	return { topic: since && /^notes$/i.test(rest) ? "" : rest, since };
 }
 
 /** The date a note is about: its YYYY-MM-DD in the name or path, else its modified day. */
 export function noteDate(n: NoteInfo): string {
-	return /(\d{4}-\d{2}-\d{2})/.exec(n.path)?.[1] ?? iso(new Date(n.mtime));
+	return /(\d{4}-\d{2}-\d{2})/.exec(n.path)?.[1] ?? localDate(new Date(n.mtime));
+}
+
+/** The words of a topic, a course or a path: "[[Optics]]" and "optics' basics" say "optics"; "C#" and "C++" are not "C". */
+function quizWords(text: string): string[] {
+	return text.toLowerCase().match(/[\p{L}\p{M}\p{N}]+(?:[+#]+(?![\p{L}\p{N}]))?/gu) ?? [];
 }
 
 /**
  * The notes a quiz on `topic` since `since` is drawn from, oldest first, at most `max`. With
  * Lecture Companion's lectures: the lectures of the courses the topic names. Otherwise the notes
- * whose path contains every word of the topic. Empty when nothing matches by name (the caller
- * then searches by meaning).
+ * whose path contains every word of the topic, and without a topic all since the date. Empty when
+ * nothing matches by name (the caller then searches by meaning).
  */
 export function selectQuizNotes(notes: NoteInfo[], req: QuizRequest, lectures: LectureInfo[] = [], max = 12): string[] {
 	const topic = req.topic.trim().toLowerCase();
 	const since = req.since ?? "0000-00-00";
 	if (lectures.length) {
 		const courses = Array.from(new Set(lectures.map((l) => l.course)));
-		const match = courses.filter((c) => topic && (c.toLowerCase().includes(topic) || topic.includes(c.toLowerCase())));
-		if (match.length || !topic) {
+		// Word by word: "HTML basics" does not name the course "ML". The topic may leave off the end of a word, "chem".
+		const words = (s: string) => ` ${quizWords(s).join(" ")}`;
+		const asked = words(topic);
+		const all = !topic || /^(?:lectures?|courses?)$/.test(topic);
+		const match = courses.filter((c) => {
+			// Chinese, Japanese and Thai have no spaces between the words.
+			if (/[\u0e00-\u0eff\u3040-\u30ff\u3400-\u9fff]/.test(c)) return topic !== "" && (topic.includes(c.toLowerCase()) || c.toLowerCase().includes(topic));
+			return asked.trim() && words(c).trim() && (words(c).includes(asked) || `${asked} `.includes(`${words(c)} `));
+		});
+		if (match.length || all) {
 			const picked = lectures
-				.filter((l) => (!topic || match.includes(l.course)) && l.date >= since)
+				.filter((l) => (all || match.includes(l.course)) && l.date >= since)
 				.sort((a, b) => a.date.localeCompare(b.date))
 				.map((l) => l.path);
 			if (picked.length) return picked.slice(-max);
 		}
 	}
-	const words = topic.split(/\s+/).filter((w) => w.length >= 2);
-	if (words.length === 0) return [];
+	const words = quizWords(topic).filter((w) => w.length >= 2);
+	if (words.length === 0 && (topic || !req.since)) return [];
 	return notes
 		.filter((n) => {
 			const p = n.path.toLowerCase();
@@ -149,7 +206,7 @@ export function selectQuizNotes(notes: NoteInfo[], req: QuizRequest, lectures: L
 
 /** Note text for the question prompt: no frontmatter, no embeds, budgeted per note. */
 export function quizSourceText(content: string, budget: number): string {
-	const body = stripFrontmatter(content).body.replace(/!\[\[[^\]]*\]\]/g, "").replace(/\n{3,}/g, "\n\n").trim();
+	const body = stripFrontmatter(content).body.replace(/!\[\[[^\]]{0,1000}\]\]/g, "").replace(/\n{3,}/g, "\n\n").trim();
 	return body.length > budget ? body.slice(0, budget) + "\n[…]" : body;
 }
 
@@ -165,7 +222,8 @@ export function questionsPrompt(topic: string, notes: { path: string; text: stri
 
 /** The JSON object or array in a model reply (code fences and chatter around it ignored), or null. */
 export function extractJson(raw: string): unknown {
-	const t = raw.replace(/```(?:json)?/gi, "").trim();
+	// What stands around it, a code fence too, is left out by looking for its brackets.
+	const t = raw.trim();
 	for (const [open, close] of [
 		["{", "}"],
 		["[", "]"],
@@ -189,10 +247,12 @@ export function extractJson(raw: string): unknown {
  */
 export function parseQuestions(raw: string, notes: { path: string; content: string }[]): QuizQuestion[] {
 	const json = extractJson(raw);
-	const list = Array.isArray(json) ? json : Array.isArray((json as { questions?: unknown } | null)?.questions) ? (json as { questions: unknown[] }).questions : [];
+	const inside = (json as { questions?: unknown } | null)?.questions;
+	// One question may come without a list around it; and a bare list of one is read as the one in it (see `extractJson`).
+	const list = Array.isArray(json) ? json : Array.isArray(inside) ? inside : json ? [json] : [];
 	const out: QuizQuestion[] = [];
 	for (const item of list) {
-		const q = item as Record<string, unknown>;
+		const q = (item ?? {}) as Record<string, unknown>;
 		const question = typeof q.question === "string" ? q.question.trim() : "";
 		const answer = typeof q.answer === "string" ? q.answer.trim() : "";
 		const quote = typeof q.quote === "string" ? q.quote.trim() : "";
@@ -202,7 +262,7 @@ export function parseQuestions(raw: string, notes: { path: string; content: stri
 		const note =
 			notes.find((n) => noMd(n.path) === noMd(src)) ??
 			notes.find((n) => noMd(n.path).endsWith("/" + noMd(src)) || (n.path.split("/").pop() ?? "").replace(/\.md$/i, "").toLowerCase() === noMd(src)) ??
-			(quote ? notes.find((n) => plainText(n.content).includes(plainText(quote))) : undefined);
+			(plainText(quote) ? notes.find((n) => plainText(n.content).includes(plainText(quote))) : undefined);
 		if (!note) continue;
 		const para = (quote ? matchPassages(`"${quote}"`, note.content, 1)[0] : undefined) ?? matchPassages(`${question} ${answer}`, note.content, 1)[0];
 		const cite = para ? passageLink(note.path, para, para.blockId) : `[[${note.path.replace(/\.md$/i, "")}]]`;
@@ -214,7 +274,7 @@ export function parseQuestions(raw: string, notes: { path: string; content: stri
 
 /** An answer that is no answer ("skip", "idk", "?"), graded wrong without asking the model. */
 export function isNonAnswer(text: string): boolean {
-	return /^\s*(?:|\?+|skip|pass|next|idk|i\s*don'?t\s*know|no idea|dunno|-+)\s*[.!]*\s*$/i.test(text);
+	return /^\s*(?:|\?+|skip|pass|next|idk|i\s*(?:don['’]?t|do\s+not)\s*know|no idea|dunno|-+)\s*[.!]*\s*$/i.test(text);
 }
 
 export function gradePrompt(q: QuizQuestion, given: string, sourceText: string): string {
@@ -233,12 +293,111 @@ export function gradePrompt(q: QuizQuestion, given: string, sourceText: string):
 		.join("\n");
 }
 
+/** Where "right" is a judgement and not the side, a law or a word like "rights": "That's right.", "You are right about the lens". */
+const JUDGED_RIGHT = /(?:^\s*(?:\w+ly\s+)?|[.!,:]\s*|\b(?:that|it|you|answer|all|got\s+(?:it|this|that))(?:['’]s|['’]re|\s+(?:is|are|was|were))?\s+(?:\w+ly\s+|quite\s+|all\s+|absolutely\s+)?)right(?=\s*(?:[.!,;:)–—]|$|\s(?:about|that|on|in|and|but|here)\b))/i;
+
+/** "Correct, not complete", "correct_but_not_complete". */
+const RIGHT_NOT_WHOLE = /\b(?:correct|right)[\s_,;()–—-]{1,3}(?:(?:but|and|though|although|yet|only|still)[\s_]+){0,2}not[\s_-]+(?:yet[\s_]+)?complete(?!ly)/i;
+
+/**
+ * What a verdict in words says; null when it says none. "Not correct" is no "correct", and "the correct
+ * answer is light" and "the right ventricle" say nothing of the answer that was given.
+ */
+function verdictIn(sentence: string): Verdict | null {
+	const text = sentence
+		.replace(/\b(?:the|an?|its|your)\s+(?:only\s+|one\s+)?(?:correct|right)\b(?=\s*[-\w])/gi, " ")
+		// "Correct answer: the lens", "Correct would be the lens."
+		.replace(/\bcorrect(?=\s+(?:(?:answer|solution)\s*(?::|\s(?:is|was|would)\b)|is\b|was\b|would\b))/gi, " ");
+	if (RIGHT_NOT_WHOLE.test(text) || /\bpart(?:ial|ly)|\bincomplete|\bnot[\s_-]+(?:quite|entirely|fully|completely|totally)|\b(?:mostly|almost|nearly)[\s_-]+(?:correct|right)/i.test(text) || HALF[1].test(text)) return "partial";
+	if (/\b(?:incorrect|wrong)|\b(?:hardly|barely|far\s+from)\s+(?:correct|right)\b|(?:not|n['’]t)[\s_-]+(?!(?:only|just|merely|simply)\b)(?:(?:\w+\s+)?(?:correct|right)|(?:(?!(?:and|but)\b)\w+\s+){0,4}correctly)\b/i.test(text)) return "wrong";
+	return /\bcorrect(?:ly)?\b/i.test(text) || JUDGED_RIGHT.test(text) ? "correct" : null;
+}
+
+/** A sentence that is a verdict and nothing else: "Correct.", "That's right!", "Your answer is not quite right". Not "You correctly named the lens". */
+const ONLY_VERDICT = /^\W*(?:(?:yes|no|well)\W+)?(?:(?:that|this|it|you|(?:your|the)(?:\s+\w+['’]s)?\s+answer)(?:['’]s|['’]re|\s+(?:is|are|was))\s+)?(?:(?:\w+ly|not|quite|almost)\s+)*(?:correct|right|incorrect|wrong|incomplete|partial)\W*$/i;
+
+/** "Correct, but …": what comes takes some of it back, so the words before the comma are not the whole verdict. */
+const TAKEN_BACK = /^\W*(?:but|yet|though|although|however|except|only|just|if|not|incomplete|partly|partially)\b/i;
+
+/** What is said of the answer itself, somewhere in the text: "Good try, but that is not correct", "your answer is incomplete". */
+const OF_THE_ANSWER = /(?:^|[.!?,;:]\s*|\bbut\s+)((?:your|the)\s+(?:\w+['’]s\s+)?(?:answer|response|explanation)(?:\s+(?:given|provided))?|that(?:\s+part)?)(?:['’]s|\s+(?:is|was|seems|remains))\s+(?=([^\n.!:;]{1,300}))/gi;
+/** What in such a sentence speaks of the matter: a clause, up to the "but" behind it, … */
+const CLAUSE = /\b(?:because|since|as|that|which|why|how|when|where)\b(?:(?!,?\s(?:but|yet|though|although|however)\b)[\s\S])*/gi;
+/** … what stands behind a comma and does not begin like a verdict ("That's right, the light is partly absorbed"), … */
+const ASIDE = /,(?!\s*(?:and\s+)?(?:(?:only|still|also|\w{2,20}ly)\s+)?(?:but|yet|though|although|however|so\s+it|only|just|not|almost|mostly|nearly|part(?:ial|ly)|incomplete|incorrect|wrong))[^,]*/gi;
+/** … and "incomplete combustion", "partial pressure". */
+const PART_OF_THE_MATTER = /\b(?:incomplete|part(?:ial(?:ly)?|ly)) +(?!(?:answer|response|explanation|credit|match(?:es|ing)?|correct|right|true|accurate|valid|acceptable|complete|incorrect|wrong|supported|aligned|consistent|answered|cover(?:s|ed|ing)|address(?:es|ed|ing)|there|here|because|as|since|and|but|without|in|at|on|by|for|if|when|though|with|due|regarding|compared)\b)\w+/gi;
+function ofTheAnswer(text: string): Verdict | null {
+	const said = Array.from(text.matchAll(OF_THE_ANSWER), (m, i) => {
+		// Further on, a "that" is something in the matter ("Many think so, but that is wrong"), unless it is what "you" or "the answer" said.
+		if (i > 0 && /^that$/i.test(m[1]) && !/\byou|\b(?:the|this)\s+(?:answer|response)\b/i.test(text.slice(Math.max(0, m.index - 80), m.index))) return null;
+		if (/^(?:your|the\s+\w+['’])/i.test(m[1]) && /^(?:(?:only|still|also|\w{2,20}ly)\s+){0,2}(?:incomplete|part(?:ial|ly))/i.test(m[2])) return "partial";
+		const words = m[2].replace(/\b(?:however,|except\s+that\b|which\s+is(?=\s+(?:not|wrong|incorrect)\b))/gi, "but");
+		return verdictIn(words.replace(CLAUSE, " ").replace(ASIDE, " ").replace(PART_OF_THE_MATTER, " "));
+	});
+	// Praise of a part does not outweigh what is missing in the whole.
+	return said.find((v) => v === "partial" || v === "wrong") ?? (said.includes("correct") ? "correct" : null);
+}
+
+/** The verdict a sentence begins with, unless what comes after a comma takes "correct" back. Nothing takes back "wrong" or "partly correct". */
+function toItsEnd(sentence: string, text: string): Verdict | null {
+	if (RIGHT_NOT_WHOLE.test(sentence)) return "partial";
+	const clause = sentence.split(/[;,–—]/)[0];
+	const [verdict, rest, after] = [verdictIn(clause), sentence.slice(clause.length), text.slice(text.indexOf(sentence) + sentence.length)];
+	return (verdict === "correct" && TAKEN_BACK.test(rest) ? (verdictIn(rest) ?? ([HALF_OF_IT, ...HALF.slice(1)].some((words) => words.test(after)) ? "partial" : ofTheAnswer(after))) : null) ?? verdict;
+}
+
+/** The verdict that is named as such or that a grading in words begins with. "The result is correctly drawn" and "as a result" name none. */
+function clearVerdict(text: string): Verdict | null {
+	// Behind a colon, behind a dash, or below a heading or bold words of its own.
+	const named = /\b(?:(?:verdict|grade)\b[ \t*_"'’]*(?:[:=]|[-–—][ \t]|\r?\n)|verdict\s+is\b)\W{0,6}([^\n.:]+)/i.exec(text)?.[1] ?? "";
+	const result = /\bresult[\s*_"'’]*[:=]\W{0,6}([^\n.,;]+)/i.exec(text)?.[1] ?? "";
+	const first = text.split(/[.!:\n]/)[0];
+	const opening = ONLY_VERDICT.test(first) ? verdictIn(first) : ONLY_VERDICT.test(first.split(/[;,–—]/)[0]) ? toItsEnd(first, text) : null;
+	return toItsEnd(named, text) ?? (ONLY_VERDICT.test(result) ? verdictIn(result) : null) ?? opening;
+}
+
+/** The verdict of a grading in words: a clear one, else what the whole says. */
+const verdictOf = (text: string): Verdict | null => clearVerdict(text) ?? verdictIn(text);
+
+/** What a mark in place of a verdict says by itself; null for one that is not clear ("B-", "7"). */
+function markIn(mark: string): Verdict | null {
+	const m = mark.replace(/_/g, " ").trim().replace(/[.!]+$/, "");
+	if (/^(?:(?:very\s+)?(?:accurate|good|great|excellent|perfect|exact|complete|sufficient|satisfactory|acceptable|valid)|match(?:es|ing)?|true|yes|a\+?|pass(?:ed)?|full(?:\s+(?:marks?|points?|credit))?|100\s*%|0*([1-9]\d*)\s*(?:\/|of|out\s+of)\s*\1)$/i.test(m)) return "correct";
+	if (/^(?:false|no|none|f|fail(?:ed|ing|s|ure)?|zero|0(?:[.,]0+)?(?:\s*(?:%|points?|(?:\/|of|out\s+of)\s*\d+))?|no\s+(?:match|credit|answer)|(?:not|un)\s*answered|inaccurate|insufficient|unsatisfactory|mistaken|missing)$/i.test(m)) return "wrong";
+	return /^half\b/i.test(m) ? "partial" : null;
+}
+
+/** What only yes or no has no word for. That light is "partly reflected" is no verdict, nor is "incomplete combustion", whatever stands before it. */
+const HALF = [
+	/\bpart(?:ial)?ly\s+(?:correct|right|true)|\b(?:mostly|almost|nearly|not\s+quite)\s+(?:correct|right)/i,
+	/\b(?:(?:(?:answer|explanation|response|description|definition|reasoning|list|reply|solution|summary)(?:\s+(?:given|provided|here|you\s+(?:gave|wrote)|of(?:\s+\w+){1,3}))?|that|it|this)(?:\s+(?:is|was|seems|remains|looks|appears)|['’]s)\s+(?:\w+\s+){0,3}|\bma(?:kes?|king)\s+(?:your\s+\w+|the\s+(?:answer|explanation|response|description|definition|reasoning|list|reply|solution|summary))\s+|(?:but|though|yet|however),?\s+(?:(?:still|also|somewhat|rather|quite|a\s+(?:bit|little)|[a-z]{2,20}ly)\s+){0,3}|(?:^|[.!:]\s*))(?:incomplete|not\s+(?!(?:only|just|merely|simply)\b)(?:\w+\s+)?complete)\b(?=\s*(?:[.!,:;()–—]|-\s|$)|\s+(?:because|as|since|and|but|without|in|for|though|with|due|regarding|on|(?:when\s+)?compared)\b)/i,
+	/\bincomplete\s+(?:answer|explanation|response|description|definition|list)\b/i,
+];
+
+/** "Partly correct" where it is said of the answer, not of a theory in the matter: "It is only partially correct", "Overall: partially correct". */
+const HALF_OF_IT = /(?:(?:^|[.!:]\s*)(?:(?:so|thus|overall|therefore|only)[\s,]+){0,2}|\b(?:(?:answer|explanation|response|it|this|that)(?:\s+(?:is|was|seems|remains)|['’]s)|you(?:\s+are|['’]re))\s+(?:\w+\s+){0,2})(?:part(?:ial)?ly\s+(?:correct|right|true)|(?:mostly|almost|nearly|not\s+quite)\s+(?:correct|right))/i;
+
 export function parseGrade(raw: string): { verdict: Verdict; feedback: string } {
-	const json = extractJson(raw) as { verdict?: unknown; feedback?: unknown } | null;
-	const v = typeof json?.verdict === "string" ? json.verdict.toLowerCase() : "";
+	const json = extractJson(raw) as Record<string, unknown> | null;
 	const feedback = typeof json?.feedback === "string" ? json.feedback.trim() : raw.replace(/[{}"]/g, "").trim().slice(0, 400);
-	const verdict: Verdict = /partial|partly/.test(v) ? "partial" : /correct|right/.test(v) && !/incorrect/.test(v) ? "correct" : v ? "wrong" : /\bpartial/i.test(raw) ? "partial" : /\bincorrect|\bwrong/i.test(raw) ? "wrong" : /\bcorrect\b/i.test(raw) ? "correct" : "wrong";
-	return { verdict, feedback };
+	if (!json) return { verdict: verdictIn((/"verdict"\s*:\s*"([^"]+)"/.exec(raw)?.[1] ?? "").replace(/_/g, " ")) ?? verdictOf(raw) ?? "wrong", feedback };
+	// Small models call the field by another name now and then, and some put a mark there ("A", "0/5").
+	const fields = [json.verdict, json.grade, json.result].filter((x) => ["string", "number", "boolean"].includes(typeof x)).map(String).filter((x) => x.trim());
+	const said = fields.map((x) => verdictIn(x.replace(/_/g, " "))).find((v) => v !== null);
+	if (said) return { verdict: said, feedback };
+	const mark = fields.map(markIn).find((v) => v !== null);
+	const inWords = clearVerdict(feedback) ?? ofTheAnswer(feedback);
+	// (Yes and no have no word for what is half right.)
+	if (inWords === "partial" && mark === "wrong" && fields.some((x) => /^(?:false|no)\W*$/i.test(x))) return { verdict: inWords, feedback };
+	if (mark === "wrong" || mark === "partial") return { verdict: mark, feedback };
+	// A good mark gives way to a verdict in words, not to a "wrong" somewhere in "There is nothing wrong with it".
+	if (mark) return { verdict: (inWords ?? mark) === "correct" && HALF[1].test(feedback) ? "partial" : (inWords ?? mark), feedback };
+	const told = verdictOf(feedback);
+	// With a mark that says nothing, "You correctly named the lens, but …" is no judgement either.
+	if (typeof json.correct !== "boolean") return { verdict: (fields.length && told === "correct" ? clearVerdict(feedback) : told) ?? "wrong", feedback };
+	const half = HALF.some((words) => words.test(feedback));
+	return { verdict: half ? "partial" : json.correct ? "correct" : "wrong", feedback };
 }
 
 /** One quiz in progress: which question is asked, and the results so far. */

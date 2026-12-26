@@ -1,7 +1,9 @@
+import { propertiesLength, withoutAtEnd } from "./note-lines";
+
 /** Canned prompts used by commands. Kept here so the e2e script exercises the same text. */
 
 export function hasFrontmatter(content: string): boolean {
-	return /^---\r?\n[\s\S]*?\r?\n---(\r?\n|$)/.test(content);
+	return propertiesLength(content) > 0;
 }
 
 export function reformatPrompt(path: string, content: string): string {
@@ -64,7 +66,7 @@ export function processDailyNotesPrompt(o: ProcessDailyOptions): string {
  */
 export function editSelectionPrompt(path: string, selection: string, instruction: string): string {
 	return [
-		`In the note "${path}", rewrite the selected passage below so that it ${instruction.trim().replace(/[.\s]+$/, "")}.`,
+		`In the note "${path}", rewrite the selected passage below so that it ${withoutAtEnd(instruction.trim(), ". \n\t")}.`,
 		`Call edit_note once with path "${path}", old_text copied exactly from the passage (every character, including line breaks) and new_text the rewritten passage. Keep every wikilink, tag and fact unless the instruction says otherwise; match the surrounding markdown style; do not add commentary or headings. Do not read the whole note unless old_text is not found. Then report in one line what you changed.`,
 		"",
 		"Selected passage:",

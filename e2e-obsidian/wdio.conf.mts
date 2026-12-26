@@ -31,6 +31,7 @@ export const config: WebdriverIO.Config = {
 	services: ["obsidian"],
 	reporters: ["obsidian"],
 	cacheDir: path.resolve(".obsidian-cache"),
-	mochaOpts: { ui: "bdd", timeout: 120000 },
+	// How code is read is written down for the Obsidian of today only (tests/obsidian-reads.ts), so an older one is not asked for that.
+	mochaOpts: { ui: "bdd", timeout: 120000, ...(process.env.OBSIDIAN_VERSION ? { grep: "still reads code", invert: true } : {}) },
 	logLevel: "warn",
 };

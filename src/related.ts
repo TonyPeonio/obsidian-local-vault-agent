@@ -1,7 +1,8 @@
 import { mentionTargetKey, relatedKey, type Finding } from "./garden-memory";
-import { LEGACY_SUGGESTIONS_NOTE, basenameOf, countMentions, dailyNoteTest, link, maskProse, mentionName, plural, type GardenPlan, type PlannedChange } from "./gardener";
+import { LEGACY_SUGGESTIONS_NOTE, Prose, basenameOf, dailyNoteTest, link, longerNames, mentionName, mentionsIn, plural, small, unlinkable, type GardenPlan, type PlannedChange } from "./gardener";
 import { cosine } from "./index";
-import { addRelatedLinks, unlinkable } from "./orphan-homes";
+import { linkedNotes } from "./linked-notes";
+import { addRelatedLinks } from "./orphan-homes";
 import type { VaultAccess } from "./types";
 
 /**
@@ -138,12 +139,7 @@ export async function proposeRelated(vault: VaultAccess, note: string, opts: Rel
 
 	// The notes the open one links to, and the ones that link to it.
 	const meta = vault.getMetadata(note);
-	const linksTo = new Set<string>();
-	for (const raw of meta.links) {
-		const target = (raw.split("#")[0] ?? "").split("|")[0]?.trim() ?? "";
-		const to = target ? vault.resolve(target) : null;
-		if (to && to !== note) linksTo.add(to);
-	}
+	const linksTo = new Set(linkedNotes(vault, note));
 	const linkedFrom = new Set(meta.backlinks.filter((b) => b !== note));
 
 	// (1) Names. A name two notes share says nothing about which of them is meant.
@@ -159,17 +155,26 @@ export async function proposeRelated(vault: VaultAccess, note: string, opts: Rel
 	} catch {
 		// Gone since the command was given: nothing is written in it.
 	}
-	const ownLower = own.toLowerCase();
-	let ownMasked: string | null = null;
+	const paths = vault.listNotes().map((n) => n.path);
+	// Every name that is in the note is taken out of it once, the longest first, so that a shorter one within
+	// it is not taken for a mention. (Not looked for name by name: an index of people names a thousand.)
+	const ownLower = small(own);
+	const written = new Map<string, NonNullable<ReturnType<typeof mentionName>>>();
+	for (const path of paths) {
+		const m = mentionName(basenameOf(path));
+		if (m && ownLower.includes(small(m.name))) written.set(m.name, m);
+	}
+	const prose = new Prose(own);
+	const saidHere = new Set<string>();
+	for (const m of Array.from(written.values()).sort((x, y) => y.name.length - x.name.length)) if (prose.take(m).length > 0) saidHere.add(m.name);
 	for (const c of candidates) {
-		const m = nameOf(c.path);
-		if (!m || !ownLower.includes(m.name.toLowerCase()) || saysItByFolder(c.path, note)) continue;
-		ownMasked ??= maskProse(own);
-		if (countMentions(ownMasked, ownMasked.toLowerCase(), m) > 0) entry(c.path).mentionedHere = true;
+		if (!saidHere.has(mentionName(basenameOf(c.path))?.name ?? "") || !nameOf(c.path) || saysItByFolder(c.path, note)) continue;
+		entry(c.path).mentionedHere = true;
 	}
 	const mine = nameOf(note);
 	if (mine) {
-		const wanted = mine.name.toLowerCase();
+		const wanted = small(mine.name);
+		const longer = longerNames(paths, mine);
 		for (const c of candidates) {
 			let text: string;
 			try {
@@ -178,9 +183,8 @@ export async function proposeRelated(vault: VaultAccess, note: string, opts: Rel
 				continue; // vanished meanwhile
 			}
 			// Each note is masked only when it contains the name at all.
-			if (!text.toLowerCase().includes(wanted) || saysItByFolder(note, c.path)) continue;
-			const masked = maskProse(text);
-			if (countMentions(masked, masked.toLowerCase(), mine) > 0) entry(c.path).mentionsThis = true;
+			if (!small(text).includes(wanted) || saysItByFolder(note, c.path)) continue;
+			if (mentionsIn(text, mine, longer).length > 0) entry(c.path).mentionsThis = true;
 		}
 	}
 
@@ -315,11 +319,7 @@ export async function planRelatedLinks(vault: VaultAccess, note: string, others:
 	const skipped: string[] = [];
 	if (!vault.exists(note)) return { changes: [], skipped: [`${link(note)}: the note is gone`] };
 	const before = await vault.read(note);
-	const linked = new Set<string>();
-	for (const raw of vault.getMetadata(note).links) {
-		const to = vault.resolve((raw.split("#")[0] ?? "").split("|")[0]?.trim() ?? "");
-		if (to) linked.add(to);
-	}
+	const linked = new Set(linkedNotes(vault, note));
 	let text = before;
 	const added: string[] = [];
 	const findings: Finding[] = [];

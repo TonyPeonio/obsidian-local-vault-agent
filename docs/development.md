@@ -3,7 +3,7 @@
 ```bash
 npm install
 npm run dev     # watch build → main.js
-npm test        # unit tests (vitest), no Ollama needed
+npm test        # all tests (vitest), no Ollama and no Obsidian needed; a minute or two
 npm run e2e     # runs the real agent loop against a live Ollama over ./test-vault
 npm run make-vault && npm run e2e:large   # the scored benchmark (see benchmarks.md)
 npm run build   # type-check + Obsidian review lint (0 warnings) + production bundle
@@ -16,6 +16,153 @@ npm run e2e:dom       # the chat view's and the setup checklist's DOM code in a 
 npm run pictures      # the README's pictures, from the plugin's own code (needs make-vault once, and ffmpeg)
 npm run e2e:obsidian  # end-to-end tests in a real Obsidian; opens an Obsidian window
 ```
+
+## The tests, and how to add one
+
+`npm test` runs everything below. While working on one thing, run one file:
+`npx vitest run tests/undo.test.ts`, or one test of it with `-t "part of its name"`.
+
+| Where | What it tests |
+| --- | --- |
+| `tests/*.test.ts` | The code without a screen, on an in-memory vault (`FakeVault`) and a scripted model (`FakeOllama`), both in `tests/fakes.ts`. |
+| `tests/ui/*.test.ts` | The whole plugin, started as Obsidian starts it, on a page in memory: the chat, the dialogs, the settings, the menus, the commands. No window opens. |
+| `tests/properties.test.ts` | Rules that hold for any note (undo gives the old note back, a path never leads into an excluded folder), tried on hundreds of made-up ones. |
+| `tests/contracts.test.ts` | What others rely on: the tools' names and parameters, settings saved by every version since 0.1.0, what a problem report holds. |
+| `tests/kept-files.test.ts` | The files the plugin keeps, broken in every way: what is whole is kept, what is not is left out, nothing throws. |
+| `tests/safe-markdown.test.ts` | A reply loads nothing from the internet and runs nothing when it is drawn, and an ordinary one is drawn as it was written. `tests/attacks.ts` lists what was found to do harm in Obsidian and what is drawn instead; `tests/drawn.ts` asks another markdown reader what a text would load. |
+| `tests/code-in-markdown.test.ts` | What counts as code in a reply. `tests/obsidian-reads.ts` holds Obsidian's own answers for hundreds of texts. |
+| `tests/readers.test.ts` | Each of the readers behind that by itself: the one that does as Obsidian against Obsidian's answers (`tests/obsidian-answers.ts`), the common one against `marked` on thousands of made-up texts. |
+| `tests/ui/drawn-page.test.ts` | The second look at a reply, once it is a page: what is quiet stays, what would load, run or cover the chat is taken out. |
+| `tests/note-lines.test.ts` | Where a note's properties end, which lines are code, what day it is: one answer for everything that reads notes. |
+| `tests/ui/copies.test.ts`, `tests/gardener.test.ts` | Clean-ups that rewrite links and delete copies: no link is dead or leads to another note afterwards, wherever the user stops. Tried on vaults made at random. |
+| `tests/ui/vault.test.ts` | The layer between the tools and Obsidian; the first half asks Obsidian's one and the in-memory one the same questions. |
+| `tests/ui/nightly.test.ts` | The nightly jobs from start to end: what is queued, what a restart, Stop, a full queue or a change made meanwhile leads to. |
+| `tests/nightly-review.test.ts`, `tests/scheduler.test.ts` | What of an inbox stays in the daily note after the nightly job: no item is lost, and one that arrived in other words does not come back. In many languages, and with items that are nearly the same. |
+| `tests/nightly-weeks.test.ts` | Whole weeks of nights and reviews, made up: whatever the model writes and the user answers, no item is lost. And a note written anew by a second night, where every line of the first one has to stand below its heading and its item again, and every table and block of code has to be whole. |
+| `tests/ui/safeguards.test.ts` | What the plugin promises not to do: a change without its diff, a word out of a private note, a page nobody asked for. |
+| `tests/ui/saved-files.test.ts` | Settings, chats and lists that a sync replaced or that cannot be read: nothing is lost or written over. |
+| `tests/tools-exact.test.ts`, `tests/jobs-and-sources.test.ts`, `tests/edges.test.ts` | Small parts to the letter: what a tool answers, when a job is due, how a source is linked. |
+| `tests/*-exact.test.ts` (`agent`, `gardener`, `index`, `quiz-and-quick`, `search`, `servers`) | The same for the large parts, as rules a person would notice when they break. |
+| `tests/never-hangs.test.ts` | Every exported function is given long awkward texts, in each of its first three places (as a text, a list, a note, or a vault with such a note), and four times as long ones when it took its time: what grows with the square of the text is seen. A new function is tried without a test of its own. Not tried: one that takes a report, a menu or a page (some 15 of 100), and one that is not exported but through those that call it. |
+| `tests/rules-source.test.ts` | Rules of the project, read from the code itself: where requests are made, where notes are written (through Obsidian, an editor or the file system), nothing of Node, no unused text or style. They look for the names of functions: they find what someone writes by habit, not what someone hides. |
+| `tests/rules-docs.test.ts` | The documents and the version numbers against the code. |
+
+**A change to the interface** gets a test in `tests/ui`. `startPlugin` (in `tests/ui/app.ts`) starts the
+plugin over the notes you give it, and hands back what a person can see and do:
+
+```ts
+const p = await startPlugin({ notes: { "Plan.md": "alpha\n" } });
+p.server.replies = [{ tool: "edit_note", args: { path: "Plan.md", old_text: "alpha", new_text: "beta" } }, { content: "Done." }];
+await p.ask("Change alpha to beta");
+await p.dialogWith("Plan.md");              // the diff is open…
+expect(p.app.text("Plan.md")).toBe("alpha\n"); // …and nothing is written yet
+await p.click("Approve");
+await p.answered();
+expect(p.app.text("Plan.md")).toBe("beta\n");
+```
+
+`p.server.replies` is what the model answers, in order; `p.server.chats` is what it was sent, so
+`expect(p.server.chats).toEqual([])` proves that something works without the model. Wait with
+`until("what for", () => …)`, not for a number of milliseconds.
+
+**Where a link leads** is Obsidian's decision, and it depends on the note with the link: of two notes with
+one name it is the one nearer to it, unless a path fits exactly. `tests/links.ts` holds that rule for both
+test vaults; it gave the same answer as Obsidian's own function for 200,000 made-up questions. In `src/` ask
+`vault.linkTarget(link, note)` (or `linkedNotes` in `src/linked-notes.ts`) for a link, `vault.fileAt(path)`
+for "is there a file at this path?", and `vault.resolve(name)` only for what a person or the model typed: it
+also finds a note of that name somewhere else.
+
+**When a test fails after a change**, the change is the first suspect, not the test. Three kinds are
+meant to stop you and make you decide:
+
+- *A table in `contracts.test.ts`* (a tool or a parameter is new, gone or renamed): saved chats, prompts
+  and other plugins use the old name. If the change is wanted, change the table with it, and say so in the
+  release notes.
+- *The count of places that write* in `rules-source.test.ts`: a new one has to go through the approval
+  (`writeWithApproval`, or `requestApproval` in a tool). Check that first, then count it.
+- *A made-up input* in `properties.test.ts`: the message names a seed. Put it as the last argument of that
+  `each(…)` to run only that input. Do not lower the number of runs to make it pass.
+
+`npm run build` checks the types of the tests too (`tsconfig.tests.json`). A test that needs a plugin object
+with only a few parts of it makes one with `bare(LocalVaultAgentPlugin, { … })` from `tests/fakes.ts`.
+
+Never make a test pass by loosening what it expects, by `.skip` (a rule refuses it), or by a longer
+wait. If the old expectation is wrong, say in the commit why.
+
+**Do the tests notice?** A line that ran in a test is not a line that is tested. The way to find out is to
+break the code on purpose, one small change at a time, and see whether a test fails;
+[Stryker](https://stryker-mutator.io) does it by the thousand. It is not among the plugin's packages: in a
+copy of the folder, `npm install --no-save @stryker-mutator/core @stryker-mutator/vitest-runner`, then
+`npx stryker run` on one or two files at a time (each takes minutes to an hour). `tests/edges.test.ts`,
+`tests/kept-files.test.ts`, `tests/jobs-and-sources.test.ts` and the `-exact` files hold what it found.
+
+**How a note is read.** Where its properties end, which lines are code (a `#` there is no heading), what a heading is
+and what day it is where the user is have one answer each, in `src/note-lines.ts` (`propertiesLength`, `CodeFences`,
+`headingIn`, `localDate`). Do not write another pattern for one of them: there were nine, and each was wrong somewhere
+else.
+
+**Whether an inbox item arrived** in a topic note is decided by `withoutTrace` in `src/scheduler.ts`, because the
+nightly job takes it out of the daily note. The model writes it in other words, so more than half of its words will
+do, but every number and every address has to be there, and all that tells it from another item ("sheet A", "call
+Maria"). In doubt the item stays where it was: that costs a line to delete, the other way costs what the user wrote.
+When a change makes an item come back that did arrive, first add it to the second list in
+`tests/nightly-review.test.ts`, then see that nothing in the first list is lost by the fix.
+A second night can write a topic note anew that still waits from the first. What it drops of that is put back by
+`withEarlierItems`, each line into the section it stood in: the daily note it came from does not have it any more.
+
+**The verdict of a quiz answer** is read by `parseGrade` in `src/quiz.ts` from whatever the model sends: a verdict, a
+mark, yes or no, or only words. The worst mistake is to show a wrong or half-right answer as correct, for it is then
+missing from the review note. A bad mark counts as it is. A good one gives way to what the feedback says of the answer
+itself ("your answer is incomplete"), but not to a "wrong" or "incomplete" said of the matter ("combustion is
+incomplete"). The lists are in `tests/quiz-and-quick-exact.test.ts`; add the model's reply to them before you change
+a pattern.
+
+**The words of the search** are kept in one form (`stem` in `src/retrieval.ts`), and a word with a hyphen also by
+its parts. Singular and plural must come to the same form; it need not be a word (*cache* and *caches* are `cach`), so
+it is never shown to anyone: `wordForms` gives the word as it was written. A new rule may not bring two different
+words together: `tests/search-exact.test.ts` has the pairs, and those that must stay apart. When what is stored of a
+note changes (how it is cut, the text a vector is made of), raise `EMBED_FORMAT` in `src/index.ts`; the notes are then
+cut again at the next start, and only new text is embedded.
+
+**No expression may look through the rest of the text from every place.** One for headings did, and a line with a few
+thousand spaces in it, which a clipped page can have, stopped Obsidian for minutes. `tests/never-hangs.test.ts` names the
+function and the text that is slow in it. What helps:
+
+- `/\s+$/`, `/[.,]+$/`: `trimEnd()`, `withoutAtEnd(text, ".,")`.
+- `/open[^]*?close/g`: `replaceBetween(text, open, close, …)`.
+- `/\[\[[^\]]*\]\]/g`: a limit no real one reaches, `[^\]]{0,1000}`.
+- `/^\s*x/gm`: `[^\S\r\n]*` for `\s*`, which goes on over the ends of lines.
+- Two parts next to each other that can match the same signs (`\s+(.+?)\s*#*\s*$`): take the line apart in steps.
+
+**What a reply may show** is decided twice. First in its text, by `src/safe-markdown.ts` (`forDrawing`, the only way
+to `MarkdownRenderer`); then on the finished page, by `src/drawn-page.ts`, which runs before Obsidian and other
+plugins fill in embeds, formulas and code blocks. Neither relies on the other. A page someone clipped can tell the
+model what to answer, so an answer is a stranger's text. Rules, each learned from a hole:
+
+- What is not certain to be harmless is made harmless: a tag loses its style, or gets a space (`< img`, `! [`) and is
+  words. It never gets a list of dangerous spellings: there is always one more.
+- An ordinary answer loses nothing. What the chat keeps, copies and puts into notes is this text too (`safeMarkdown`),
+  so nothing with words in it is taken out, and code stays as the model wrote it wherever it is certain to be code.
+- Code is left alone, so what counts as code decides everything. `src/code-in-markdown.ts` reads the text as
+  Obsidian does, whose rules are not those of other programs (``*a `b* c` `` has no code in it), and as the common
+  standard has it. Only what is code by all of them is left alone. **Do not simplify a rule there because it looks
+  odd**: each is the answer of Obsidian's own reader, kept in `tests/obsidian-reads.ts`
+  and `tests/obsidian-answers.ts`.
+- Pictures and tags are not all. A formula can carry a style or a picture (`\mmlToken`, `\style`, `\bbox`,
+  `\unicode`), a Mermaid drawing an address, a callout its icon, and other plugins run code blocks, inline code that
+  starts with `=`, commands between `<%` and `%>`, and all of them written as HTML. A note shown inside a reply
+  brings all of that with it, so `![[Note]]` is drawn as a link to it.
+- Nothing in a reply may lie over the chat: an invisible link there would take the next click. A popover does, whatever
+  the styles say.
+- The page has signs without width in it (before a `=` that starts code, after the `<` of a command). `asWritten` takes
+  them out of what is copied; whatever else gives text of the page to a person has to do so too.
+- It may not search from every mark to the end of the text: a small model that gets stuck writes the same
+  characters thousands of times, and Obsidian stands still while such a text is read (`tests/never-hangs.test.ts`).
+
+The unit tests cannot ask Obsidian. After a change to one of these three files run *E2E in Obsidian* on GitHub
+(below): `drawn.e2e.ts` gives every text of both lists to a real one.
+
+## The checks that need more than Node
 
 **The chat view in a browser.** `npm run e2e:dom` bundles the chat view with a stand-in for
 Obsidian's API (`scripts/dom-check/obsidian-shim.ts`) and runs it in a headless Chrome or Edge
@@ -55,7 +202,9 @@ related notes listed for the open note and added under `## Related` (a note that
 name, with no request to the model); the
 settings page; and
 *Report a problem* (the report has the versions, has no note text, chat text or vault path, and
-no request is made). A second spec (`streaming.e2e.ts`) uses a stand-in that streams slowly, like a
+no request is made). Another spec (`drawn.e2e.ts`) gives everything that was ever found to load or run something to Obsidian,
+with and without the plugin's check, and asks whether Obsidian still reads code as the plugin thinks it does.
+A third (`streaming.e2e.ts`) uses a stand-in that streams slowly, like a
 model: a reply drawn block by block ends as exactly one render of the finished text by Obsidian's
 own renderer, a message sent meanwhile waits in the queue, Stop hands the queue back, the list
 stays where the reader scrolled, a pasted picture is saved as an attachment, read and sent, and the
@@ -69,7 +218,7 @@ Obsidian window, which is why it is not part of `npm test`. The window is drawn 
 (2026-11-17). The local run was not repeated on the final code of 0.9.0, and the tenth spec (vault
 suggestions, 0.10.0), the eleventh (turning a check off in the chat, 0.11.0) and the twelfth (links
 for orphans, 0.11.0) have not been run locally at all; the workflow in GitHub Actions is the run to rely on.
-The specs added from 0.12.0 on have not been run locally either. All of them, up to the four of 0.16.0 (past chats, a saved answer, an edited question, your own prompts), pass in the workflow.
+The specs added from 0.12.0 on have not been run locally either. All of them, up to those of 0.17.0 (the related notes in the sidebar), pass in the workflow.
 
 The benchmark (`scripts/e2e-large.ts`) runs 30 scenarios on a generated 336-note vault
 (`scripts/make-vault.mjs`, with `scripts/large-facts.json` recording the facts the checks look
@@ -89,14 +238,19 @@ several configurations back to back (`RUNS=2` for variance) and prints one table
 `npm run bench-table a.json b.json` renders a before/after comparison. Add a scenario whenever a
 real-vault failure is reproduced; the results in `bench/` are the release gate.
 
-To release: bump `version` in `manifest.json` and `package.json`, add the version to
-`versions.json`, write `release-notes/<version>.md`, commit, then push a tag named exactly
-`<version>`. The release workflow builds, tests, attests and publishes the GitHub release.
+To release: `npm version <version> --no-git-tag-version` writes the number into all five files that have it
+(`package.json`, `package-lock.json`, `manifest.json`, `manifest-beta.json`, `versions.json`); `tests/rules-docs.test.ts`
+names one that was forgotten. Write `release-notes/<version>.md`, run `npm test` and `npm run build`, commit, push, wait
+until *CI* and *E2E in Obsidian* are green for that commit, then push a tag named exactly `<version>`. The release
+workflow tests, builds, attests and publishes the GitHub release; a tag that was pushed too early leaves a failed one. A
+beta is made with the same command (`0.18.0-beta.1`), which then leaves `manifest.json` and `versions.json` alone: the
+community store reads those (see *Beta channel* in the [guide](guide.md#beta-channel)).
 
 `test-vault/` is a small sample vault. To try the plugin in Obsidian, open that folder as a
 vault and copy `main.js`, `manifest.json` and `styles.css` into
 `test-vault/.obsidian/plugins/local-vault-agent/`.
 
 The core (`agent.ts`, `tools/`, `search.ts`, `index.ts`, `ollama.ts`) has no Obsidian
-dependency and is unit-tested against an in-memory vault; `obsidian-vault.ts`, `view.ts` and
-`main.ts` are the thin Obsidian layer.
+dependency and is tested against an in-memory vault. `obsidian-vault.ts` is the layer between it and
+Obsidian (`tests/ui/vault.test.ts` asks the same of it and of the in-memory one); `main.ts`, `view.ts`
+and the dialogs are the interface.

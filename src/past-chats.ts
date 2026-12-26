@@ -72,7 +72,7 @@ export function describeChat(chat: SavedChat, time: number): PastChat | null {
 	const own = ownMessages(chat.messages);
 	if (own.length === 0) return null;
 	// A link shows as the name of its note.
-	const title = own[0].replace(/\[\[(?:[^\]|]*\|)?([^\]]+)\]\]/g, "$1");
+	const title = own[0].replace(/\[\[(?:[^\]|]{0,500}\|)?([^\]]{1,500})\]\]/g, "$1");
 	return { id: chat.id, title: shorten(title, TITLE_CHARS), time, asked: own.length, words: own.join(" ").slice(0, WORDS_CHARS) };
 }
 
@@ -88,7 +88,9 @@ export function parseChat(raw: string): SavedChat | null {
 		if (!data || !Array.isArray(data.messages)) return null;
 		const u = data.usage;
 		const usage = u && typeof u.promptTokens === "number" && typeof u.completionTokens === "number" && typeof u.numCtx === "number" && u.numCtx > 0 ? { promptTokens: u.promptTokens, completionTokens: u.completionTokens, numCtx: u.numCtx } : null;
-		return { id: typeof data.id === "string" ? data.id : "", messages: data.messages as ChatMessage[], usage, ...(typeof data.time === "number" ? { time: data.time } : {}) };
+		// A message that is none is left out: everything that reads a chat counts on a role and a text.
+		const messages = (data.messages as (Partial<ChatMessage> | null)[]).filter((m): m is ChatMessage => typeof m?.role === "string" && typeof m.content === "string");
+		return { id: typeof data.id === "string" ? data.id : "", messages, usage, ...(typeof data.time === "number" ? { time: data.time } : {}) };
 	} catch {
 		return null;
 	}

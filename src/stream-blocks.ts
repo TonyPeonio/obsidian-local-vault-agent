@@ -11,7 +11,8 @@
  * Pure: no DOM and no Obsidian. The view supplies a `BlockHost` that renders and places nodes.
  */
 
-const FENCE = /^\s*(`{3,}|~{3,})/;
+import { CodeFences } from "./note-lines";
+
 const LIST_ITEM = /^(?:[-*+]|\d{1,9}[.)])(?:\s|$)/;
 /** A link or footnote definition: it changes how blocks above it render, so nothing is settled once one appears. */
 const DEFINITION = /^ {0,3}\[[^\]\n]+\]:(?:\s|$)/;
@@ -43,7 +44,7 @@ export function splitStable(text: string): SplitResult {
 	// The last piece has no newline after it yet: it is still being written and decides nothing.
 	const complete = lines.length - 1;
 	const blocks: string[] = [];
-	let fence: { char: string; length: number } | null = null;
+	const fences = new CodeFences();
 	let math = false;
 	let comment = false;
 	/** Index of the first line of the block being collected. */
@@ -57,12 +58,13 @@ export function splitStable(text: string): SplitResult {
 
 	for (let i = 0; i < complete; i++) {
 		const line = lines[i];
-		if (fence) {
-			const m = FENCE.exec(line);
-			if (m && m[1][0] === fence.char && m[1].length >= fence.length && line.trim() === m[1]) fence = null;
-			continue;
-		}
+		// (In a formula or a comment a fence is only text.)
 		const blank = line.trim() === "";
+		const inside = fences.inside;
+		const code = !math && !comment && fences.take(line);
+		if (inside && code) continue;
+		// The code ended with its list, and the blank lines before this one were not code after all.
+		if (inside && !blank) for (let j = i; j > blockStart && lines[j - 1].trim() === ""; j--) gapAt = j - 1;
 		if (!math && !comment) {
 			if (blank) {
 				if (blockHasContent && gapAt < 0) gapAt = i;
@@ -82,11 +84,7 @@ export function splitStable(text: string): SplitResult {
 			blockHasContent = true;
 			if (HTML_START.test(line)) frozen = true;
 			if (LIST_ITEM.test(line.trimStart())) blockHasList = true;
-			const f = FENCE.exec(line);
-			if (f) {
-				fence = { char: f[1][0], length: f[1].length };
-				continue;
-			}
+			if (code) continue;
 		}
 		if (blank) continue;
 		// `$$` and `%%` open and close on any line; an odd number of them on one line changes the state.

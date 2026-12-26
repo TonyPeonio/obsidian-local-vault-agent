@@ -1,20 +1,25 @@
 import { orphanHomeKey } from "./garden-memory";
 import {
+	UNLINKABLE_WHY,
 	Edits,
 	LEGACY_SUGGESTIONS_NOTE,
 	NO_TASKS,
 	basenameOf,
-	countMentions,
 	dailyNoteTest,
 	findMention,
 	link,
-	maskProse,
+	linkPath,
+	longerNames,
 	mentionName,
+	mentionsIn,
+	unlinkable,
 	plural,
 	stripFrontmatter,
 	type GardenPlan,
 } from "./gardener";
 import { cosine } from "./index";
+import { linkedNotes } from "./linked-notes";
+import { CodeFences, headingIn, propertiesLength } from "./note-lines";
 import type { VaultAccess } from "./types";
 
 /**
@@ -119,14 +124,6 @@ const INDEX_SUFFIXES = ["notes", "moc", "index", "overview", "home", "hub"];
 const noMd = (path: string) => path.replace(/\.md$/i, "");
 const dirOf = (path: string) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
 
-/**
- * A note whose name holds one of # ^ [ ] | cannot be the target of a wikilink: Obsidian reads
- * [[C# Notes]] as the note "C" with a heading. Such a note stays an orphan whatever is written, so
- * no home is proposed for it and no link to it is ever planned.
- */
-export const unlinkable = (path: string): boolean => /[#^[\]|]/.test(noMd(path));
-const UNLINKABLE_WHY = "its name contains a character a link cannot carry (# ^ [ ] |)";
-
 /** How a home is explained in the proposal. */
 export function evidenceLabel(h: OrphanHome): string {
 	if (h.evidence === "mention") return "mentions it by name";
@@ -155,13 +152,8 @@ export async function proposeOrphanHomes(vault: VaultAccess, orphans: string[], 
 		}
 	};
 	for (const n of notes) {
-		const meta = vault.getMetadata(n.path);
-		for (const raw of meta.links) {
-			const target = (raw.split("#")[0] ?? "").split("|")[0]?.trim() ?? "";
-			const to = target ? vault.resolve(target) : null;
-			if (to) connect(n.path, to);
-		}
-		for (const b of meta.backlinks) connect(n.path, b);
+		for (const to of linkedNotes(vault, n.path)) connect(n.path, to);
+		for (const b of vault.getMetadata(n.path).backlinks) connect(n.path, b);
 	}
 	const linked = (path: string) => (neighbours.get(path)?.size ?? 0) > 0;
 
@@ -182,20 +174,23 @@ export async function proposeOrphanHomes(vault: VaultAccess, orphans: string[], 
 		// A name two notes share says nothing about which of them is meant.
 		.filter((x): x is { orphan: string; m: { name: string; exact: boolean } } => x.m !== null && nameCount.get(x.m.name.toLowerCase()) === 1);
 	const namedBy = new Map<string, { path: string; count: number }[]>();
+	const named = vault.listNotes().map((n) => n.path);
+	const longer = new Map<string, ReturnType<typeof longerNames>>();
 	if (wanted.length) {
 		for (const n of notes) {
-			const text = await vault.read(n.path);
+			// (One that cannot be read names nobody.)
+			const text = await vault.read(n.path).catch(() => "");
 			const lower = text.toLowerCase();
 			const hits = wanted.filter((w) => w.orphan !== n.path && lower.includes(w.m.name.toLowerCase()));
 			if (hits.length === 0) continue;
-			const masked = maskProse(text);
-			const maskedLower = masked.toLowerCase();
 			for (const w of hits) {
 				// As in the report: the notes under a folder named after the note all say its name.
 				if (n.path.toLowerCase().startsWith(noMd(w.orphan).toLowerCase() + "/")) continue;
 				const folder = dirOf(w.orphan);
 				if (folder && basenameOf(folder).toLowerCase() === basenameOf(w.orphan).toLowerCase() && n.path.toLowerCase().startsWith(folder.toLowerCase() + "/")) continue;
-				const count = countMentions(masked, maskedLower, w.m);
+				let within = longer.get(w.orphan);
+				if (!within) longer.set(w.orphan, (within = longerNames(named, w.m)));
+				const count = mentionsIn(text, w.m, within).length;
 				if (count === 0) continue;
 				const list = namedBy.get(w.orphan);
 				if (list) list.push({ path: n.path, count });
@@ -425,35 +420,28 @@ export function addRelatedLinks(content: string, items: string[]): string | null
 	// Which lines are prose, and whether a code block is still open after each line.
 	const prose: boolean[] = [];
 	const openAfter: boolean[] = [];
-	let fence: { ch: string; len: number } | null = null;
-	let frontmatterEnd = -1;
-	if (/^---\s*$/.test(lines[0] ?? "")) frontmatterEnd = lines.findIndex((l, i) => i > 0 && /^---\s*$/.test(l));
+	const fences = new CodeFences();
+	const front = content.slice(0, propertiesLength(content));
+	const properties = front === "" ? 0 : front.replace(/\n$/, "").split("\n").length;
 	for (let i = 0; i < lines.length; i++) {
-		if (i <= frontmatterEnd) {
+		if (i < properties) {
 			prose.push(false);
 			openAfter.push(false);
 			continue;
 		}
-		const m = /^\s{0,3}(`{3,}|~{3,})/.exec(lines[i] ?? "");
-		if (fence) {
-			prose.push(false);
-			if (m && m[1][0] === fence.ch && m[1].length >= fence.len && /^\s{0,3}[`~]+\s*$/.test(lines[i] ?? "")) fence = null;
-		} else if (m) {
-			prose.push(false);
-			fence = { ch: m[1][0], len: m[1].length };
-		} else prose.push(true);
-		openAfter.push(fence !== null);
+		prose.push(!fences.take(lines[i] ?? ""));
+		openAfter.push(fences.inside);
 	}
-	const headingAt = (i: number) => (prose[i] ? /^#{1,6}\s+(.+?)\s*#*\s*$/.exec(lines[i] ?? "") : null);
+	const headingAt = (i: number) => (prose[i] ? headingIn(lines[i] ?? "") : null);
 	let at = -1;
 	for (const wanted of RELATED_HEADINGS) {
-		at = lines.findIndex((_, i) => headingAt(i)?.[1]?.toLowerCase() === wanted);
+		at = lines.findIndex((_, i) => headingAt(i)?.text.toLowerCase() === wanted);
 		if (at >= 0) break;
 	}
 	const bullets = items.map((i) => `- ${i}`);
 	if (at < 0) {
 		if (openAfter[lines.length - 1]) return null;
-		const body = content.replace(/\s+$/, "");
+		const body = content.trimEnd();
 		// The new lines end the way the note's last line of text does (its own terminator, else the one before it, else the dominant one).
 		const eol = /^[^\S\r\n]*(\r?\n)/.exec(content.slice(body.length))?.[1] ?? (body.match(/\r?\n/g) ?? []).pop() ?? nl;
 		const tail = /\r?\n$/.test(content) ? eol : "";
@@ -497,13 +485,14 @@ export async function planOrphanLinks(vault: VaultAccess, homes: OrphanHome[], o
 	const skipped: string[] = [];
 	const nameCount = new Map<string, number>();
 	for (const n of vault.listNotes()) nameCount.set(n.basename.toLowerCase(), (nameCount.get(n.basename.toLowerCase()) ?? 0) + 1);
+	const all = vault.listNotes().map((n) => n.path);
 	for (const h of homes) {
 		const text = vault.exists(h.orphan) ? await edits.read(h.home) : null;
 		if (text === null) {
 			skipped.push(`${link(h.orphan)} ← ${link(h.home)}: one of the two notes is gone`);
 			continue;
 		}
-		if (vault.getMetadata(h.home).links.some((l) => vault.resolve((l.split("#")[0] ?? "").split("|")[0]?.trim() ?? "") === h.orphan)) {
+		if (linkedNotes(vault, h.home).includes(h.orphan)) {
 			skipped.push(`${link(h.orphan)} ← ${link(h.home)}: it links there already`);
 			continue;
 		}
@@ -511,12 +500,12 @@ export async function planOrphanLinks(vault: VaultAccess, homes: OrphanHome[], o
 			skipped.push(`\`${noMd(h.orphan)}\` ← ${link(h.home)}: ${UNLINKABLE_WHY}`);
 			continue;
 		}
-		const target = noMd(h.orphan);
+		const target = linkPath(h.orphan);
 		const finding = { key: orphanHomeKey(h.orphan, h.home), label: `${link(h.home)} as the home of ${link(h.orphan)}`, section: "orphans" as const, note: h.home, orphan: h.orphan };
 		// The words in the prose are this orphan's only while no other note has the same name.
 		const own = h.evidence === "mention" || nameCount.get(basenameOf(h.orphan).toLowerCase()) === 1;
 		const name = own && !(opts.noMention?.(h.orphan, h.home) ?? false) ? mentionName(basenameOf(h.orphan)) : null;
-		const found = name ? findMention(text, name) : null;
+		const found = name ? findMention(text, name, longerNames(all, name)) : null;
 		if (found) {
 			const wikilink = found.text === target ? `[[${target}]]` : `[[${target}|${found.text}]]`;
 			edits.write(h.home, text.slice(0, found.at) + wikilink + text.slice(found.at + found.text.length), `linked "${found.text}" to [[${target}]]`, finding);

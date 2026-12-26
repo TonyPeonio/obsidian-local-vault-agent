@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { VARIANTS, answerOf, isQuoted } from "../scripts/bench-quick-variants";
 import { NOT_IN_PASSAGES, quickMessages, quickSystemPrompt } from "../src/quick";
-// @ts-expect-error A plain script, without types.
 import * as script from "../scripts/bench-quick-compare.mjs";
 
 const PASSAGES = "2 passages, best first. Each is one section of a note.\n--- [1] Projects/Chess Robot.md › Decisions\n- 2026-09-20 — Use A3144 hall sensors polled at 50 Hz (see [[Hall Sensors]]).\n--- [2] Projects/Hall Sensors.md\n- Pull-ups 10k.";

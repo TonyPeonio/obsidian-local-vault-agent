@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { looksLikeVaultQuestion } from "../src/agent";
 import LocalVaultAgentPlugin from "../src/main";
 import { DEFAULT_SETTINGS } from "../src/settings";
+import { bare } from "./fakes";
 
 /**
  * Three numbers the documentation (docs/, until 0.13.0 the README) and the release notes state. Each test fails when the code's number
@@ -29,7 +30,7 @@ describe("the warm-up runs at most once in four minutes", () => {
 
 	function standIn(warmUp: boolean) {
 		const calls = { warm: 0, context: 0 };
-		const p = Object.assign(Object.create(LocalVaultAgentPlugin.prototype) as LocalVaultAgentPlugin, {
+		const p = bare(LocalVaultAgentPlugin, {
 			busy: { busy: false, holder: null },
 			jobRunning: false,
 			lastWarm: 0,

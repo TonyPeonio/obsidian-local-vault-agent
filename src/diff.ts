@@ -11,9 +11,23 @@ export interface DiffSummary {
 	removed: number;
 }
 
+/** After this many milliseconds a diff that is as short as can be is given up: a clean-up can change every line of a long table, and nothing else works meanwhile. */
+const DIFF_MS = 500;
+
+/** What stays at the beginning and at the end, and all between as taken out and put in: as true as a shorter diff, only longer. */
+function roughDiff(before: string, after: string): { value: string; added: boolean; removed: boolean }[] {
+	const [a, b] = [before, after].map((text) => text.match(/[^\n]*\n|[^\n]+$/g) ?? []);
+	let from = 0;
+	while (from < a.length && from < b.length && a[from] === b[from]) from++;
+	let same = 0;
+	while (same < a.length - from && same < b.length - from && a[a.length - 1 - same] === b[b.length - 1 - same]) same++;
+	const part = (lines: string[], added: boolean, removed: boolean) => ({ value: lines.join(""), added, removed });
+	return [part(a.slice(0, from), false, false), part(a.slice(from, a.length - same), false, true), part(b.slice(from, b.length - same), true, false), part(a.slice(a.length - same), false, false)];
+}
+
 /** Line diff with unchanged context collapsed to `context` lines around each change. */
 export function computeDiff(before: string, after: string, context = 3): DiffSummary {
-	const parts = diffLines(before, after);
+	const parts = diffLines(before, after, { timeout: DIFF_MS }) ?? roughDiff(before, after);
 	const all: DiffLine[] = [];
 	let added = 0;
 	let removed = 0;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { chunkMarkdown } from "../src/chunker";
-import { SemanticIndex, type IndexData } from "../src/index";
+import { EMBED_FORMAT, SemanticIndex, type IndexData } from "../src/index";
 import { FakeOllama, FakeVault } from "./fakes";
 
 // Written in review: an index entry in the shape the released 0.8.0 wrote it (src/index.ts at
@@ -47,7 +47,7 @@ describe("review: an index entry as 0.8.0 wrote it", () => {
 		expect(pathDiffers.length).toBeLessThan(cut.length);
 		expect(ollama.embedCalls.flat()).toHaveLength(pathDiffers.length);
 		const after = store.data!.files["Projects/Robot.md"];
-		expect(after.fmt).toBe(2);
+		expect(after.fmt).toBe(EMBED_FORMAT);
 		expect(after.rest).toBeDefined();
 		expect(after.chunks.map((c) => c.text)).toEqual(cut.map((c) => c.text));
 		// (A piece whose heading path is its nearest heading was embedded from the same text by 0.8.0, so its vector is kept: it is not among the embed calls counted above.)

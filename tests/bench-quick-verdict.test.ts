@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-// @ts-expect-error A plain script, without types.
 import * as script from "../scripts/bench-quick-verdict.mjs";
 
 interface Reply {

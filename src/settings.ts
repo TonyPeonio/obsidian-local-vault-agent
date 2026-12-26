@@ -173,6 +173,17 @@ export const DEFAULT_SETTINGS: LocalVaultAgentSettings = {
 };
 
 /**
+ * A list of folders as it is saved, or as a person writes it into the file: one text (a folder per
+ * line, as in the settings), a year as a number, a list in a list. Null when it says no folder at all.
+ * A folder that is kept from the model must not open because its name was written another way.
+ */
+export function folderList(value: unknown): string[] | null {
+	if (typeof value === "number") return [String(value)];
+	if (typeof value === "string") return value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+	return Array.isArray(value) ? value.flatMap((v) => folderList(v) ?? []) : null;
+}
+
+/**
  * Saved settings from an older version, filled in with current defaults. Version 1 (no
  * `settingsVersion`) defaulted temperature to 0.3, which is close enough to greedy to make
  * small models loop; a user still on that default moves to the new one, a changed value stays.
@@ -187,7 +198,12 @@ export const DEFAULT_SETTINGS: LocalVaultAgentSettings = {
  * The checks of /garden (`gardenChecks`) need no version: a check that was never saved is on.
  */
 export function migrateSettings(data: Partial<LocalVaultAgentSettings> | null): LocalVaultAgentSettings {
-	const saved = data ?? {};
+	const saved: Partial<LocalVaultAgentSettings> = { ...(data ?? {}) };
+	// A value of the wrong kind (a file edited by hand, or by a sync) is as good as none: with
+	// "excludedFolders": null the plugin did not start at all.
+	for (const key of ["excludedFolders", "conceptFolders"] as const) saved[key] = folderList(saved[key]) ?? undefined;
+	const kind = (v: unknown) => (Array.isArray(v) ? "list" : v === null ? "null" : typeof v);
+	for (const key of Object.keys(DEFAULT_SETTINGS) as (keyof LocalVaultAgentSettings)[]) if (DEFAULT_SETTINGS[key] !== null && kind(saved[key]) !== kind(DEFAULT_SETTINGS[key])) delete saved[key];
 	const version = typeof saved.settingsVersion === "number" ? saved.settingsVersion : 1;
 	// The checks of /garden came with 0.11.0: settings saved before have none and keep every check
 	// on, as does a check a later version adds. Always a new object, never the defaults' own.
@@ -201,6 +217,9 @@ export function migrateSettings(data: Partial<LocalVaultAgentSettings> | null): 
 	settings.speedTest = normalizeSpeedTest(saved.speedTest);
 	settings.readSpeed = normalizeReadSpeed(saved.readSpeed);
 	settings.pastChats = normalizePastChats(saved.pastChats);
+	// Lists of its own, never the defaults': one that is added to would change what a new install gets.
+	settings.excludedFolders = [...(saved.excludedFolders ?? DEFAULT_SETTINGS.excludedFolders)];
+	settings.conceptFolders = [...(saved.conceptFolders ?? DEFAULT_SETTINGS.conceptFolders)];
 	// Saved settings from before the setup checklist existed: an install already in use, which
 	// must not get the first-run checklist on upgrade. A new install has no saved data yet.
 	if (data && saved.setupShown === undefined) settings.setupShown = true;
@@ -215,29 +234,4 @@ export function migrateSettings(data: Partial<LocalVaultAgentSettings> | null): 
 	return settings;
 }
 
-export function isExcluded(path: string, excluded: string[]): boolean {
-	const lower = path.toLowerCase();
-	return excluded.some((f) => {
-		const p = f.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "").toLowerCase();
-		return p.length > 0 && (lower === p || lower.startsWith(p + "/"));
-	});
-}
-
-/**
- * The test the vault guard makes before every read and write (`ObsidianVault.guard`), for a
- * normalised vault path and the predicate the vault was given: the path is excluded, or, written
- * without an extension, the note it names is ("Private/Diary" for Private/Diary.md).
- */
-export function refusedByExclusion(path: string, excluded: (path: string) => boolean): boolean {
-	return excluded(path) || (!/\.[a-z0-9]+$/i.test(path) && excluded(`${path}.md`));
-}
-
-/**
- * Whether a command of the plugin may act on this note: send its text or its name to the model, or
- * edit it. Not when it is in an excluded folder; the command then does nothing and says so. The
- * agent's tools are held to this by the vault guard; the commands read the open note and the
- * editor's selection from Obsidian directly, so they ask here, and the test is the guard's own.
- */
-export function commandAllowedOn(path: string, excludedFolders: string[]): boolean {
-	return !refusedByExclusion(path, (p) => isExcluded(p, excludedFolders));
-}
+export { commandAllowedOn, folderKey, isExcluded, refusedByExclusion } from "./excluded";

@@ -1,3 +1,4 @@
+import { withoutAtEnd } from "./note-lines";
 import type { NoteInfo, SearchHit, VaultAccess } from "./types";
 
 /**
@@ -17,7 +18,7 @@ export function tokenize(text: string): string[] {
 	return text
 		.toLowerCase()
 		.split(/[^\p{L}\p{N}_#-]+/u)
-		.map((t) => t.replace(/^[-_#]+|[-_#]+$/g, ""))
+		.map((t) => withoutAtEnd(t.replace(/^[-_#]+/, ""), "-_#"))
 		.filter((t) => t.length > 1);
 }
 
@@ -112,7 +113,8 @@ export async function keywordSearch(
 
 		// Only read bodies for a bounded amount of work: names are cheap, bodies are not,
 		// but a vault with a few thousand notes still reads in well under a second.
-		content = textOf?.(note) ?? (await vault.read(note.path));
+		// (One that cannot be read can still be found by its name.)
+		content = textOf?.(note) ?? (await vault.read(note.path).catch(() => ""));
 		const lower = content.toLowerCase();
 		let matchedTerms = 0;
 		for (const t of terms) {

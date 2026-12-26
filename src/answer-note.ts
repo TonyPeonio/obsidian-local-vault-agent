@@ -8,7 +8,7 @@ const NAME_CHARS = 80;
 /** A file name made from the question: links as the name of their note, and nothing a file name or a link cannot have. */
 export function answerNoteName(question: string, date: string): string {
 	let name = question
-		.replace(/\[\[(?:[^\]|]*\|)?([^\]]+)\]\]/g, (_, shown: string) => shown.slice(shown.lastIndexOf("/") + 1))
+		.replace(/\[\[(?:[^\]|]{0,500}\|)?([^\]]{1,500})\]\]/g, (_, shown: string) => shown.slice(shown.lastIndexOf("/") + 1))
 		.replace(/[\\/:*?"<>|#^[\]]/g, " ")
 		.replace(/\s+/g, " ")
 		.trim();

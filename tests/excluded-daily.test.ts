@@ -5,6 +5,7 @@ import { t } from "../src/i18n";
 import LocalVaultAgentPlugin from "../src/main";
 import type { ProcessDailyOptions } from "../src/prompts";
 import { JOB_NAMES, PendingQueue, afterRun, dueJobs, type JobId, type JobRetry } from "../src/scheduler";
+import { bare } from "./fakes";
 
 /**
  * "Process my daily notes" when the daily notes folder is excluded: the command, `/daily`, and the
@@ -26,7 +27,7 @@ function command(dailyFolder: string, excludedFolders: string[]) {
 	const sent: string[] = [];
 	const state = { saves: 0 };
 	const view = { send: async (m: string) => void sent.push(m) };
-	const p = Object.assign(Object.create(LocalVaultAgentPlugin.prototype) as LocalVaultAgentPlugin, {
+	const p = bare(LocalVaultAgentPlugin, {
 		app: {},
 		dailyFolder,
 		settings: { excludedFolders, dailyInboxHeading: "Capture", dailyTopicsFolder: "Topics", dailyMoveItems: false },

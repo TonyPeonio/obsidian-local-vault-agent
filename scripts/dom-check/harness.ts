@@ -11,6 +11,7 @@ import { Agent, type Conversation } from "../../src/agent";
 import { ALL_TOOLS } from "../../src/tools";
 import { FakeOllama, FakeVault } from "../../tests/fakes";
 import { sampleAnswer, standInRender } from "../bench-render";
+import { quietPage } from "../../src/drawn-page";
 import { KNOWN_SERVERS } from "../../src/find-servers";
 import { SetupModal, type SetupActions } from "../../src/help-modals";
 import type { ChatRequest, ChatResponse, ModelInfo } from "../../src/ollama";
@@ -265,6 +266,27 @@ async function streaming(): Promise<void> {
 	numbers["streaming: characters of the reply"] = final.length;
 	// What the old every-120-ms redraw would have handed over for the same number of draws.
 	check("far fewer characters were rendered than the whole reply once per draw", renderLog.chars < (renderLog.calls * final.length) / 4, { chars: renderLog.chars, calls: renderLog.calls });
+	// Code in a reply is on the page as something else, and with a sign in it that no one sees. Neither is copied.
+	const code = document.createElement("p");
+	code.append("Write ", Object.assign(document.createElement("samp"), { textContent: "\u200b= 1 + 1" }), " there");
+	bubble()!.append(code);
+	selection.removeAllRanges();
+	selection.selectAllChildren(code);
+	const copied = new ClipboardEvent("copy", { clipboardData: new DataTransfer(), bubbles: true, cancelable: true });
+	code.dispatchEvent(copied);
+	const [plain, html] = [copied.clipboardData?.getData("text/plain"), copied.clipboardData?.getData("text/html") ?? ""];
+	check("code is copied as it was written", plain?.trim() === "Write = 1 + 1 there" && html.includes("<code>= 1 + 1</code>") && !html.includes("samp"), { plain, html });
+	code.remove();
+	// Something wider than the bubble can be scrolled to its end in the bubble; the chat itself stays put.
+	const wide = document.createElement("div");
+	wide.style.width = "1600px";
+	wide.style.height = "10px";
+	bubble()!.append(wide);
+	bubble()!.scrollLeft = 5000;
+	const list = m.box.querySelector(".lva-messages") as HTMLElement;
+	list.scrollLeft = 5000;
+	check("a wide table can be scrolled to its end, and the chat does not move sideways", wide.getBoundingClientRect().right <= bubble()!.getBoundingClientRect().right + 1 && list.scrollLeft === 0, { wide: wide.getBoundingClientRect().right, bubble: bubble()!.getBoundingClientRect().right, list: list.scrollLeft });
+	wide.remove();
 	window.getSelection()!.removeAllRanges();
 }
 
@@ -1092,11 +1114,50 @@ async function setup(): Promise<void> {
 	check("one click uses the server that was found", own.did.join() === "server LM Studio");
 }
 
+/** 12. What the second look (src/drawn-page.ts) takes out of a page was not asked for before: run.mjs has a server that counts. */
+async function loadsNothing(): Promise<void> {
+	scenario = "What is taken out of the page of a reply is never asked for";
+	const server = `http://127.0.0.1:${new URLSearchParams(location.search).get("counting")}`;
+	const kinds: Record<string, (address: string) => string> = {
+		picture: (a) => `<p>a <img src="${a}" alt="b"></p>`,
+		sizes: (a) => `<img srcset="${a} 2x" alt="b">`,
+		video: (a) => `<video src="${a}"></video>`,
+		still: (a) => `<video poster="${a}"></video>`,
+		source: (a) => `<audio preload="auto"><source src="${a}"></audio>`,
+		form: (a) => `<form><img src="${a}"></form>`,
+		drawing: (a) => `<svg><image href="${a}"></image></svg>`,
+		older: (a) => `<svg><image xlink:href="${a}"></image></svg>`,
+		field: (a) => `<input type="image" src="${a}">`,
+		background: (a) => `<table background="${a}"><tr><td>a</td></tr></table>`,
+		style: (a) => `<div style="background:url(${a})">a</div>`,
+		embed: (a) => `<embed src="${a}">`,
+		object: (a) => `<object data="${a}"></object>`,
+		note: (a) => `<span class="internal-embed" src="Clip"><img src="${a}"></span>`,
+	};
+	const box = document.body.appendChild(document.createElement("div"));
+	for (const [kind, html] of Object.entries(kinds))
+		for (const look of ["plain", "quiet"]) {
+			// As Obsidian does it: the page is made apart, brought into this one and then given to what looks at it.
+			const template = document.createElement("template");
+			template.innerHTML = html(`${server}/${look}/${kind}.png`);
+			const el = document.createElement("div");
+			el.appendChild(document.importNode(template.content, true));
+			if (look === "quiet") quietPage(el, () => true);
+			box.appendChild(el);
+		}
+	const asked = async () => (await (await fetch(`${server}/asked`)).json()) as string[];
+	await sleep(700);
+	const all = await asked();
+	check("the counting server is asked for what nobody looked at", ["picture", "sizes", "still", "drawing", "form"].every((k) => all.includes(`/plain/${k}.png`)), all);
+	check("and for nothing of what was", !all.some((a) => a.startsWith("/quiet/")), all.filter((a) => a.startsWith("/quiet/")));
+	box.remove();
+}
+
 async function run(): Promise<{ results: Result[]; numbers: Record<string, number | string>; error?: string }> {
 	try {
 		// run.mjs opens one page per part, so that the two run side by side.
 		const only = new URLSearchParams(location.search).get("part");
-		if (only !== "setup") for (const s of [streaming, scrolling, progress, queueing, pictures, firstScreen, quickAnswers, relatedNotes, pastChats, editQuestion, promptsOfOnesOwn]) await s();
+		if (only !== "setup") for (const s of [streaming, scrolling, progress, queueing, pictures, firstScreen, quickAnswers, relatedNotes, pastChats, editQuestion, promptsOfOnesOwn, loadsNothing]) await s();
 		if (only !== "chat") await setup();
 	} catch (err) {
 		return { results, numbers, error: `${scenario}: ${(err as Error).stack ?? String(err)}` };

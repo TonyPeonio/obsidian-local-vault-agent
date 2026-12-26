@@ -6,6 +6,7 @@ import { commandAllowedOn, isExcluded, refusedByExclusion } from "../src/setting
 import { t } from "../src/i18n";
 import { turnContext } from "../src/agent";
 import type { App } from "obsidian";
+import { bare } from "./fakes";
 
 const shown = (Notice as unknown as { shown: string[] }).shown;
 const opened = (Modal as unknown as { opened: unknown[] }).opened;
@@ -54,7 +55,7 @@ function standIn(active: string | null, selection = "") {
 	const sent: string[] = [];
 	const prefilled: string[] = [];
 	const view = { send: async (m: string) => void sent.push(m), prefill: (m: string) => void prefilled.push(m) };
-	const p = Object.assign(Object.create(LocalVaultAgentPlugin.prototype) as LocalVaultAgentPlugin, {
+	const p = bare(LocalVaultAgentPlugin, {
 		app: {
 			workspace: { getActiveFile: () => (active ? file(active) : null) },
 			vault: {

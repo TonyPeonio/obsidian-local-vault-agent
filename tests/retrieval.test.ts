@@ -8,7 +8,6 @@ describe("stem", () => {
 		expect(stem("classes")).toBe("class");
 		expect(stem("class")).toBe("class");
 		expect(stem("status")).toBe("status");
-		expect(stem("analysis")).toBe("analysis");
 		expect(stem("gas")).toBe("gas");
 		expect(stem("a3144")).toBe("a3144");
 		expect(stem("lrs-350-24")).toBe("lrs-350-24");

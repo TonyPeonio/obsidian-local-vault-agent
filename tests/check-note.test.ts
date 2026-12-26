@@ -10,7 +10,7 @@ import LocalVaultAgentPlugin from "../src/main";
 import { matchCommands, parseSlash } from "../src/mentions";
 import { UndoStack } from "../src/undo";
 import { AgentView, type OrphanOffer } from "../src/view";
-import { FakeVault } from "./fakes";
+import { bare, FakeVault } from "./fakes";
 
 /**
  * "Check this note" and "Check this folder": the report of /garden cut down to one note or one
@@ -340,7 +340,7 @@ function standIn(opts: { active?: string | null; learning?: boolean; autoApprove
 		prefill: (m: string) => void prefilled.push(m),
 	} as unknown as AgentView;
 	const active = opts.active ?? null;
-	const p = Object.assign(Object.create(LocalVaultAgentPlugin.prototype) as LocalVaultAgentPlugin, {
+	const p = bare(LocalVaultAgentPlugin, {
 		settings: {
 			gardenLearning: opts.learning ?? true,
 			semanticSearch: false,

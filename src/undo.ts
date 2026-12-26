@@ -167,25 +167,32 @@ export async function planRevert(change: ChangeRecord, vault: VaultAccess): Prom
 				before: current,
 				after: "",
 				summary: `Undo: delete ${path} (the agent created it)`,
-				apply: () => vault.trash(path),
+				apply: async () => {
+					// The dialog may have been open for long.
+					if ((await vault.read(path)) !== current) throw new RevertError(`${path} was changed meanwhile; deleting it would lose that. Undo it again to see the note as it is now.`, "conflict");
+					await vault.trash(path);
+				},
 			};
 		}
 		case "move_note": {
 			const from = change.after;
 			const to = change.before;
-			if (!vault.resolveFile(from)) throw new RevertError(`${from} is no longer there; nothing to undo.`, "nothing");
-			if (vault.resolveFile(to)) throw new RevertError(`${to} already exists; cannot move back.`, "conflict");
+			const now = vault.fileAt(from);
+			if (!now) throw new RevertError(`${from} is no longer there; nothing to undo.`, "nothing");
+			const there = vault.fileAt(to);
+			// Only the letters' case was changed: it is the same file.
+			if (there && there !== now) throw new RevertError(`${to} already exists; cannot move back.`, "conflict");
 			return {
 				tool: "undo",
 				path: from,
 				before: from,
 				after: to,
 				summary: `Undo: move ${from} back to ${to}`,
-				apply: () => vault.rename(from, to),
+				apply: () => vault.rename(now, to),
 			};
 		}
 		case "delete_file": {
-			if (vault.resolveFile(path)) throw new RevertError(`${path} already exists; nothing to undo.`, "nothing");
+			if (vault.fileAt(path)) throw new RevertError(`${path} already exists; nothing to undo.`, "nothing");
 			if (isNote) {
 				return {
 					tool: "undo",

@@ -1,3 +1,4 @@
+import { propertiesLength } from "./note-lines";
 import { MODEL_SWITCHES, SLASH_COMMANDS, matchCommands } from "./mentions";
 import type { NoteInfo } from "./types";
 
@@ -92,7 +93,10 @@ export interface PromptContext {
 export type Missing = "empty" | "selection" | "note" | "input";
 
 const PLACEHOLDER = /\{\{\s*(selection|note|input)\s*\}\}/gi;
-const body = (content: string) => content.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---[ \t]*(\r?\n|$)/, "").trim();
+const body = (content: string) => {
+	const text = content.replace(/^\uFEFF/, "");
+	return text.slice(propertiesLength(text)).trim();
+};
 
 /** Which placeholders a prompt has. */
 export function promptUses(content: string): Set<string> {

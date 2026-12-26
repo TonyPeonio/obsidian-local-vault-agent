@@ -1,15 +1,24 @@
 import { defineConfig } from "vitest/config";
 import path from "path";
 
+const file = (p: string) => path.resolve(__dirname, p);
+
+/**
+ * Two groups, both run by `npm test`. "core": the code without a screen, under plain Node.
+ * "ui" (tests/ui): the panels, dialogs and settings, on a page in memory (happy-dom) with a fuller
+ * stand-in for Obsidian; no window opens. A new test file is picked up by its folder.
+ */
 export default defineConfig({
 	test: {
-		include: ["tests/**/*.test.ts"],
-		environment: "node",
-		setupFiles: ["tests/setup.ts"],
-	},
-	resolve: {
-		alias: {
-			obsidian: path.resolve(__dirname, "tests/obsidian-mock.ts"),
-		},
+		projects: [
+			{
+				test: { name: "core", testTimeout: 20_000, include: ["tests/*.test.ts"], environment: "node", setupFiles: [file("tests/setup.ts")] },
+				resolve: { alias: { obsidian: file("tests/obsidian-mock.ts") } },
+			},
+			{
+				test: { name: "ui", testTimeout: 20_000, include: ["tests/ui/**/*.test.ts"], environment: "happy-dom", setupFiles: [file("tests/setup.ts")] },
+				resolve: { alias: { obsidian: file("tests/ui/obsidian.ts") } },
+			},
+		],
 	},
 });
