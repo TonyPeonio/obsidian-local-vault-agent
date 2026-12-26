@@ -88,7 +88,8 @@
   until then.
 - **Get the model ready while you type** — on by default. Focusing the chat box loads the model
   and has it read its instructions and the vault outline, so the first message does not wait
-  for that (a few seconds with a graphics card, minutes without one). It uses the GPU as soon as you click into the box, at most once in four minutes.
+  for that (a few seconds with a graphics card, minutes without one). It uses the GPU as soon as you
+  click into the box, at most once in four minutes.
   Turn it off if you often open the chat without sending anything.
 - **Folder of your prompts** — `Prompts` by default. Every note in it becomes a command of the chat
   and of the command palette ([Your own prompts](guide.md#usage)); *Make examples* writes three to

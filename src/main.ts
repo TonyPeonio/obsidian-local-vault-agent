@@ -59,7 +59,7 @@ import { log } from "./log";
 import { buildReport, chatTranscript, reportTitle, surveyUrl, withoutModelText, type ReportInfo } from "./report";
 import { SAMPLE_FOLDER, sampleNotes } from "./sample";
 import { findServers, type FoundServer } from "./find-servers";
-import { describeMachine, guessMachine, isThisComputer, readRenderer, type MachineGuess } from "./hardware";
+import { describeMachine, guessMachine, isThisComputer, littleMemory, readRenderer, type MachineGuess } from "./hardware";
 import { ASSUMED_SLOW_READING, firstReadingTakesMinutes, learnReadSpeed } from "./quick";
 import { bestInstalled, checksServerAtStartup, evaluateSetup, isEmbedding, serverProblem, type MachineTier } from "./setup";
 import { starters, type Starter } from "./starters";
@@ -1759,7 +1759,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 					// Someone who has LM Studio or Jan running needs no Ollama. (A phone runs no server.)
 					if (!Platform.isMobile) found = await findServers(async (url) => requestUrl({ url, throw: false }), this.client.baseUrl);
 				}
-				return evaluateSetup({ provider: this.settings.provider, models, serverError, chatModel: this.settings.model, embeddingModel: this.settings.embeddingModel, semanticSearch: this.settings.semanticSearch, index: { ...this.index.status(), outdated: this.index.outdated }, notes: this.vault.listNotes().length, tier, found, mobile: Platform.isMobile, remote: !isThisComputer(this.client.baseUrl), slow: this.settings });
+				return evaluateSetup({ provider: this.settings.provider, models, serverError, chatModel: this.settings.model, embeddingModel: this.settings.embeddingModel, semanticSearch: this.settings.semanticSearch, index: { ...this.index.status(), outdated: this.index.outdated }, notes: this.vault.listNotes().length, tier, found, mobile: Platform.isMobile, remote: !isThisComputer(this.client.baseUrl), slow: this.settings, littleMemoryGb: machine && tier === "cpu" && this.settings.provider === "ollama" ? littleMemory(machine) : null });
 			},
 			slowMachine: (apply) => (apply ? this.setUpForSlowMachine() : this.putBackSlowMachine()),
 			// For the machine that is picked: it may be another one than was seen. A speed that was measured counts for more.

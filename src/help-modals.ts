@@ -233,7 +233,7 @@ export class SetupModal extends Modal {
 			const progress = all.createDiv({ cls: "lva-setup-detail" });
 			btn.addEventListener("click", () => void this.runFixes(plan, btn, progress));
 		}
-		const names: Record<SetupStep["id"], string> = { server: t("setup.server"), chat: t("setup.chat"), embed: t("setup.embed"), index: t("setup.index"), speed: t("setup.speed") };
+		const names: Record<SetupStep["id"], string> = { server: t("setup.server"), chat: t("setup.chat"), embed: t("setup.embed"), index: t("setup.index"), speed: t("setup.speed"), memory: t("setup.memory") };
 		for (const step of steps) {
 			const row = this.listEl.createDiv({ cls: `lva-setup-step lva-setup-${step.state}`, attr: { role: "listitem" } });
 			const icon = step.state === "ok" ? "✓" : step.state === "warn" ? "!" : step.state === "unknown" ? "…" : "✗";

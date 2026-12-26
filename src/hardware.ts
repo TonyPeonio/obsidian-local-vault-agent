@@ -160,6 +160,15 @@ export function guessMachine(input: MachineInput): MachineGuess {
 	return { gpu, ramGb: input.ramGb, tier: tierFor(gpu, input.ramGb), known: gpu.kind === "none" || gpu.name !== "" };
 }
 
+/** Below this much memory, in GB, the default window may be too large where the model shares the memory with everything else. A rule of thumb, not measured. */
+const ENOUGH_MEMORY_GB = 12;
+
+/** The memory in GB of a computer without a graphics card of its own that has little of it; null for every other, and when it is not known. */
+export function littleMemory(m: MachineGuess): number | null {
+	const shared = m.gpu.kind === "integrated" || m.gpu.kind === "none" || m.gpu.kind === "apple";
+	return shared && m.ramGb !== null && m.ramGb < ENOUGH_MEMORY_GB ? m.ramGb : null;
+}
+
 /** "NVIDIA GeForce RTX 5070, 12 GB" or "Apple M2 Pro, 16 GB of memory"; "" when nothing was seen. */
 export function describeMachine(m: MachineGuess): string {
 	if (!m.known) return "";

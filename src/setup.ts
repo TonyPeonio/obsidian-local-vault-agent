@@ -1,5 +1,6 @@
 import type { FoundServer } from "./find-servers";
 import type { MachineTier } from "./hardware";
+import { t } from "./i18n";
 import { isCloudModel, sameModel, type ModelInfo } from "./ollama";
 import { describeChange, measuredSlow, slowBundlePlan, slowOffer, type SlowSettings, type SpeedTest } from "./slow-machine";
 
@@ -25,7 +26,7 @@ export type SetupFix =
 	| { kind: "slowBack" };
 
 export interface SetupStep {
-	id: "server" | "chat" | "embed" | "index" | "speed";
+	id: "server" | "chat" | "embed" | "index" | "speed" | "memory";
 	state: StepState;
 	detail: string;
 	/** The fix to offer. */
@@ -106,6 +107,16 @@ export function isSetupProblem(message: string): boolean {
 	return /^Cannot reach |\bmodel\b.*\bnot found\b|try pulling it first|does not support tools/i.test(message);
 }
 
+/**
+ * Whether a failed message says that the model did not fit into the memory: "yes" in the server's
+ * own words, "maybe" when it only broke off, or says itself that this may be the reason. Null for
+ * everything else. The checklist has nothing to mend then, so this is not a setup problem.
+ */
+export function memoryProblem(message: string): "yes" | "maybe" | null {
+	if (/may have crashed or run out of memory|may be due to resource limitations/i.test(message)) return "maybe";
+	return /requires more system memory|out of memory|unable to allocate/i.test(message) ? "yes" : null;
+}
+
 /** What the plugin knows about the server when it checks it outside the setup checklist. */
 export interface ServerCheck {
 	provider: "ollama" | "openai";
@@ -170,22 +181,29 @@ export interface SetupInput {
 	remote?: boolean;
 	/** The settings the set-up for a slow machine works on, and what the last speed test measured. Without it the checklist has its four steps. */
 	slow?: SlowSettings & { speedTest: SpeedTest | null };
+	/** This computer runs the model, has no graphics card of its own and only this much memory, in GB (see `littleMemory`). */
+	littleMemoryGb?: number | null;
 }
 
 /**
  * A fifth step, only when there is something to press: the last speed test (with the chat model
  * now chosen) measured a slow machine and the set-up would change something, or the set-up is in
- * place and can be put back. A machine that was not measured, or not slow, gets no such step.
+ * place and can be put back. A machine that was not measured, or not slow, gets no such step,
+ * unless it has so little memory that the model may not load: then no speed can be measured, and
+ * the same set-up is what helps. A model that was measured did load, so the memory is not named.
  */
-export function speedStep(i: Pick<SetupInput, "chatModel" | "slow">): SetupStep | null {
+export function speedStep(i: Pick<SetupInput, "chatModel" | "slow" | "littleMemoryGb">): SetupStep | null {
 	if (!i.slow) return null;
 	const speed = i.slow.speedTest;
 	const slow = measuredSlow(speed, i.chatModel);
-	const offer = slowOffer(i.slow, slow);
+	const little = i.littleMemoryGb && !(speed && sameModel(speed.model, i.chatModel)) ? i.littleMemoryGb : null;
+	const offer = slowOffer(i.slow, slow || little !== null);
 	if (!offer || (!offer.apply && !offer.putBack)) return null;
-	if (offer.putBack) return { id: "speed", state: "ok", detail: `Set up for a slow machine. It changed: ${i.slow.slowMachine.map(describeChange).join("; ")}.`, fix: { kind: "slowBack" } };
+	const id = little === null ? "speed" : "memory";
+	if (offer.putBack) return { id, state: "ok", detail: `Set up for a slow machine. It changed: ${i.slow.slowMachine.map(describeChange).join("; ")}.`, fix: { kind: "slowBack" } };
+	if (little !== null) return { id, state: "warn", detail: t("memory.step", { gb: Math.round(little), changes: slowBundlePlan(i.slow).map(describeChange).join("; ") }), fix: { kind: "slow" } };
 	return {
-		id: "speed",
+		id,
 		state: "warn",
 		detail: `The last speed test measured about ${Math.round(speed?.tokensPerSecond ?? 0)} tokens a second with ${speed?.model ?? i.chatModel}: a slow machine. One press gives the model less to read with every message (${slowBundlePlan(i.slow).map(describeChange).join("; ")}). How much faster that makes it was not measured, and you can put it back.`,
 		fix: { kind: "slow" },

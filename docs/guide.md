@@ -30,7 +30,9 @@ and link counts Obsidian already has; no note is read and no model is asked to m
 computer that reads slowly, a line under the last two says that they take several minutes the first
 time. Below
 them stands what needs no model at all: *Check my vault* and *Find a passage in my notes*. A
-message that fails because there is no server or no model leads to the setup checklist.
+message that fails because there is no server or no model leads to the setup checklist; one that
+fails because the model does not fit into the memory has a button that makes the context window
+smaller and asks again.
 
 ### Commands
 
@@ -325,7 +327,9 @@ their limits are in the [benchmarks](benchmarks.md).
 
 **Set up for a slow machine.** When that test measures a slow machine (the model writes fewer
 than 20 tokens a second, the test's own line between "slow" and "fast enough"), the result has one
-more button, *Set up for a slow machine*, and so has the setup checklist from then on. It gives
+more button, *Set up for a slow machine*, and so has the setup checklist from then on (on a computer
+with less than 12 GB of memory and no graphics card of its own from the start, because the model may
+not load there and no speed can be measured). It gives
 the model less to read with every message by changing three settings, each only if it is larger
 now: the context window to 16384, the vault outline to *Short*, and the passages from the search
 before the first reply to 3. The dialog lists exactly what it changed, old value → new value.

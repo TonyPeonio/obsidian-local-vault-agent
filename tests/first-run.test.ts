@@ -2,7 +2,7 @@ import { Notice } from "obsidian";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { asksForChange, asksForOpenTasks, looksLikeVaultQuestion } from "../src/agent";
 import { KNOWN_SERVERS, findServers, readModelList, type FoundServer } from "../src/find-servers";
-import { describeMachine, guessMachine, isThisComputer, parseGpu, readRenderer, tierFor } from "../src/hardware";
+import { describeMachine, guessMachine, isThisComputer, littleMemory, parseGpu, readRenderer, tierFor } from "../src/hardware";
 import { t } from "../src/i18n";
 import LocalVaultAgentPlugin from "../src/main";
 import { findMentions } from "../src/mentions";
@@ -10,7 +10,8 @@ import { chatModelOptions } from "../src/model-picker";
 import { isCloudModel, type ModelInfo } from "../src/ollama";
 import { SAMPLE_FOLDER } from "../src/sample";
 import { DEFAULT_SETTINGS } from "../src/settings";
-import { RECOMMENDED, bestInstalled, downloadSize, evaluateSetup, formatProgress, isSetupProblem, setupPlan, type SetupInput } from "../src/setup";
+import { RECOMMENDED, bestInstalled, downloadSize, evaluateSetup, formatProgress, isSetupProblem, memoryProblem, setupPlan, type SetupInput } from "../src/setup";
+import { applySlowBundle } from "../src/slow-machine";
 import { starters, type StarterInput } from "../src/starters";
 import type { NoteInfo } from "../src/types";
 import { bare, FakeVault } from "./fakes";
@@ -279,6 +280,41 @@ describe("switching to a server that was found", () => {
 	});
 });
 
+describe("a computer with little memory and no graphics card", () => {
+	const INTEL = "ANGLE (Intel, Mesa Intel(R) UHD Graphics 620 (KBL GT2), OpenGL 4.6)";
+	const memory = (renderer: string | null, ramGb: number | null) => littleMemory(guessMachine({ renderer, ramGb }));
+	const slow = (over: Partial<typeof DEFAULT_SETTINGS> = {}) => ({ ...DEFAULT_SETTINGS, slowMachine: [], ...over });
+	const step = (ramGb: number, over: Partial<typeof DEFAULT_SETTINGS> = {}) => evaluateSetup({ ...BASE, tier: "cpu", chatModel: "qwen3.5:4b", slow: slow(over), littleMemoryGb: memory(INTEL, ramGb) })[4];
+
+	it("is one below 12 GB, where the model shares the memory with everything else", () => {
+		expect([7.8, 11.7, 12, 16, null].map((gb) => memory(INTEL, gb))).toEqual([7.8, 11.7, null, null, null]);
+		expect(memory("ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)", 8)).toBe(8);
+		expect(memory("ANGLE (NVIDIA, NVIDIA GeForce RTX 5070 (0x00002F04) Direct3D11 vs_5_0 ps_5_0, D3D11)", 8)).toBeNull();
+		expect(memory(null, 8)).toBeNull();
+	});
+
+	it("is offered the set-up for a slow machine at once, with the memory as the reason; one with 16 GB is not", () => {
+		expect(step(16)).toBeUndefined();
+		expect(step(7.8)).toEqual({
+			id: "memory",
+			state: "warn",
+			detail: t("memory.step", { gb: 8, changes: "Context window: 32768 → 16384; Vault outline: full → short; Passages from the search before the first reply: 4 → 3" }),
+			fix: { kind: "slow" },
+		});
+		// "Set everything up" is about what is missing.
+		expect(setupPlan(evaluateSetup({ ...BASE, slow: slow(), littleMemoryGb: 7.8 })).some((f) => f.kind === "slow")).toBe(false);
+	});
+
+	it("in place, it can be put back; a model that was measured did fit, so the memory is not named", () => {
+		const settings = slow();
+		applySlowBundle(settings);
+		expect(step(7.8, settings)).toMatchObject({ id: "memory", state: "ok", fix: { kind: "slowBack" } });
+		expect(step(7.8, { speedTest: { model: "qwen3.5:4b", tokensPerSecond: 40 } })).toBeUndefined();
+		expect(step(7.8, { speedTest: { model: "qwen3.5:4b", tokensPerSecond: 9 } })).toMatchObject({ id: "speed", fix: { kind: "slow" } });
+		expect(step(7.8, { speedTest: { model: "qwen3.5:9b", tokensPerSecond: 40 } })).toMatchObject({ id: "memory" });
+	});
+});
+
 describe("a failed message", () => {
 	it("leads to the checklist when the server or the model is missing, and only then", () => {
 		for (const m of [
@@ -290,6 +326,12 @@ describe("a failed message", () => {
 		])
 			expect(isSetupProblem(m), m).toBe(true);
 		for (const m of ["Ollama returned an empty response body", "Unexpected reply from the server: <html>", "Note not found: Ideas/Plan.md", "out of memory"]) expect(isSetupProblem(m), m).toBe(false);
+	});
+
+	it("says that the memory was too small, for certain or perhaps, and only then", () => {
+		for (const m of ["model requires more system memory (7.4 GiB) than is available (3.1 GiB)", "out of memory", "llama runner process has terminated: error loading model: unable to allocate CUDA0 buffer"]) expect(memoryProblem(m), m).toBe("yes");
+		for (const m of ["The connection to the server ended in the middle of its answer. It may have crashed or run out of memory.", "model failed to load, this may be due to resource limitations or an internal error, check ollama server logs for details"]) expect(memoryProblem(m), m).toBe("maybe");
+		for (const m of ["Cannot reach Ollama at http://localhost:11434. Is it running? (Failed to fetch)", 'model "qwen3.5:9b" not found, try pulling it first', "Note not found: Memory.md"]) expect(memoryProblem(m), m).toBeNull();
 	});
 });
 
