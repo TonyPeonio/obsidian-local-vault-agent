@@ -996,8 +996,11 @@ export default class LocalVaultAgentPlugin extends Plugin {
 				await this.saveSettings();
 				return;
 			}
-			const warning = placementWarning(running, s.model);
-			if (!warning) return;
+			if (!placementWarning(running, s.model)) return;
+			// Asked for only now: most of the time there is nothing to say.
+			const file = (await this.client.listModels()).find((m) => sameModel(m.name, s.model));
+			const warning = placementWarning(running, s.model, file?.size);
+			if (!warning || this.placementChecked) return;
 			this.placementChecked = true;
 			new Notice(`Local Vault Agent: ${warning}`, 15000);
 		} catch {
@@ -1841,6 +1844,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 
 	/** The downloads the setup checklist begins. They belong to the plugin, so they are still there when the checklist is opened again. */
 	readonly setupRun = new SetupRun({
+		server: () => `${this.settings.provider} ${this.client.baseUrl}`,
 		pull: async (model, onProgress, signal) => {
 			log.info(`Pulling ${model}`);
 			await this.client.pull(model, onProgress, signal);
@@ -1854,8 +1858,12 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			if (role === "chat") this.modelsChanged();
 			if (role === "embed" && this.settings.semanticSearch) void this.index.syncAll();
 		},
-		// Not waited for: it can take an hour, the checklist shows how far it is, and a model can be downloaded meanwhile.
-		buildIndex: async () => void this.index.syncAll(),
+		buildIndex: async () => {
+			// What is saved is read first, when that failed at the start: until then the index does not say that it is being built.
+			await this.index.load();
+			// Not waited for: it can take an hour, the checklist shows how far it is, and a model can be downloaded meanwhile.
+			void this.index.syncAll();
+		},
 		tell: (text) => this.tellAboutSetup(text),
 	});
 

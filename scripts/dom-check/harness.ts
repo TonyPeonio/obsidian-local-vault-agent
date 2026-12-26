@@ -1011,6 +1011,7 @@ export function checklist(title: string, start: Partial<SetupInput>, shown: Part
 	let finish: (() => void) | null = null;
 	let progress: ((f: number | null, status: string, bytes?: { done: number; total: number }) => void) | null = null;
 	const run = new SetupRun({
+		server: () => state.provider,
 		pull: (model, onProgress, signal) =>
 			new Promise<void>((res, rej) => {
 				did.push(`pull ${model}`);

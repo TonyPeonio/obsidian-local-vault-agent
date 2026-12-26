@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GistCache, cleanGist, gistPrompt, type GistData, type GistOptions } from "../src/gists";
-import { OllamaClient, OllamaError, isCloudModel, ndjson, normalizeToolCall, sameModel, type PlainRequest } from "../src/ollama";
+import { DownloadRefusedError, OllamaClient, OllamaError, isCloudModel, ndjson, normalizeToolCall, sameModel, type PlainRequest } from "../src/ollama";
 import { measure, recommend, speedClass, spillFraction, type TuneMeasurement } from "../src/tune";
 import { INVALID_ARGUMENTS } from "../src/types";
 import { FakeOllama, FakeVault } from "./fakes";
@@ -44,6 +44,18 @@ describe("a server that is not there", () => {
 		await expect(c.listModels()).rejects.toMatchObject({ message: "broken", status: 500 });
 		await expect(c.showCapabilities("m")).rejects.toMatchObject({ message: "broken", status: 500 });
 		expect(asked).toEqual(["http://s/api/version", "http://s/api/embed", "http://s/api/tags", "http://s/api/show"]);
+	});
+
+	it("takes no download from the page alone: that is another error than a server that is away, and Stop is neither", async () => {
+		const answers = (text: string) => client(DOWN, { plain: async () => ({ status: 200, text }) }).pull("qwen3.5:4b", () => {});
+		await expect(answers('{"version":"0.13.0"}')).rejects.toBeInstanceOf(DownloadRefusedError);
+		await expect(answers('{"version":"0.13.0"}')).rejects.toThrow("ollama pull qwen3.5:4b");
+		// Something else answers there, or nothing.
+		await expect(answers("<html>")).rejects.toThrow("Cannot reach Ollama at http://s. Is it running? (Failed to fetch)");
+		await expect(client(DOWN, { plain: () => Promise.reject(new Error("timeout")) }).pull("m", () => {})).rejects.toThrow("Cannot reach Ollama at http://s. Is it running? (Failed to fetch)");
+		const stop = new AbortController();
+		const asked = client(DOWN, { plain: () => new Promise(() => stop.abort()) }).pull("m", () => {}, stop.signal);
+		await expect(asked).rejects.toMatchObject({ name: "AbortError" });
 	});
 
 	it("whose answer is a web page or an error in a 200 reply is an error", async () => {
@@ -236,6 +248,14 @@ describe("the speed test", () => {
 		expect(advice.headline).toMatch(headline);
 		expect(advice.suggestedNumCtx).toBe(ctx);
 		for (const line of [advice.headline, ...advice.lines]) expect(line).not.toMatch(/NaN|Infinity|undefined/);
+	});
+
+	it("a model whose abilities the server cannot tell is not called one without tools", () => {
+		const advice = recommend(m(), [{ name: "m", size: 9e9, capabilities: [] }]);
+		expect(advice.noTools).toBeUndefined();
+		expect(advice.headline).not.toContain("tool calling");
+		expect(advice.lines.at(-1)).toContain("m (9.0 GB) ← current");
+		expect(recommend(m(), [{ name: "m", size: 9e9, capabilities: ["completion"] }]).noTools).toBe(true);
 	});
 
 	it("proposes only an installed model that can call tools and is smaller, and never an embedding model", () => {

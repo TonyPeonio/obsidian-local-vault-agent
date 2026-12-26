@@ -178,6 +178,8 @@ export class GistCache {
 
 	cancel(): void {
 		this.abort?.abort();
+		// As in the index: whoever shows them learns that they are switched off.
+		this.emit();
 	}
 
 	private running: Promise<void> = Promise.resolve();

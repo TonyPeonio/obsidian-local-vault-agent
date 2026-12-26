@@ -243,7 +243,8 @@ function evaluateBasics(i: SetupInput): SetupStep[] {
 	const recommended = RECOMMENDED[i.tier];
 	const best = bestInstalled(i.models, i.tier);
 	const pull: SetupFix = { kind: "pull", model: recommended, role: "chat" };
-	if (chat && canCallTools(chat)) steps.push({ id: "chat", state: "ok", detail: `${chat.name} is installed and can call tools.` });
+	// (The same question the model picker asks: a model it calls usable is not refused here.)
+	if (chat && unusableReason(chat) === null) steps.push({ id: "chat", state: "ok", detail: chat.capabilities?.length === 0 ? t("setup.chat.unsure", { model: chat.name }) : `${chat.name} is installed and can call tools.` });
 	else if (chat) steps.push({ id: "chat", state: "missing", detail: `${chat.name} cannot call tools, which the agent needs.`, fix: best ? { kind: "use", model: best.name, role: "chat" } : pullable ? pull : { kind: "settings" } });
 	else if (best && (!pullable || sameModel(best.name, recommended))) steps.push({ id: "chat", state: "missing", detail: `${i.chatModel} is not installed, but ${best.name} is.`, fix: { kind: "use", model: best.name, role: "chat" } });
 	else if (best) {
@@ -259,8 +260,9 @@ function evaluateBasics(i: SetupInput): SetupStep[] {
 	}
 
 	if (!i.semanticSearch) steps.push({ id: "index", state: "warn", detail: i.notHere ? t("setup.index.notHere") : "No index without semantic search." });
-	else if (i.index.lastError) steps.push({ id: "index", state: "missing", detail: `Index error: ${i.index.lastError}`, fix: { kind: "index" } });
+	// Before the error: that is of the last try until the first note of this one is done, which can take minutes.
 	else if (i.index.building) steps.push({ id: "index", state: "warn", detail: `Indexing… ${i.index.indexedFiles} of ${i.index.indexedFiles + i.index.pending} notes.` });
+	else if (i.index.lastError) steps.push({ id: "index", state: "missing", detail: `Index error: ${i.index.lastError}`, fix: { kind: "index" } });
 	else if (i.index.outdated && i.index.indexedFiles > 0) steps.push({ id: "index", state: "missing", detail: "Your notes were indexed with another embedding model. Until they are indexed again they are found by their words only.", fix: { kind: "index" } });
 	else if (i.index.indexedFiles === 0 && i.notes > 0) steps.push({ id: "index", state: "missing", detail: `None of your ${i.notes} notes are indexed yet.`, fix: { kind: "index" } });
 	else steps.push({ id: "index", state: "ok", detail: `${i.index.indexedFiles} notes indexed.${i.index.leftOut?.length ? ` ${t("index.leftOut", { n: i.index.leftOut.length })}` : ""}` });

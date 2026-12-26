@@ -160,6 +160,16 @@ describe("the checklist without a server", () => {
 		const headings = Array.from(readFileSync(page, "utf8").matchAll(/^## (.+?)\r?$/gm), (m) => m[1].toLowerCase().replace(/\s/g, "-"));
 		expect(headings).toContain(heading);
 	});
+
+	it("that page names the origin of an iPhone, and no value Ollama would refuse to start with", () => {
+		const values = Array.from(readFileSync("docs/models.md", "utf8").matchAll(/OLLAMA_ORIGINS=([^`\s]+)/g), (m) => m[1].split(","));
+		// Ollama knows neither of the two by itself (it does know app://*, which the first is one of).
+		expect(values).toContainEqual(["app://obsidian.md*", "capacitor://localhost*"]);
+		// An entry with a scheme of its own has to have a star.
+		expect(values.flat().filter((v) => !v.includes("*") && !/^https?:/.test(v))).toEqual([]);
+		// The guide does not say that a phone is like a computer there.
+		expect(readFileSync("docs/guide.md", "utf8").replace(/\s+/g, " ")).not.toContain("Obsidian's origin, as on desktop");
+	});
 });
 
 describe("the checklist with a server", () => {
@@ -171,6 +181,12 @@ describe("the checklist with a server", () => {
 		expect(index({ outdated: true, building: true }).state).toBe("warn");
 		// Before the first note there is none that could be outdated.
 		expect(index({ outdated: true, indexedFiles: 0 }).detail).toContain("None of your 10 notes");
+	});
+
+	it("an index that is being built shows how far it is, whatever the last try ended with; an error is shown when it is over", () => {
+		const index = (building: boolean) => evaluateSetup({ ...BASE, models: [model("qwen3.5:9b", 6), model("nomic-embed-text", 0.3, ["embedding"])], index: { indexedFiles: 0, building, pending: 10, lastError: "Cannot reach the server" } }).find((s) => s.id === "index")!;
+		expect(index(true)).toEqual({ id: "index", state: "warn", detail: "Indexing… 0 of 10 notes." });
+		expect(index(false)).toEqual({ id: "index", state: "missing", detail: "Index error: Cannot reach the server", fix: { kind: "index" } });
 	});
 
 	it("offers a model that is already here beside the download", () => {

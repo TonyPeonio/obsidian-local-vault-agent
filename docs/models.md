@@ -19,8 +19,10 @@
    again. You can close the checklist meanwhile, but leave Obsidian open: Ollama ends a download
    when the program that asked for it is gone. The line under the message box shows how far the
    download is, and so does the checklist when you open it again, with the button to cancel it. A
-   notice says when the model is ready, or that the download broke off, and stays until you click
-   it. The checklist is also the command **Setup checklist**.
+   notice says when nothing is left to download, with the names of the models that are ready, or
+   that a download broke off, and stays until you click it. If you choose another model server in the
+   meantime, the download still ends up in Ollama, but the models you chose for the other server stay,
+   and nothing more is downloaded. The checklist is also the command **Setup checklist**.
 3. Click **Try it on sample notes**: it creates a small folder (`Local Vault Agent sample`, five
    linked notes: a project with a decision in it, a person, a lecture with a timestamped
    transcript, a daily note) and shows three questions to click. You get a cited answer about
@@ -178,9 +180,17 @@ running*. When it does not:
   allow it for private networks. Otherwise allow incoming connections to TCP port 11434; on Linux
   with `ufw`, for a network whose addresses begin with `192.168.1.`:
   `sudo ufw allow from 192.168.1.0/24 to any port 11434 proto tcp`.
-- Ollama already accepts requests from Obsidian (`app://*`). If you still see a CORS or network
-  error, set `OLLAMA_ORIGINS=app://obsidian.md*` on the computer with Ollama, in the same way as
-  `OLLAMA_HOST`.
+- Ollama already accepts requests from Obsidian on a computer (`app://*`). If you still see a CORS or
+  network error there, set `OLLAMA_ORIGINS=app://obsidian.md*` on the computer with Ollama, in the
+  same way as `OLLAMA_HOST`.
+
+**On an iPhone or iPad** Ollama answers, but by itself it does not take every request from Obsidian
+there. So a reply comes in one piece when it is finished, and the setup checklist cannot download
+models. To get a model anyway, type `ollama pull qwen3.5:4b` (or another name) in a terminal on the
+computer with Ollama. To mend both, set `OLLAMA_ORIGINS=app://obsidian.md*,capacitor://localhost*`
+there, in the same way as `OLLAMA_HOST`, and start Ollama again. Leave the stars where they are:
+without them Ollama may not start. (This follows from how Ollama and Obsidian are built. It was not
+tried on a device.)
 
 **Who can use it then: everybody in the same network.** Ollama asks for no password. Whoever is in
 your Wi-Fi can ask your models questions, and download and delete models. Your notes are not stored

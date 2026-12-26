@@ -1970,7 +1970,7 @@ export class AgentView extends ItemView {
 		log.error(`Chat turn failed: ${reported}`);
 		const errEl = this.messagesEl.createDiv({ cls: "lva-msg lva-error", attr: { role: "alert" } });
 		// The model that is missing is on its way: "try pulling it" would name another one, the one set until it is there.
-		const download = isModelMissing(message) ? this.plugin.setupRun.download : null;
+		const download = isModelMissing(message) ? this.plugin.setupRun.coming : null;
 		const coming = download?.role === "chat" ? download : null;
 		errEl.createDiv({ cls: "lva-bubble", text: coming ? t("view.stillDownloading", { model: coming.model, pct: coming.progress }) : message });
 		// The plugin sets the window of a model that Ollama loads, and of no other server's.

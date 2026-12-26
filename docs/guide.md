@@ -595,8 +595,9 @@ so.
 is needed). A short question about *this note*, *this page* or *the open note* ("What does this note
 say about the budget?") gets the note that is open attached in the same way, without the `@`: the
 line *Attached: …* under the question names it, and no other note is searched for the answer. When
-no note is open, or the open one is in an excluded folder, that line says so. A message that asks for
-a change ("Fix the typos in this note"), has a link in it or came with a picture is sent as it is.
+no note is open, or the open one is in an excluded folder, the first question of a chat gets a line
+that says so. A message that asks for a change ("Fix the typos in this note"), has a link in it or
+came with a picture is sent as it is.
 `@` also offers the folders whose name matches what you type. One is put in as `[[Clients/B/]]`, with
 a slash at the end, and limits that one message to it: "What price did we agree in [[Clients/B/]]?" is
 searched for in the notes of that folder and the folders in it, and `search_passages`, `search_notes`
@@ -799,8 +800,9 @@ stay English until they are.
   network does, once you have let Ollama there listen to the network and set the computer's address
   as the server URL
   ([Ollama from a different machine or on mobile](models.md#ollama-from-a-different-machine-or-on-mobile)
-  has the steps, and says who can use the server then). Buttons are sized for touch. Model download and streaming need the server to
-  accept requests from Obsidian's origin, as on desktop. Voice input needs Lecture Companion,
+  has the steps, and says who can use the server then). Buttons are sized for touch. On an iPhone
+  or iPad a reply comes in one piece, and the setup checklist cannot download models, until Ollama is
+  told to accept requests from there; the same page says how. Voice input needs Lecture Companion,
   which is desktop-only, and scanned-PDF reading uses the desktop PDF viewer. A phone or tablet
   finds notes by their words, and runs no scheduled job, until you switch on *Use the search index
   on this device* there.

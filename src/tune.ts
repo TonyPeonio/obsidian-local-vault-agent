@@ -107,7 +107,8 @@ export function recommend(m: TuneMeasurement, installed: ModelInfo[] = []): Tune
 	if (coldSeconds > 0) lines.push(`A full ${fmtK(m.numCtx)} prompt takes about ${coldSeconds.toFixed(0)} s to read cold; a 40-call clean-up writes roughly 4k tokens, about ${turnSeconds.toFixed(0)} s of generation.`);
 
 	const current = installed.find((i) => sameModel(i.name, m.model));
-	if (current?.capabilities && !current.capabilities.includes("tools")) {
+	// (An empty list is a server that cannot tell, see `unusableReason` in setup.ts.)
+	if (current?.capabilities?.length && !current.capabilities.includes("tools")) {
 		advice.noTools = true;
 		advice.headline = `${m.model} does not support tool calling; the agent cannot work with it.`;
 	}
@@ -139,7 +140,7 @@ export function recommend(m: TuneMeasurement, installed: ModelInfo[] = []): Tune
 	}
 
 	// Installed alternatives that can call tools, smallest first.
-	const toolModels = installed.filter((i) => !i.capabilities || i.capabilities.includes("tools")).filter((i) => !/embed/i.test(i.name));
+	const toolModels = installed.filter((i) => !i.capabilities?.length || i.capabilities.includes("tools")).filter((i) => !/embed/i.test(i.name));
 	if (tooSlow || advice.noTools) {
 		const smaller = toolModels.filter((i) => !current || i.size < current.size).sort((a, b) => b.size - a.size);
 		const pick = advice.noTools ? toolModels.sort((a, b) => b.size - a.size)[0] : smaller[0];

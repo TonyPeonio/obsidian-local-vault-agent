@@ -237,7 +237,7 @@ describe("the setup checklist", () => {
 		const { pull = note("pull") as SetupJobs["pull"], use = note("use"), buildIndex = note("index"), tell = (words) => void calls.push(`tell ${words}`), ...rest } = over;
 		const actions: SetupActions = {
 			evaluate: async () => steps,
-			run: new SetupRun({ pull, use, buildIndex, tell }),
+			run: new SetupRun({ server: () => "one", pull, use, buildIndex, tell }),
 			openSettings: () => void calls.push("settings"),
 			trySample: note("sample"),
 			slowMachine: async (apply) => (calls.push(`slow ${apply}`), ["Outline: full → short"]),
