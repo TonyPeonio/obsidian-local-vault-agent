@@ -556,6 +556,7 @@ in place of a note, the model is told which, and a question about "this paper", 
 document" gets it attached. A scanned PDF has no text: the line under the question says that only its
 name was sent, and with a vision model the agent can read its pages (see *Images and scans*). The search
 does not look into PDFs, so name or open the one you mean.
+A note or file dragged from Obsidian's file explorer onto the message box becomes such a link too.
 `/` lists the commands, those whose name begins with what you typed first, then those
 that only contain it. These work without the model, so there is no waiting for it: `/find` (and
 some words: shows the matching passages of your notes), `/said` (and some words: where they were

@@ -15,6 +15,7 @@ import type { GardenFix, GardenReport } from "./gardener";
 import { addLinksLabel, type OrphanHome, type OrphanProposal } from "./orphan-homes";
 import { addRelatedLabel, addableRelated, type RelatedProposal } from "./related";
 import { folderMentions, folderNames, withoutFolders } from "./folder-scope";
+import { droppedLinks } from "./dropped-link";
 import { mentionItems } from "./mention-items";
 import { hasReadableText } from "./readable";
 import { HELP_TEXT, attachMentions, correctedCommand, hasAttachedNotes, namesInVault, parseSlash, unknownSlash, unknownSlashReply, unusedWords, unusedWordsReply, wordsAfter, type UnknownSlash } from "./mentions";
@@ -322,7 +323,15 @@ export class AgentView extends ItemView {
 		composer.addEventListener("drop", (e) => {
 			composer.removeClass("lva-drop");
 			const files = Array.from(e.dataTransfer?.files ?? []);
-			if (files.length === 0) return;
+			if (files.length === 0) {
+				const links = droppedLinks(e.dataTransfer?.getData("text/plain") ?? "", this.app.vault.getName(), this.plugin.vault);
+				// Any other text is dropped as the browser does it.
+				if (links === null) return;
+				e.preventDefault();
+				e.stopPropagation();
+				this.insertLinks(links);
+				return;
+			}
 			e.preventDefault();
 			e.stopPropagation();
 			void this.addImages(files);
@@ -372,6 +381,14 @@ export class AgentView extends ItemView {
 		this.unsubscribeBusy = null;
 		this.resized?.disconnect();
 		this.resized = null;
+	}
+
+	/** Puts links where the cursor is in the message box, apart from the words around them. */
+	private insertLinks(links: string): void {
+		const { value, selectionStart: from, selectionEnd: to } = this.inputEl;
+		this.inputEl.setRangeText(`${/\S$/.test(value.slice(0, from)) ? " " : ""}${links}${/^\s/.test(value.slice(to)) ? "" : " "}`, from, to, "end");
+		this.autoGrow();
+		this.inputEl.focus();
 	}
 
 	/**
@@ -681,11 +698,13 @@ export class AgentView extends ItemView {
 	 * that is open in place of one. Null when the question means one and there is none, undefined when it means neither.
 	 */
 	private openFor(question: string): string | null | undefined {
-		const { vault } = this.plugin;
-		const note = vault.getActiveNotePath();
-		const file = note ? null : vault.getActiveFilePath();
-		if (file && hasReadableText(file) && asksAboutOpenFile(question)) return file;
-		return asksAboutOpenNote(question) ? note : undefined;
+		const ofNote = asksAboutOpenNote(question);
+		const ofFile = asksAboutOpenFile(question);
+		if (!ofNote && !ofFile) return undefined;
+		const note = this.plugin.vault.getActiveNotePath();
+		const file = note || !ofFile ? null : this.plugin.vault.getActiveFilePath();
+		if (file && hasReadableText(file)) return file;
+		return ofNote ? note : undefined;
 	}
 
 	/** Takes a message: sends it now, or queues it (visibly) while the model is busy. */

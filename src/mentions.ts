@@ -466,7 +466,7 @@ const commandNames = (model: "chat" | "embedding" | null) =>
 export const HELP_TEXT = [
 	"**What I can do:** answer questions from your notes (with citations), compile topics into new notes, reformat, edit, move or delete notes and attachments, and clean up across many notes in one go. Every write is shown as a diff for approval and can be undone.",
 	"",
-	"**Mentions:** type `@` to pick a note; it is attached to your message as `[[Note]]` so I read it without a tool call. A question about \"this note\" gets the open note attached. Pick a folder instead, and I search only there for that message.",
+	"**Mentions:** type `@` to pick a note; it is attached to your message as `[[Note]]` so I read it without a tool call; PDFs and text files are in the list too. A question about \"this note\" gets the open note attached. Pick a folder instead, and I search only there for that message.",
 	"",
 	"**Commands:** type `/` to pick one. A mistyped one is answered here, not sent to the model.",
 	"",

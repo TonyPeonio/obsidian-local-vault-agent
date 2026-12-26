@@ -183,3 +183,23 @@ describe("a question about a PDF", () => {
 		expect(underQuestion(p)).toEqual([t("view.attached.noText", { files: "Papers/Kinase.pdf" })]);
 	});
 });
+
+describe("a note dragged onto the message box", () => {
+	const drop = (p: Started, text: string) => {
+		const e = Object.assign(new Event("drop", { bubbles: true, cancelable: true }), { dataTransfer: { files: [], types: ["text/plain"], getData: (kind: string) => (kind === "text/plain" ? text : "") } });
+		p.input.dispatchEvent(e);
+		return e.defaultPrevented;
+	};
+
+	it("is put in as a link where the cursor is; an excluded one and other text are left to the browser", async () => {
+		const p = await startPlugin({ notes: NOTES, settings: { excludedFolders: ["Private"] } });
+		await p.chat();
+		p.type("Compare with the garden");
+		p.input.setSelectionRange(7, 7);
+		expect(drop(p, "obsidian://open?vault=Notes%20%26%20more&file=Meetings%2FKickoff")).toBe(true);
+		expect(p.input.value).toBe("Compare [[Meetings/Kickoff]] with the garden");
+		expect(drop(p, "obsidian://open?vault=Notes%20%26%20more&file=Private%2FPay")).toBe(false);
+		expect(drop(p, "some words")).toBe(false);
+		expect(p.input.value).toBe("Compare [[Meetings/Kickoff]] with the garden");
+	});
+});
