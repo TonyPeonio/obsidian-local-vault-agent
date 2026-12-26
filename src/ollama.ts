@@ -57,6 +57,8 @@ export class OllamaError extends Error {
 	constructor(
 		message: string,
 		public readonly status?: number,
+		/** The server did answer, with this error. Without a status when it came in a reply with status 200: a chat is asked again by the status. */
+		public readonly answered: boolean = status !== undefined,
 	) {
 		super(message);
 		this.name = "OllamaError";
@@ -601,10 +603,10 @@ function parseJsonBody(text: string): Record<string, unknown> {
 	try {
 		json = JSON.parse(text) as Record<string, unknown>;
 	} catch {
-		throw new OllamaError(`Unexpected reply from the server: ${text.slice(0, 200)}`);
+		throw new OllamaError(`Unexpected reply from the server: ${text.slice(0, 200)}`, undefined, true);
 	}
 	const said = errorIn(json);
-	if (said !== null) throw new OllamaError(said);
+	if (said !== null) throw new OllamaError(said, undefined, true);
 	// ("null" or a number is JSON as well, and no reply.)
 	return json && typeof json === "object" ? json : {};
 }

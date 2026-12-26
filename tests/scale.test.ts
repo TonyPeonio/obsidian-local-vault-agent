@@ -404,7 +404,7 @@ describe("the window can breathe while the vault is gone through", () => {
 		expect(await turnsDuring(() => semantic.searchWords("lithium battery", 5))).toBeGreaterThan(20);
 	});
 
-	it("does not pause for work that is done at once, nor in a window nobody sees", async () => {
+	it("does not pause for work that is done at once, and in a window nobody sees not by its timer, which would take a second", async () => {
 		const soon = vi.spyOn(globalThis, "setTimeout");
 		clockGoesBy(10);
 		const quick = breather();
@@ -416,5 +416,31 @@ describe("the window can breathe while the vault is gone through", () => {
 		vi.stubGlobal("document", { hidden: true });
 		for (let i = 0; i < 9; i++) await quick();
 		expect(soon).toHaveBeenCalledTimes(1);
+	});
+
+	it("other windows have their turn too while the main one is minimised: a chat in a window of its own has the same thread", async () => {
+		const vault = gardenOf(40);
+		const semantic = new SemanticIndex(new FakeOllama([]).asClient(), vault, new ShardStore(), opts);
+		await semantic.syncAll();
+		vi.stubGlobal("document", { hidden: true });
+		clockGoesBy(1000);
+		// By what the thread gives to others between two notes, and not by a timer of the hidden window.
+		const soon = vi.spyOn(window, "setTimeout");
+		let turns = 0;
+		let going = true;
+		const other = new MessageChannel();
+		other.port1.onmessage = () => {
+			turns++;
+			if (going) other.port2.postMessage(null);
+			else other.port1.close();
+		};
+		other.port2.postMessage(null);
+		await semantic.searchWords("lithium battery", 5);
+		const whileWords = turns;
+		await new WordIndex(vault, { shouldIndex: () => true }).search("lithium battery", 5);
+		going = false;
+		expect(whileWords).toBeGreaterThan(20);
+		expect(turns - whileWords).toBeGreaterThan(20);
+		expect(soon).not.toHaveBeenCalled();
 	});
 });

@@ -1,11 +1,13 @@
-import { breather } from "./breathe";
+import { breather, pause } from "./breathe";
 import { chunkMarkdown, unchunkedText } from "./chunker";
-import { RefusedNote, embedNote } from "./embed-note";
+import { PLAIN, RefusedNote, embedNote } from "./embed-note";
 import { shortReason, type LeftOut } from "./left-out";
-import type { OllamaClient } from "./ollama";
-import { LexicalIndex, absentFrom, dateTerms, fuseKeyed, wordPassages } from "./retrieval";
+import { sameModel, type OllamaClient } from "./ollama";
+import { LexicalIndex, absentFrom, dateTerms, fuseKeyed, meaningfulTerms, wordPassages } from "./retrieval";
 import { queryTerms, snippetNear } from "./search";
 import type { Passage, SearchHit, VaultAccess } from "./types";
+import { amongMeaning, amongWords } from "./unread-passages";
+import { WordIndex } from "./word-index";
 
 /**
  * Semantic index: embeds note chunks with an Ollama embedding model and answers
@@ -319,6 +321,27 @@ export class SemanticIndex {
 	private dirty = false;
 	private dirtyShards = new Set<number>();
 	/**
+	 * What is on the disk is another index than this one: that of another model, or the one a rebuild
+	 * is to replace. Hours of work are in it, and it stays until the first note of this one is embedded:
+	 * the server may embed none, or Obsidian may be closed before.
+	 */
+	private replacing = false;
+	/** The parts of that other index which may hold notes that are excluded or gone since (`siftKept`). */
+	private sift = new Set<number>();
+	/** The parts of a first save with another model are being written over it: the disk has neither index whole until that is done. */
+	private halfSaved = false;
+	/** How often the index was begun again: a save under way sees by it that what it writes is of the one before. */
+	private begun = 0;
+	/** The question whether the server embeds at all, asked before the index is emptied (`beginAgain`), one after another. */
+	private beginning: Promise<unknown> = Promise.resolve();
+	private asking: AbortController | null = null;
+	/** Settles with the last `syncAll` that was called, for `idle`. */
+	private syncing: Promise<unknown> = Promise.resolve();
+	/** How often the work was cancelled. */
+	private stops = 0;
+	/** The words of the notes the index has not got as they are now (`unread`). It reads one only when a search needs it, and once. */
+	private aside: WordIndex;
+	/**
 	 * What is saved has been read (or there is nothing saved, or it is broken). It is read when the
 	 * index is first needed, not at every start: it can be hundreds of megabytes. Until then nothing
 	 * is embedded and nothing is written, or the vault would be embedded again and the first notes of
@@ -351,6 +374,7 @@ export class SemanticIndex {
 		private opts: IndexOptions,
 	) {
 		this.model = opts.getModel();
+		this.aside = new WordIndex(vault, { shouldIndex: (path) => this.unread.has(path) && opts.shouldIndex(path), now: opts.now });
 	}
 
 	private get sharded(): boolean {
@@ -363,6 +387,7 @@ export class SemanticIndex {
 		if (file) {
 			this.files.set(path, file);
 			this.totalChunks += file.chunks.length;
+			this.replacing = false;
 		} else this.files.delete(path);
 		this.refused.delete(path);
 		this.lexUpdate(path);
@@ -416,8 +441,61 @@ export class SemanticIndex {
 		this.dims = 0;
 		this.model = this.opts.getModel();
 		this.dirty = true;
+		this.replacing = !this.halfSaved;
+		this.begun++;
 		this.short = true;
 		for (let i = 0; i < SHARDS; i++) this.dirtyShards.add(i);
+		this.siftAll();
+	}
+
+	private siftAll(): void {
+		for (let i = 0; i < SHARDS; i++) this.sift.add(i);
+	}
+
+	/**
+	 * Empties the index, for a rebuild or for another embedding model. After that every note is embedded
+	 * anew, which takes hours without a graphics card, so the server is asked for the vector of one word
+	 * first. When it gives none (it is not running, or has not got the model), the index stays as it is.
+	 * False: there is nothing to go on with.
+	 */
+	private async beginAgain(force: boolean, stops: number): Promise<boolean> {
+		let answered: string | null = null;
+		for (;;) {
+			// Cancelled or switched off while the server was asked.
+			if (this.stops !== stops || !this.opts.isEnabled()) return false;
+			// Begun by another call, or the earlier model was set again.
+			if (!force && !this.outdated) return true;
+			const model = this.opts.getModel();
+			if (this.files.size === 0 || answered === model) {
+				this.clear();
+				return true;
+			}
+			const asking = (this.asking = new AbortController());
+			try {
+				await this.client.embed(model, [PLAIN], asking.signal);
+				answered = model;
+			} catch (err) {
+				if (asking.signal.aborted || model !== this.opts.getModel()) continue;
+				this.lastError = (err as Error).message;
+				// It is kept, but not what it has of folders that were excluded since.
+				for (const path of [...this.files.keys(), ...this.refused.keys()]) if (!this.opts.shouldIndex(path)) this.remove(path);
+				this.emit();
+				return false;
+			}
+		}
+	}
+
+	/** Back to where nothing saved was read yet, for an index without a single note: the model that is set again may be the one the saved index was made with. */
+	private forget(): void {
+		if (this.inHand !== null) this.inHandGone = true;
+		this.queue.clear();
+		this.unread.clear();
+		this.refused.clear();
+		this.dims = 0;
+		this.compared = false;
+		this.dirty = false;
+		this.dirtyShards.clear();
+		this.loaded = false;
 	}
 
 	/**
@@ -442,9 +520,15 @@ export class SemanticIndex {
 	}
 
 	/** The note was tried and is not to be had: the others go on without it. */
-	private leaveOut(path: string, version: { mtime: number; size?: number } | undefined, message: string): void {
+	private leaveOut(path: string, version: { mtime: number; size?: number } | undefined, message: string, mark: number | undefined): void {
 		// Deleted, renamed or excluded while it was tried: nobody's to name.
 		if (this.inHandGone || !this.opts.shouldIndex(path)) return;
+		// Asked for twice, and held by another program only the second time: the index has it as it is.
+		const has = this.files.get(path);
+		if (has && version && has.title === undefined && sameVersion(has, version.mtime, version.size)) {
+			if (this.unread.get(path) === mark && !this.queue.has(path)) this.unread.delete(path);
+			return;
+		}
 		const before = this.refused.get(path);
 		const now = { mtime: version?.mtime ?? 0, size: version?.size, reason: shortReason(message) };
 		this.refused.set(path, now);
@@ -484,6 +568,8 @@ export class SemanticIndex {
 
 	private async readSaved(): Promise<void> {
 		let loaded: IndexData | IndexManifest | null = null;
+		// (Read once more, it may just be written.)
+		await this.flushing;
 		try {
 			loaded = await this.store.load();
 		} catch (err) {
@@ -496,10 +582,11 @@ export class SemanticIndex {
 		// yet another model is not taken over below, and stays on the disk until a note is embedded.
 		this.model = this.opts.getModel();
 		try {
-			if (loaded && loaded.model === this.model) {
+			if (typeof loaded?.model === "string" && sameModel(loaded.model, this.model)) {
 				this.files.clear();
 				this.refused.clear();
 				this.totalChunks = 0;
+				this.replacing = false;
 				this.model = loaded.model;
 				this.dims = loaded.dims;
 				if (loaded.version === 2) {
@@ -530,11 +617,11 @@ export class SemanticIndex {
 						this.scheduleSave();
 					}
 				}
-			} else if (loaded && this.sharded) {
-				// A stored index for another model: its shard files must not outlive the first save of
-				// the new one, or their old vectors are loaded as current next time. Not marked dirty,
-				// so nothing is written (and the old index survives) until a note is embedded.
-				for (let i = 0; i < SHARDS; i++) this.dirtyShards.add(i);
+			} else if (loaded) {
+				// A stored index for another model: it survives until a note is embedded. Its shard files must
+				// not outlive the first save of the new one, or their old vectors are loaded as current next time.
+				this.replacing = true;
+				if (this.sharded) for (let i = 0; i < SHARDS; i++) this.dirtyShards.add(i);
 			}
 		} catch (err) {
 			this.lastError = `Could not load index: ${(err as Error).message}`;
@@ -564,7 +651,7 @@ export class SemanticIndex {
 
 	/** Whether the index was made with another embedding model than the one set now. `syncAll` begins it again. */
 	get outdated(): boolean {
-		return this.model !== this.opts.getModel();
+		return !sameModel(this.model, this.opts.getModel());
 	}
 
 	/**
@@ -600,20 +687,38 @@ export class SemanticIndex {
 	 * Queue every note that is missing from the index or whose modification time or size differs
 	 * from what the index read. Both come with the vault's list of notes, so no file is opened. A
 	 * note changed without either moving (same length, time restored) cannot be seen this way; only
-	 * a rebuild reads it again.
+	 * a rebuild reads it again. A rebuild, and another embedding model, begin the index again, once the
+	 * server has shown that it embeds (`beginAgain`).
 	 */
-	async syncAll(force = false): Promise<void> {
+	syncAll(force = false): Promise<void> {
+		const pass = this.sync(force);
+		this.syncing = Promise.allSettled([this.syncing, pass]);
+		return pass;
+	}
+
+	private async sync(force: boolean): Promise<void> {
 		if (!this.opts.isEnabled()) return;
-		if (!this.loaded) {
+		const stops = this.stops;
+		// Nothing was embedded with the model that was set until now, so what is saved is still what it was before that one.
+		const saved = () => !force && !this.halfSaved && this.files.size === 0 && this.outdated;
+		while (!this.loaded || saved()) {
+			if (this.loaded) this.forget();
 			await this.load();
 			// Switched off while it was read.
 			if (!this.opts.isEnabled()) return;
+			// (Another call may have begun to read it once more.)
+			if (this.loaded || this.loading) continue;
 			// A rebuild needs nothing of what could not be read.
-			if (force) this.loaded = true;
-			this.compareLater = !this.loaded;
+			this.compareLater = !force;
 			if (this.compareLater) return;
+			this.loaded = true;
 		}
-		if (force || this.model !== this.opts.getModel()) this.clear();
+		this.compareLater = false;
+		if (force || this.outdated) {
+			const begins = this.beginning.then(() => this.beginAgain(force, stops));
+			this.beginning = begins.catch(() => undefined);
+			if (!(await begins)) return;
+		}
 		const live = new Set<string>();
 		let sized = false;
 		for (const note of this.vault.listNotes()) {
@@ -652,10 +757,14 @@ export class SemanticIndex {
 		else if (this.files.size === 0 || missing > this.files.size / WHOLE_SHARE) this.short = true;
 		this.emit();
 		await this.process();
+		// (A pass that read something has saved, and with that gone through it, already.)
+		if (this.replacing && this.sift.size > 0) this.scheduleSave();
 	}
 
 	/** Cancel in-flight embedding work. Queued files are kept for the next sync. */
 	cancel(): void {
+		this.stops++;
+		this.asking?.abort();
 		this.abort?.abort();
 	}
 
@@ -678,6 +787,7 @@ export class SemanticIndex {
 	 */
 	scopeChanged(): void {
 		this.compared = false;
+		this.siftAll();
 	}
 
 	/**
@@ -723,6 +833,10 @@ export class SemanticIndex {
 		if (path === this.inHand) this.inHandGone = true;
 		if (this.files.has(path) || this.refused.has(path)) {
 			this.setFile(path, null);
+			this.scheduleSave();
+		}
+		if (this.replacing) {
+			this.sift.add(shardOf(path));
 			this.scheduleSave();
 		}
 		this.queue.delete(path);
@@ -904,27 +1018,56 @@ export class SemanticIndex {
 			}
 			ranked = picked;
 		}
-		return ranked.flatMap((r) => {
+		const found = ranked.flatMap((r): Passage[] => {
 			const chunk = this.files.get(r.path)?.chunks[r.idx];
 			if (!chunk) return [];
 			return [{ path: r.path, heading: chunk.heading, crumb: chunk.crumb, text: chunk.text, score: r.dense, words: r.words }];
 		});
+		return opts.lexical === false ? found : amongMeaning(found, await this.vouchedFor(query, limit, perNote, only), limit);
+	}
+
+	/**
+	 * Passages of the notes the index has nothing of (the server refused them, or they were written
+	 * just now), for a search by meaning, which cannot rank them. By their words then, and only where
+	 * these speak for the passage: it has all of the question, or a word of it that no note in the index has.
+	 */
+	private async vouchedFor(query: string, limit: number, perNote: number, only?: (path: string) => boolean): Promise<Passage[]> {
+		if (!this.fewUnread || meaningfulTerms(query).length === 0) return [];
+		if (!Array.from(this.unread.keys()).some((path) => !this.files.has(path))) return [];
+		const found = await this.aside.search(query, limit, perNote, { only: (path) => !this.files.has(path) && (!only || only(path)) });
+		if (found.length === 0) return found;
+		const lacking = this.lex.absentWords(query);
+		return found.filter((p) => p.words?.matched === p.words?.terms || absentFrom(lacking, `${noteTitle(p.path)}\n${p.crumb ?? ""}\n${p.text}`).length < lacking.length);
+	}
+
+	/** Whether the notes the index has not got as they are now are read quickly. Those that are left out do not count: they are few (`whole`), and read once. */
+	private get fewUnread(): boolean {
+		return this.unread.size - this.refused.size <= UNREAD_CHECK_NOTES;
 	}
 
 	/**
 	 * Passage search by words alone over the sections this index holds: no embedding is asked for
 	 * (see `wordPassages`). For when the embedding model does not answer, or must not be asked
 	 * because the chat model is at work. The same notes are in view as for `searchPassages`.
+	 * Notes it has not got as they are now are read and searched too: always while they are few, and
+	 * however many they are before it is said that no note has the words.
 	 */
 	async searchWords(query: string, limit: number, perNote = 3, opts: Pick<PassageSearchOptions, "only"> = {}): Promise<Passage[]> {
 		if (!this.ready) return [];
 		await this.ensureLex();
 		const indexed = this.inView();
 		const only = opts.only;
-		return wordPassages(this.lex, query, limit, perNote, (path, idx) => this.files.get(path)?.chunks[idx], {
+		const found = wordPassages(this.lex, query, limit, perNote, (path, idx) => this.files.get(path)?.chunks[idx], {
 			skip: (path) => !indexed(path) || (only !== undefined && !only(path)),
 			now: this.opts.now?.(),
 		});
+		if (this.unread.size === 0) {
+			// What was read for them is not needed any more.
+			if (this.aside.size > 0) this.aside.clear();
+			return found;
+		}
+		if (found.length > 0 && !this.fewUnread) return found;
+		return amongWords(found, await this.aside.search(query, limit, perNote, { only }), limit);
 	}
 
 	/**
@@ -1004,7 +1147,7 @@ export class SemanticIndex {
 		let compared = 0;
 		for (const [other, file] of Array.from(this.files)) {
 			if (other === path || file.chunks.length === 0) continue;
-			if (++compared % NEAR_SLICE === 0) await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+			if (++compared % NEAR_SLICE === 0) await pause();
 			// Emptied or read by another model meanwhile: vectors of another kind say nothing about this note.
 			if (file.chunks[0].vec.length !== mean.length) continue;
 			let sum = 0;
@@ -1029,8 +1172,13 @@ export class SemanticIndex {
 
 	/** Resolves when no note is being indexed. For scripts and tests (the benchmark waits for a planted note as a user's next question waits out the pause); the plugin never waits for the index. */
 	async idle(): Promise<void> {
-		await this.loading;
-		while (this.processing) await this.running;
+		let last: Promise<unknown>;
+		do {
+			last = this.syncing;
+			await last;
+			await this.loading;
+			while (this.processing) await this.running;
+		} while (last !== this.syncing);
 	}
 
 	/** Works through the queue. While a run is under way it takes what was queued since too, so that run is what there is to wait for; one that was cancelled takes nothing more, and another follows it. */
@@ -1068,7 +1216,8 @@ export class SemanticIndex {
 		try {
 			while (this.queue.size > 0 && !signal.aborted) {
 				// Another model was set, and nobody has begun the index again yet: its vectors do not belong in this one.
-				if (this.outdated) break;
+				// (Or the saved one is being read once more, for the model that is set again.)
+				if (this.outdated || !this.loaded) break;
 				const path = this.queue.values().next().value as string;
 				this.queue.delete(path);
 				// In a folder excluded since. What there is of it goes with the next sync.
@@ -1088,10 +1237,11 @@ export class SemanticIndex {
 					// Deleted between the look and the read: one note less, not an error that ends the pass.
 					if (!this.vault.exists(path)) this.remove(path);
 					// There and not to be read (held by another program, or not on this disk but in a cloud): the others are.
-					else this.leaveOut(path, stat, (err as Error).message);
+					else this.leaveOut(path, stat, (err as Error).message, mark);
 					continue;
 				}
-				const model = this.model;
+				// By the name that is set now: it may be written another way than the index has it, and a server may know only that one.
+				const model = this.outdated ? this.model : this.opts.getModel();
 				const chunks = chunkMarkdown(content);
 				// A chunk whose heading and text are unchanged keeps its vector; only new or edited
 				// chunks go to the embedding model. A note that grows a paragraph at a time (a lecture
@@ -1111,13 +1261,15 @@ export class SemanticIndex {
 					vectors = await embedNote((texts) => this.client.embed(model, texts, signal), inputs, batchSize, () => this.inHandGone);
 				} catch (err) {
 					if (err instanceof RefusedNote) {
-						this.leaveOut(path, stat, err.message);
+						this.leaveOut(path, stat, err.message, mark);
 						if (this.files.size > 0 || refusedFirst.push(path) < REFUSED_FROM_THE_FIRST) continue;
 						for (const p of refusedFirst) if (this.refused.delete(p)) this.queue.add(p);
 						throw err;
 					}
+					// Nobody waits for it any more, and it may have been asked of a model that is not set now: whether the server is away the next note tells.
+					if (this.inHandGone && !signal.aborted) continue;
 					// The server is away: this note waits with those after it, or it alone would be missing once they are read.
-					if (!signal.aborted && !this.inHandGone) this.queue.add(path);
+					if (!signal.aborted) this.queue.add(path);
 					throw err;
 				}
 				// Deleted, renamed or moved to an excluded folder while it was being read or embedded: what
@@ -1190,7 +1342,10 @@ export class SemanticIndex {
 			this.saveTimer = null;
 		}
 		// (Read halfway, it would be written without the other half.)
-		if (!this.dirty || !this.loaded) return;
+		if (!this.loaded) return;
+		// (Unless there is nothing to embed: then what is saved is of notes that are gone or excluded.)
+		if (this.replacing && (!this.dirty || this.unread.size > 0 || !this.compared)) return this.siftKept();
+		if (!this.dirty) return;
 		this.dirty = false;
 		this.lastFlush = Date.now();
 		const shards = Array.from(this.dirtyShards);
@@ -1200,7 +1355,9 @@ export class SemanticIndex {
 				// Only the shards that changed are written, and each is built when its turn comes: during a
 				// first build that is all of them, and together they are larger than the index itself.
 				// While one is written the window has time for other things.
-				const model = this.model;
+				const begun = this.begun;
+				const key = `${this.model}|${this.dims}|${SHARDS}`;
+				if (key !== this.manifestKey) this.halfSaved = true;
 				const paths = new Map<number, string[]>(shards.map((i) => [i, []]));
 				for (const path of this.savedPaths()) paths.get(shardOf(path))?.push(path);
 				for (const i of shards) {
@@ -1208,16 +1365,16 @@ export class SemanticIndex {
 					// (One that is gone since, like every note that changes from here on, has marked its shard again: the next save has it.)
 					for (const path of paths.get(i)!) if (this.files.has(path) || this.refused.has(path)) files[path] = this.stored(path);
 					await this.store.saveShard!(i, files);
-					// Begun again with another model meanwhile, and all shards marked with that: the ones
-					// written here are of the earlier model, and must not be called the new one's.
-					if (this.model !== model) return;
+					// Begun again meanwhile, and all shards marked with that: the ones written here are of the
+					// earlier index, perhaps of another model, and what is left of it on the disk stays for now.
+					if (this.begun !== begun) return;
 				}
 				// The manifest almost never changes; not rewriting it leaves no moment at which a crash can cut it short.
-				const key = `${this.model}|${this.dims}|${SHARDS}`;
 				if (key !== this.manifestKey) {
 					await this.store.saveManifest!({ version: 2, model: this.model, dims: this.dims, shards: SHARDS });
 					this.manifestKey = key;
 				}
+				this.halfSaved = false;
 			} else {
 				const files: Record<string, StoredFile> = {};
 				for (const path of this.savedPaths()) files[path] = this.stored(path);
@@ -1227,6 +1384,42 @@ export class SemanticIndex {
 		} catch (err) {
 			this.dirty = true;
 			for (const i of shards) this.dirtyShards.add(i);
+			this.saveError = `Could not save index: ${(err as Error).message}`;
+			this.emit();
+		}
+	}
+
+	/**
+	 * Takes the notes that are excluded or gone since out of the index that stays on the disk while this
+	 * one replaces it: it is kept for its hours of work, not for the text of a folder nobody may read any
+	 * more. One part at a time, and only the parts that can have such notes.
+	 */
+	private async siftKept(): Promise<void> {
+		// (The excluded folders are still being typed.)
+		if (this.sift.size === 0 || !this.compared) return;
+		const there = new Set(this.vault.listNotes().map((n) => n.path));
+		const kept = (files: Record<string, StoredFile>) => {
+			const all = Object.entries(files);
+			const some = all.filter(([path]) => there.has(path) && this.opts.shouldIndex(path));
+			return some.length < all.length ? Object.fromEntries(some) : null;
+		};
+		const parts = Array.from(this.sift);
+		this.sift.clear();
+		try {
+			const saved = await this.store.load();
+			if (saved?.version === 1) {
+				const files = kept(saved.files);
+				if (files) await this.store.save({ ...saved, files });
+			} else if (saved && this.sharded) {
+				while (parts.length > 0) {
+					const files = kept((await this.store.loadShard!(parts[0])) ?? {});
+					if (files) await this.store.saveShard!(parts[0], files);
+					parts.shift();
+				}
+			}
+			this.saveError = undefined;
+		} catch (err) {
+			for (const i of parts) this.sift.add(i);
 			this.saveError = `Could not save index: ${(err as Error).message}`;
 			this.emit();
 		}

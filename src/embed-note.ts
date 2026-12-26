@@ -11,7 +11,7 @@ import { OllamaError } from "./ollama";
 export class RefusedNote extends Error {}
 
 /** A text no embedding model has anything against. A server that has no vector for it either is not at work. */
-const PLAIN = "note";
+export const PLAIN = "note";
 
 /**
  * A refused text is cut in half as long as this many characters are left. One cut is enough for
@@ -21,9 +21,9 @@ const PLAIN = "note";
  */
 const SHORTEST = 200;
 
-/** The server answered, and said no. Without a status nothing answered, and then no text is to blame. */
+/** The server answered, and said no. When nothing answered, no text is to blame. */
 function refused(err: unknown): err is OllamaError {
-	return err instanceof OllamaError && err.status !== undefined;
+	return err instanceof OllamaError && err.answered;
 }
 
 /** The first half of a text, not cut through a character of two units (a server may refuse half of one as well). */

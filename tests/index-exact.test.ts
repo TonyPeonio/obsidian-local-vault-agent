@@ -333,7 +333,9 @@ describe("saving", () => {
 		s.server.meaning = { "": [0, 3, 0, 4] };
 		s.server.asked.length = s.server.models.length = 0;
 		await s.index.syncAll();
-		expect(s.server.asked.flat()).toHaveLength(5);
+		// (The first is the one word that shows whether it embeds at all, before the index is given up.)
+		expect(s.server.asked[0]).toEqual(["note"]);
+		expect(s.server.asked.slice(1).flat()).toHaveLength(5);
 		expect(new Set(s.server.models)).toEqual(new Set(["other"]));
 		expect(s.store.head()).toMatchObject({ model: "other", dims: 4 });
 		const again = reopened(s);

@@ -1479,13 +1479,19 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		return nearList(path, "words", (await this.words.near(path, NEAR_ROWS, skip)) ?? [], linked);
 	}
 
-	/** Whether notes can be compared by meaning: yes, not set up, or how far the first reading is. */
-	meaningSearch(): "on" | "off" | { done: number; total: number } {
+	/** Whether notes can be compared by meaning: yes, not set up, how far the first reading is, that it stopped, or how many notes are left out when they are too many. */
+	meaningSearch(): "on" | "off" | "stopped" | { done: number; total: number } | { leftOut: number } {
 		const s = this.index.status();
-		if (!this.usesIndex || (s.indexedFiles === 0 && !s.building)) return "off";
+		if (!this.usesIndex) return "off";
 		// Made with another model than the one set now, and that one is not at work.
 		if (this.index.outdated && !s.building) return "off";
-		return this.index.whole ? "on" : { done: s.indexedFiles, total: s.indexedFiles + s.pending + (s.leftOut?.length ?? 0) };
+		const leftOut = s.leftOut?.length ?? 0;
+		// Nothing is being read, and nothing will be before one of them changes.
+		if (!s.building && s.pending === 0 && leftOut > 0 && this.index.lacksTooMany) return { leftOut };
+		if (s.indexedFiles === 0 && !s.building) return "off";
+		if (this.index.whole) return "on";
+		if (!s.building && s.pending > 0) return "stopped";
+		return { done: s.indexedFiles, total: s.indexedFiles + s.pending + leftOut };
 	}
 
 	/** A link to a note as the user's settings write one (wikilink or markdown, short or full path); "" when the note is gone. */
@@ -2702,7 +2708,9 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	 * semantic search off, a server that does not answer), while it is still being built or rebuilt
 	 * (it then holds a part of the vault, and a search of that part would miss the rest without
 	 * saying so), and when `wordsOnly` says the embedding model must not be asked either, they are
-	 * ranked by their words alone, over the whole vault; `kind` says which it was. Notes in excluded
+	 * ranked by their words alone, over the whole vault; `kind` says which it was. The few notes an
+	 * index that holds the vault still lacks are found by their words in every case (see
+	 * `SemanticIndex.searchPassages`). Notes in excluded
 	 * folders are never searched: both ways ask the test the index asks. `paths` narrows the search
 	 * to those notes or folders.
 	 *
@@ -2744,8 +2752,8 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	 * model out of memory), so the passages are then found by their words. `score` is between 0 and
 	 * 1, higher is better, and the two kinds of search score differently: found by meaning and
 	 * words it is the passage's similarity to the query by meaning alone (a cosine), while the
-	 * order also counts the words, so the scores need not fall down the list; found by words it is
-	 * the share of the query's words the passage has.
+	 * order also counts the words, so the scores need not fall down the list; found by words, or in a
+	 * note the index lacks, it is the share of the query's words the passage has.
 	 */
 	async searchPassagesForPlugins(query: string, opts?: { paths?: string[]; limit?: number }): Promise<{ path: string; heading: string; text: string; score: number }[]> {
 		if (typeof query !== "string") return [];

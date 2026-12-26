@@ -175,7 +175,7 @@ export class NearView extends ItemView {
 		if (state === "on") return;
 		const hint = root.createDiv({ cls: "lva-near-hint" });
 		if (state !== "off") {
-			hint.createSpan({ text: t("near.building", { done: state.done, total: state.total }) });
+			hint.createSpan({ text: state === "stopped" ? t("near.stopped") : "leftOut" in state ? t("near.leftOut", { n: state.leftOut }) : t("near.building", { done: state.done, total: state.total }) });
 			return;
 		}
 		hint.createSpan({ text: t("near.off") });

@@ -1052,7 +1052,8 @@ describe("the plugin's own search while the embedding index is being built", () 
 		const start = b.ollama.embedCalls.length;
 		(b.ollama as unknown as { embed: typeof b.ollama.embed }).embed = async (model, inputs) => {
 			// Cancelled while the note before the last is being embedded: that one is kept, the last is not read.
-			if (b.ollama.embedCalls.length - start >= N - 2) b.index.cancel();
+			// (The first request is one word, to see that the server is at work.)
+			if (b.ollama.embedCalls.length - start >= N - 1) b.index.cancel();
 			return embed(model, inputs);
 		};
 		await b.index.syncAll(true);

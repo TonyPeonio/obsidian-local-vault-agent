@@ -54,8 +54,8 @@ does not fit into the memory has a button that makes the context window smaller 
 | *(chat only)* `/prompts` | Your own prompts, and how to write one |
 | Open a past chat | The chats you left, newest first: open one to read it or to go on with it (`/chats`) |
 | *(chat only)* `/help` | What the agent can do, how mentions work, and the commands, sorted by whether they need the model. The answer is a message of the chat and is still there after a restart |
-| Rebuild semantic index | Re-embeds every note from scratch (`/index`) |
-| Rebuild note gists | Regenerates the one-sentence gist of every note (`/gists`) |
+| Rebuild semantic index | Re-embeds every note from scratch (`/index`). While the model server is away the index stays as it is |
+| Rebuild note gists | Regenerates the one-sentence gist of every note (`/gists`). Each old one serves until its note has a new one |
 | Undo the agent's last change | Reverts the most recent approved write (diff-approved) (`/undo`) |
 | Undo every change from the agent's last message | Reverts that message's writes, newest first (`/undo-all`) |
 | Show change history | Every approved change, newest first, with its diff and an Undo button (`/history`) |
@@ -526,6 +526,8 @@ It needs no chat model, and no model at all to begin with:
   stand in the same notes (the fields of a template, the two parts of a name) count about once. Each
   card names the words both have. The first list reads every note once: about four seconds for
   10,000 short notes on the laptop it was tried on, and a tenth of a second for each list after it.
+  With semantic search on, a line above the list says why it goes by words: your notes are still
+  being read, the reading stopped, or too many notes are left out of the index.
 
 Unlike `/related`, which proposes links and names a note only when it stands out, this is a list to
 look through: the closest are always shown, in order, also when none is very close. Excluded
@@ -718,7 +720,8 @@ until the stored index has been compared with the vault, and after the excluded 
 edited, until the index has been compared with the vault again (about two seconds after the last
 key) and has embedded the notes that came into view. Only notes created since in an index that was complete, and notes
 that cannot be indexed at all (see below), are allowed for: while they are no
-more than about one note in twenty, the search stays by meaning. By meaning there is always a nearest passage, so `/find` shows
+more than about one note in twenty, the search stays by meaning, and these notes are found by
+their words beside it. By meaning there is always a nearest passage, so `/find` shows
 passages found by meaning only when one is a close match (the same test as under *Found in your
 notes*, measured for `nomic-embed-text` only); otherwise the words decide, and when no note has
 them it says that nothing matches. Excluded folders are left out as in every other search. What
@@ -747,14 +750,23 @@ with only a part of it are left out. Chinese, Japanese, Korean and Thai do not s
 word begins and ends, so there the search goes by characters that stand side by side: *锂电池* finds
 every sentence that has it, and *猫* alone finds *黒猫*. With another embedding model the
 stored vectors say nothing: until the index is built again (`/index`, or the button in the settings)
-the search goes by words alone, and the settings say so.
+the search goes by words alone, and the settings say so. The same model written another way
+(`nomic-embed-text` and `nomic-embed-text:latest`) is no other one.
+
+Building the index again can take hours without a graphics card, so the one there is is not given up
+lightly. The model server is first asked for the vector of one word; when it does not answer, or does
+not have the model, the index stays as it is and *Settings → Index* says what is wrong. The saved
+index is replaced only once a first note is embedded. Set the earlier model again before that, and
+the saved index is used again. Notes you exclude or delete meanwhile are taken out of it.
 
 A note that cannot be read (another program holds it, or it is in a cloud and not on this
 computer), or that the model server refuses, is left out, and the others are indexed without it.
 *Settings → Index* names such notes and says why; they are tried again when they change, when
 Obsidian starts and with *Update*. A text that is only too long for the server is indexed by its
 beginning, and its words are found to the end. Search by meaning goes on while at most one note in
-twenty is left out; with more, notes are found by their words.
+twenty is left out; with more, notes are found by their words. A note the server refused is still
+found by its words, by `/find`, by the search before the first reply and by the agent; one that
+cannot be read is not.
 
 **The search index on each device.** While it is used, the whole index is in memory: tens to
 hundreds of megabytes, depending on your vault. *Settings → Use the search index on this device* is

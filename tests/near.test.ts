@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { SemanticIndex, cosine, type IndexData } from "../src/index";
 import LocalVaultAgentPlugin from "../src/main";
 import { linkAlias, linkedWith, nearList, nearSkip } from "../src/near";
+import { OllamaError } from "../src/ollama";
 import { WordIndex } from "../src/word-index";
 import { bare, FakeOllama, FakeVault } from "./fakes";
 
@@ -150,6 +151,38 @@ describe("the plugin", () => {
 		expect((await plugin(index, { semanticSearch: false }).nearNotes("Projects/Chess Robot.md"))?.kind).toBe("words");
 		expect(plugin(index).meaningSearch()).toBe("on");
 		expect(plugin(index, { semanticSearch: false }).meaningSearch()).toBe("off");
+	});
+
+	it("says that notes are being read by meaning only while they are", async () => {
+		// Fifteen notes of which the server refuses one: more than one in twenty, and nothing more will come.
+		const vault = new FakeVault(Object.fromEntries(Array.from({ length: 15 }, (_, i) => [`N${i}.md`, `Note ${i} is about subject${i}.`])));
+		const words = new FakeOllama([]);
+		let no: ((texts: string[]) => boolean) | null = (texts) => texts.some((x) => x.includes("subject7."));
+		const embed = async (model: string, texts: string[]) => {
+			if (no?.(texts)) throw new OllamaError("unsupported value: NaN", 500);
+			return words.embed(model, texts);
+		};
+		const make = () => new SemanticIndex({ embed } as never, vault, { load: async () => null, save: async () => undefined }, { getModel: () => "fake", isEnabled: () => true, shouldIndex: () => true });
+		const index = make();
+		await index.syncAll();
+		expect(index.whole).toBe(false);
+		expect(plugin(index).meaningSearch()).toEqual({ leftOut: 1 });
+		// All of them, in a vault that is as small.
+		no = (texts) => texts.some((x) => x.includes("subject"));
+		const none = make();
+		await none.syncAll();
+		expect(plugin(none).meaningSearch()).toEqual({ leftOut: 15 });
+		// The server went away in the middle.
+		no = null;
+		let left = 5;
+		const partly = new SemanticIndex({ embed: async (m: string, texts: string[]) => (left-- > 0 ? embed(m, texts) : Promise.reject(new OllamaError("Cannot reach it"))) } as never, vault, { load: async () => null, save: async () => undefined }, { getModel: () => "fake", isEnabled: () => true, shouldIndex: () => true });
+		await partly.load();
+		const pass = partly.syncAll();
+		expect(plugin(partly).meaningSearch()).toEqual({ done: 0, total: 14 });
+		await pass;
+		expect(plugin(partly).meaningSearch()).toBe("stopped");
+		await index.syncAll();
+		expect(plugin(index).meaningSearch()).toBe("on");
 	});
 
 	it("has no list for a note in an excluded folder", async () => {

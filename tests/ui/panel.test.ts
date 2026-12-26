@@ -570,4 +570,28 @@ describe("Related notes beside the open one", () => {
 		expect(root.textContent).toContain(t("near.byMeaning"));
 		expect(root.textContent).not.toContain("Diary");
 	});
+
+	it("under a list by words says why it is one: too many notes are left out, or the reading stopped", async () => {
+		const p = await startPlugin({ notes, settings: { excludedFolders: ["Private"], semanticSearch: true }, server: { models: [{ name: "test-model", capabilities: ["tools"] }, { name: "nomic-embed-text", capabilities: ["embedding"] }] }, ready: false });
+		const { read } = p.app.vault;
+		let held = true;
+		p.app.vault.read = p.app.vault.cachedRead = async (file) => (held && file.path === "Linked.md" ? Promise.reject(new Error("EBUSY: resource busy or locked")) : read(file));
+		await p.app.ready();
+		await until("the index", () => p.plugin.index.status().leftOut && !p.plugin.index.status().building);
+		p.app.open(NOTE);
+		p.run("related-notes-panel");
+		const root: HTMLElement = (await until("the panel", () => p.app.workspace.getLeavesOfType(NEAR_VIEW_TYPE)[0])).view.contentEl;
+		const hint = () => root.querySelector(".lva-near-hint")?.textContent;
+		await until("the reason", () => hint() === t("near.leftOut", { n: 1 }), 5000);
+		held = false;
+		p.server.down = true;
+		await p.plugin.index.syncAll();
+		p.app.open("Motors.md");
+		await until("the other reason", () => hint() === t("near.stopped"), 5000);
+		p.server.down = false;
+		await p.plugin.index.syncAll();
+		p.app.open(NOTE);
+		await until("the percentages", () => root.querySelector(".lva-near-percent"), 5000);
+		expect(hint()).toBeUndefined();
+	});
 });

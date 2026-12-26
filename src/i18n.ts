@@ -265,6 +265,8 @@ const en = {
 	"near.off": "Search by meaning also finds notes that say the same in other words.",
 	"near.off.button": "Set it up",
 	"near.building": "Your notes are being read by meaning, {done} of {total} so far. Until then this list goes by shared words.",
+	"near.stopped": "Reading your notes by meaning stopped before it was done. The settings, under Search, say why, and “Update” there goes on with it. Until then this list goes by shared words.",
+	"near.leftOut": "This list goes by shared words, because too many of your notes are left out of the search by meaning ({n}). The settings, under Search, say which and why.",
 	"near.failed": "The list could not be made: {error}",
 	"related.keep": "Keep a list like this beside my notes",
 	"past.failed": "The past chats could not be read: {error}",

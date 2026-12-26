@@ -287,7 +287,8 @@ describe("the settings file is replaced by a sync while Obsidian runs", () => {
 		await settle();
 		expect(asked()).toBe(2);
 		await p.settingsReplaced({ ...p.saved, embeddingModel: "bge-m3" });
-		await until("the new index", () => asked() === 4 && p.plugin.index.whole);
+		// (One word to see that it embeds, then both notes.)
+		await until("the new index", () => asked() === 5 && p.plugin.index.whole);
 		await p.settingsReplaced({ ...p.saved, semanticSearch: false });
 		expect(p.plugin.index.whole).toBe(false);
 	});

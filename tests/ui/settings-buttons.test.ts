@@ -59,6 +59,23 @@ describe("the buttons of the settings page", () => {
 		expect(p.plugin.index.status().indexedFiles).toBe(2);
 	});
 
+	it("a rebuild while the server is away says so and leaves the index as it is", async () => {
+		const { p, root, press } = await page({ notes: { "A.md": "alpha gantry\n", "B.md": "beta motor\n" }, settings: { semanticSearch: true }, server: EMBED });
+		await until("the index", () => p.plugin.index.status().indexedFiles === 2 && !p.plugin.index.status().building);
+		await p.plugin.index.flush();
+		const files = () => JSON.stringify(Array.from(p.app.hidden).filter(([path]) => path.includes("/index")));
+		const before = files();
+		p.server.down = true;
+		press(t("set.index.rebuild"));
+		await until("the row", () => root.textContent!.includes("Error: Cannot reach"));
+		p.run("rebuild-index");
+		await until("the notice", () => p.notices.some((n) => n.startsWith("Index error: Cannot reach")));
+		await p.plugin.index.flush();
+		expect([p.plugin.index.status().indexedFiles, files() === before]).toEqual([2, true]);
+		p.server.down = false;
+		expect((await p.plugin.findPassages("gantry")).kind).toBe("meaning");
+	});
+
 	it("notes that cannot be read are named there, and the others are searched by meaning", async () => {
 		const p = await startPlugin({ notes: Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`N${i}.md`, `text ${i} gantry\n`])), settings: { semanticSearch: true }, server: EMBED, ready: false });
 		const { read } = p.app.vault;

@@ -706,7 +706,8 @@ export function dateTerms(query: string, now: Date): string[] {
  * has every word of the question. A search by meaning always returns its nearest passages, however
  * far they are; this is the one test of "the vault has nothing on this" (the model is told so,
  * the chat shows no cards for them, `/find` says nothing matches). Never true for passages found
- * by their words, whose score is no cosine, and never without a threshold: an embedding model the
+ * by their words, whose score is no cosine (one of them among passages ranked by meaning is there
+ * for its words, see `SemanticIndex.searchPassages`), and never without a threshold: an embedding model the
  * threshold was not measured on scores on another scale, and nothing is claimed about it.
  *
  * `query` is the question the passages were found for. A passage with every word of it vouches for
@@ -715,7 +716,7 @@ export function dateTerms(query: string, now: Date): string[] {
  * Without `query` the words count as before.
  */
 export function weakMatch(passages: Passage[], below: number | undefined, query?: string): boolean {
-	if (below === undefined || passages.length === 0 || passages.every((p) => p.by === "words")) return false;
+	if (below === undefined || passages.length === 0 || passages.some((p) => p.by === "words")) return false;
 	const wordsCount = query === undefined || meaningfulTerms(query).length > 0;
 	if (wordsCount && passages.some((p) => p.words && p.words.matched === p.words.terms)) return false;
 	return Math.max(...passages.map((p) => p.score)) < below;
