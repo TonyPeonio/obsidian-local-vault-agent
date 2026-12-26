@@ -263,13 +263,14 @@ export class OllamaClient {
 		if (inputs.length === 0) return [];
 		if (this.provider === "openai") {
 			const vecs = embeddingVectors(await this.post("/embeddings", { model, input: inputs }, signal), inputs.length);
-			if (!vecs) throw new OllamaError("The server returned an unexpected embeddings payload");
+			// (With a status: the server did answer, so the texts may be at fault, see embed-note.ts.)
+			if (!vecs) throw new OllamaError("The server returned an unexpected embeddings payload", 200);
 			return vecs;
 		}
 		const res = await this.post("/api/embed", { model, input: inputs }, signal);
 		const embeddings = res.embeddings;
 		if (!Array.isArray(embeddings) || embeddings.length !== inputs.length) {
-			throw new OllamaError("Ollama returned an unexpected embeddings payload");
+			throw new OllamaError("Ollama returned an unexpected embeddings payload", 200);
 		}
 		return embeddings as number[][];
 	}

@@ -319,7 +319,7 @@ describe("a word is called absent only when the vault as it is now does not have
 	it("keeps a note unread when the embedding server does not answer, and when it changes while being indexed", async () => {
 		const { index, vault, ollama } = await built();
 		const embed = ollama.embed.bind(ollama);
-		// The server is down: the note is taken from the queue and not indexed.
+		// The server is down: the note is not indexed, and waits.
 		ollama.embed = async () => {
 			throw new Error("connection refused");
 		};
@@ -327,7 +327,7 @@ describe("a word is called absent only when the vault as it is now does not have
 		index.touch("Clubs/Log.md");
 		index.enqueue("Clubs/Log.md");
 		await index.idle();
-		expect(index.status()).toMatchObject({ pending: 0, lastError: "connection refused" });
+		expect(index.status()).toMatchObject({ pending: 1, lastError: "connection refused" });
 		expect(index.unreadCount).toBe(1);
 		// The queries need no document embedding: the word check still reads the note.
 		expect(await index.absentWords(QUESTION)).toEqual([]);

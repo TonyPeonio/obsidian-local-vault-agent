@@ -151,6 +151,7 @@ describe("the checklist with a server", () => {
 	it("an index made with another embedding model is not 'all set': it is not used until it is made again", () => {
 		const index = (over: object) => evaluateSetup({ ...BASE, models: [model("qwen3.5:9b", 6), model("nomic-embed-text", 0.3, ["embedding"])], index: { indexedFiles: 5, building: false, pending: 0, ...over } }).find((s) => s.id === "index")!;
 		expect(index({})).toMatchObject({ state: "ok", detail: "5 notes indexed." });
+		expect(index({ leftOut: [{}, {}] })).toMatchObject({ state: "ok", detail: "5 notes indexed. 2 could not be indexed: the settings, under Search, say which and why." });
 		expect(index({ outdated: true })).toMatchObject({ state: "missing", fix: { kind: "index" } });
 		expect(index({ outdated: true, building: true }).state).toBe("warn");
 		// Before the first note there is none that could be outdated.

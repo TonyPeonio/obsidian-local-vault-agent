@@ -3,6 +3,7 @@ import { sameModel } from "./ollama";
 import { App, Notice, PluginSettingTab, Setting, normalizePath, requireApiVersion, type SettingDefinitionItem } from "obsidian";
 import { GARDEN_CHECKS, normalizeChecks } from "./garden-checks";
 import { hasKey, t, type I18nKey } from "./i18n";
+import { leftOutText } from "./left-out";
 import type LocalVaultAgentPlugin from "./main";
 import { TuneModal, type SlowMachineUi } from "./prompt-modals";
 import { conventionsTemplate } from "./prompts";
@@ -337,15 +338,15 @@ export class LocalVaultAgentSettingTab extends PluginSettingTab {
 						visible: () => p.settings.semanticSearch,
 						render: (st) => {
 							const status = p.index.status();
-							st.setDesc(
-								status.building
-									? t("set.index.building", { done: status.indexedFiles, pending: status.pending })
-									: status.lastError
-										? t("set.index.error", { error: status.lastError })
-										: p.index.outdated
-											? t("set.index.outdated", { model: s.embeddingModel })
-										: t("set.index.ready", { notes: status.indexedFiles, chunks: status.totalChunks }),
-							);
+							const state = status.building
+								? t("set.index.building", { done: status.indexedFiles, pending: status.pending })
+								: status.lastError
+									? t("set.index.error", { error: status.lastError })
+									: p.index.outdated
+										? t("set.index.outdated", { model: s.embeddingModel })
+										: t("set.index.ready", { notes: status.indexedFiles, chunks: status.totalChunks });
+							const leftOut = leftOutText(status.leftOut ?? [], p.index.lacksTooMany);
+							st.setDesc(leftOut ? `${state.replace(/[^.]$/, "$&.")} ${leftOut}` : state);
 							st.addButton((b) =>
 								b.setButtonText(t("set.index.update")).onClick(async () => {
 									await p.index.syncAll();

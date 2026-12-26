@@ -528,7 +528,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 				new Notice("Rebuilding the semantic index…");
 				await this.index.syncAll(true);
 				const s = this.index.status();
-				new Notice(s.lastError ? `Index error: ${s.lastError}` : `Indexed ${s.indexedFiles} notes.`);
+				new Notice(s.lastError ? `Index error: ${s.lastError}` : `Indexed ${s.indexedFiles} notes.${s.leftOut ? ` ${t("index.leftOut", { n: s.leftOut.length })}` : ""}`);
 			},
 		});
 
@@ -1377,7 +1377,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		if (!this.settings.semanticSearch || (s.indexedFiles === 0 && !s.building)) return "off";
 		// Made with another model than the one set now, and that one is not at work.
 		if (this.index.outdated && !s.building) return "off";
-		return this.index.whole ? "on" : { done: s.indexedFiles, total: s.indexedFiles + s.pending };
+		return this.index.whole ? "on" : { done: s.indexedFiles, total: s.indexedFiles + s.pending + (s.leftOut?.length ?? 0) };
 	}
 
 	/** A link to a note as the user's settings write one (wikilink or markdown, short or full path); "" when the note is gone. */
@@ -1667,7 +1667,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			visionModel: s.visionModel,
 			installedModels: installed,
 			notes: this.vault.listNotes().length,
-			index: !s.semanticSearch ? "semantic search off" : idx.building ? `building (${idx.indexedFiles} done, ${idx.pending} pending)` : idx.lastError ? `error: ${idx.lastError}` : `${idx.indexedFiles} notes, ${idx.totalChunks} chunks`,
+			index: !s.semanticSearch ? "semantic search off" : idx.building ? `building (${idx.indexedFiles} done, ${idx.pending} pending)` : idx.lastError ? `error: ${idx.lastError}` : `${idx.indexedFiles} notes, ${idx.totalChunks} chunks${idx.leftOut ? `, ${idx.leftOut.length} left out` : ""}`,
 			otherPlugins: plugins ? Array.from(plugins).filter((id) => id !== this.manifest.id).sort() : [],
 			settings: { ...s } as unknown as Record<string, unknown>,
 			log: log.tail(50),

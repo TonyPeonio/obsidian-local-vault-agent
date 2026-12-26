@@ -59,6 +59,26 @@ describe("the buttons of the settings page", () => {
 		expect(p.plugin.index.status().indexedFiles).toBe(2);
 	});
 
+	it("notes that cannot be read are named there, and the others are searched by meaning", async () => {
+		const p = await startPlugin({ notes: Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`N${i}.md`, `text ${i} gantry\n`])), settings: { semanticSearch: true }, server: EMBED, ready: false });
+		const { read } = p.app.vault;
+		let held = true;
+		p.app.vault.read = p.app.vault.cachedRead = async (file) => (held && file.path === "N7.md" ? Promise.reject(new Error("EBUSY: resource busy or locked, open 'C:\\N7.md'")) : read(file));
+		await p.app.ready();
+		await until("the index", () => p.plugin.index.whole);
+		expect((await p.plugin.findPassages("gantry")).kind).toBe("meaning");
+		const tab = (p.plugin as unknown as { settingTabs: { containerEl: HTMLElement; display(): void }[] }).settingTabs[0];
+		document.body.appendChild(tab.containerEl);
+		tab.display();
+		expect(tab.containerEl.textContent).toContain(`${t("set.index.ready", { notes: 29, chunks: 29 })}. ${t("set.index.leftOut", { notes: "N7.md (EBUSY: resource busy or locked)" })}`);
+		p.run("rebuild-index");
+		await until("the notice", () => p.notices.includes(`Indexed 29 notes. ${t("index.leftOut", { n: 1 })}`));
+		held = false;
+		Array.from(tab.containerEl.querySelectorAll("button")).find((b) => b.textContent === t("set.index.update"))!.click();
+		await until("the row", () => tab.containerEl.textContent!.includes(t("set.index.ready", { notes: 30, chunks: 30 })));
+		expect(tab.containerEl.textContent).not.toContain("N7.md");
+	});
+
 	it("the gists are written again from there", async () => {
 		const { p, press } = await page({ notes: { "A.md": "The gantry moves pieces with an electromagnet and sometimes drags neighbours along with them.\n" }, settings: { gists: true } });
 		// The first pass, at the start, has to be over: it found no answer here.

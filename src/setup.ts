@@ -1,5 +1,6 @@
 import type { FoundServer } from "./find-servers";
 import type { MachineTier } from "./hardware";
+import { t } from "./i18n";
 import { isCloudModel, sameModel, type ModelInfo } from "./ollama";
 import { describeChange, measuredSlow, slowBundlePlan, slowOffer, type SlowSettings, type SpeedTest } from "./slow-machine";
 
@@ -159,7 +160,7 @@ export interface SetupInput {
 	chatModel: string;
 	embeddingModel: string;
 	semanticSearch: boolean;
-	index: { indexedFiles: number; building: boolean; pending: number; lastError?: string | null; /** Made with another embedding model than the one chosen: not used until it is made again. */ outdated?: boolean };
+	index: { indexedFiles: number; building: boolean; pending: number; lastError?: string | null; leftOut?: unknown[]; /** Made with another embedding model than the one chosen: not used until it is made again. */ outdated?: boolean };
 	notes: number;
 	tier: MachineTier;
 	/** Other model servers found running on this computer while the configured one did not answer. */
@@ -234,7 +235,7 @@ function evaluateBasics(i: SetupInput): SetupStep[] {
 	else if (i.index.building) steps.push({ id: "index", state: "warn", detail: `Indexing… ${i.index.indexedFiles} of ${i.index.indexedFiles + i.index.pending} notes.` });
 	else if (i.index.outdated && i.index.indexedFiles > 0) steps.push({ id: "index", state: "missing", detail: "Your notes were indexed with another embedding model. Until they are indexed again they are found by their words only.", fix: { kind: "index" } });
 	else if (i.index.indexedFiles === 0 && i.notes > 0) steps.push({ id: "index", state: "missing", detail: `None of your ${i.notes} notes are indexed yet.`, fix: { kind: "index" } });
-	else steps.push({ id: "index", state: "ok", detail: `${i.index.indexedFiles} notes indexed.` });
+	else steps.push({ id: "index", state: "ok", detail: `${i.index.indexedFiles} notes indexed.${i.index.leftOut?.length ? ` ${t("index.leftOut", { n: i.index.leftOut.length })}` : ""}` });
 	return steps;
 }
 

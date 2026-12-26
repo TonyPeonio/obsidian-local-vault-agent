@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SHARDS, SemanticIndex, WHOLE_SHARE, cosine, shardOf, type IndexData, type IndexManifest, type IndexStatus, type IndexStore, type PassageSearchOptions, type StoredFile } from "../src/index";
-import type { OllamaClient } from "../src/ollama";
+import { OllamaError, type OllamaClient } from "../src/ollama";
 import { FakeOllama, FakeVault } from "./fakes";
 import { each, type Random } from "./random";
 
@@ -86,6 +86,8 @@ function setup(notes: Record<string, string>, over: Over = {}) {
 		asked: [] as string[][],
 		models: [] as string[],
 		down: null as string | null,
+		/** A word: no text that has it is embedded, while others are. */
+		refuses: null as string | null,
 		meaning: over.meaning,
 		/** Runs before each answer: to hold it, or to do something in the middle of a pass. */
 		before: undefined as ((inputs: string[], signal?: AbortSignal) => unknown) | undefined,
@@ -96,6 +98,7 @@ function setup(notes: Record<string, string>, over: Over = {}) {
 			server.models.push(model);
 			await server.before?.(inputs, signal);
 			if (server.down) throw new Error(server.down);
+			if (server.refuses && inputs.some((text) => text.includes(server.refuses!))) throw new OllamaError(`refused: ${server.refuses}`, 400);
 			const meaning = server.meaning;
 			if (!meaning) return words.embed(model, model === "fake" ? inputs : inputs.map((text) => `${model} ${text}`));
 			return inputs.map((text) => meaning[Object.keys(meaning).find((w) => text.includes(w)) ?? ""] ?? [0, 0, 1]);
@@ -781,12 +784,13 @@ describe("a note that cannot be read", () => {
 		};
 		s.index.enqueue("Recipes/Pasta.md");
 		await s.index.idle();
-		expect(s.index.status()).toMatchObject({ indexedFiles: 3, lastError: "EBUSY: file is locked" });
+		// Named beside the index, which is in order: one such note is no error of the index.
+		expect(s.index.status()).toMatchObject({ indexedFiles: 3, lastError: undefined, leftOut: [{ path: "Recipes/Pasta.md", reason: "EBUSY: file is locked" }] });
 		expect(s.index.unreadCount).toBe(1);
 		expect((await s.index.searchPassages("boil pasta", 1))[0].text).toContain("Boil water");
 		s.vault.read = read;
 		await s.index.syncAll();
-		expect(s.index.status().lastError).toBeUndefined();
+		expect(s.index.status()).not.toHaveProperty("leftOut");
 		expect((await s.index.searchPassages("rice", 1))[0].text).toBe("Now with rice.");
 	});
 
@@ -1098,19 +1102,25 @@ describe("whatever happened before", () => {
 	it.each(STORES)("edits, renames, deletions, stops, rebuilds, other models, a server that is down, restarts: the next sync leaves what a new index of the same notes has (%s)", (_name, make) =>
 		each(40, async (r) => {
 			let s = setup(Object.fromEntries(r.many(0, 6, () => [r.pick(NAMES), text(r)])), { store: make(), ...LIKE_THE_PLUGIN });
+			/** Notes held by another program. */
+			const locked = new Set<string>();
+			const read = s.vault.read.bind(s.vault);
+			s.vault.read = async (path) => (locked.has(path) ? Promise.reject(new Error("EBUSY: file is locked")) : read(path));
 			const restart = async () => {
 				await s.index.idle();
 				await s.index.flush();
 				const { excluded, model } = s.state;
+				const { refuses } = s.server;
 				s = reopened(s, LIKE_THE_PLUGIN);
 				Object.assign(s.state, { excluded, model });
+				s.server.refuses = refuses;
 				await s.index.load();
 				if (r.chance(2)) await s.index.syncAll();
 			};
 			const step = async () => {
 				const note = r.pick(NAMES);
 				const there = s.vault.exists(note);
-				switch (r.below(13)) {
+				switch (r.below(15)) {
 					case 0:
 					case 1:
 					case 2:
@@ -1145,6 +1155,11 @@ describe("whatever happened before", () => {
 						return r.chance(2) ? undefined : void s.index.syncAll();
 					case 11:
 						return void s.index.searchPassages("gantry", 3).catch(() => []);
+					case 12:
+						s.server.refuses = s.server.refuses ? null : r.pick(WORDS);
+						return;
+					case 13:
+						return void (locked.delete(note) || locked.add(note));
 					default:
 						return restart();
 				}
@@ -1152,6 +1167,20 @@ describe("whatever happened before", () => {
 			for (let i = r.below(25); i >= 0; i--) await step();
 			s.server.down = null;
 			await s.index.idle();
+			await s.index.syncAll();
+			// Exactly the notes that are not to be had are named, and the disk says the same.
+			const left = (s.index.status().leftOut ?? []).map((n) => n.path);
+			for (const n of s.vault.listNotes()) {
+				if (s.state.excluded.some((e) => n.path.startsWith(`${e}/`))) expect(left, n.path).not.toContain(n.path);
+				else if (!left.includes(n.path)) expect(s.index.textFor(n.path, n.mtime, n.size), n.path).toBeDefined();
+				else expect(locked.has(n.path) || (s.server.refuses !== null && `${n.path}\n${await read(n.path)}`.includes(s.server.refuses)), n.path).toBe(true);
+			}
+			expect([s.index.status().pending, s.index.status().lastError, s.index.unreadCount]).toEqual([0, undefined, left.length]);
+			await s.index.flush();
+			for (const [path, f] of Object.entries(s.store.notes())) if (f.leftOut !== undefined) expect([left.includes(path), f.chunks]).toEqual([true, []]);
+			// All of them can be had again.
+			locked.clear();
+			s.server.refuses = null;
 			await s.index.syncAll();
 			const fresh = setup({}, { vault: s.vault, ...LIKE_THE_PLUGIN });
 			Object.assign(fresh.state, { excluded: s.state.excluded, model: s.state.model });
