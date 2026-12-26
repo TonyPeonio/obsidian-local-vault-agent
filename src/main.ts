@@ -1865,12 +1865,13 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	/** Writes the notes that are not there yet, for a button that says so; each is in the change history. Returns how many. */
 	private async createStarterNotes(notes: { path: string; content: string }[], what: string): Promise<number> {
 		let created = 0;
+		const turn = this.undo.nextTurn("plugin");
 		for (const n of notes) {
 			if (this.vault.exists(n.path)) continue;
 			const folder = n.path.slice(0, n.path.lastIndexOf("/"));
 			if (!this.app.vault.getFolderByPath(folder)) await this.app.vault.createFolder(folder);
 			await this.vault.create(n.path, n.content);
-			this.undo.push({ tool: "create_note", path: n.path, before: "", after: n.content, time: Date.now(), turn: 0, chat: "plugin", summary: `${what} ${n.path}` });
+			this.undo.push({ tool: "create_note", path: n.path, before: "", after: n.content, time: Date.now(), turn, chat: "plugin", summary: `${what} ${n.path}` });
 			this.index.enqueue(n.path);
 			created++;
 		}
@@ -1955,7 +1956,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	}
 
 	/** Shows the diff, writes on approval, records the change. Returns whether it was written. */
-	async writeWithApproval(req: ApprovalRequest, chat = "plugin", turn = 0): Promise<boolean> {
+	async writeWithApproval(req: ApprovalRequest, chat = "plugin", turn = this.undo.nextTurn(chat)): Promise<boolean> {
 		const unattended = this.settings.autoApproveEdits;
 		if (!unattended || !mayPassUnseen(req)) {
 			const modal = new ApprovalModal(this.app, unattended ? { ...req, caution: RISKY_WRITE_CAUTION } : req);

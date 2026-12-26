@@ -14,8 +14,23 @@ export class UndoStack {
 	private changes: ChangeRecord[] = [];
 	private nextId = 1;
 	private listeners = new Set<() => void>();
+	/** The last number given out in each chat (see `nextTurn`): what it was given for may still be about to change its first note. */
+	private given = new Map<string | undefined, number>();
 
 	constructor(private max = MAX_HISTORY) {}
+
+	/**
+	 * The number for the changes of a message, or of anything else that is taken back as one: larger
+	 * than every number of the chat so far. The length of the conversation alone is not: it falls when
+	 * the conversation is cut to fit the model's window, and a number that came twice made "undo every
+	 * change from the last message" take back an older message's as well.
+	 */
+	nextTurn(chat: string | undefined, atLeast = 0): number {
+		let turn = Math.max(atLeast, (this.given.get(chat) ?? -1) + 1);
+		for (const c of this.changes) if (c.chat === chat && c.turn >= turn) turn = c.turn + 1;
+		this.given.set(chat, turn);
+		return turn;
+	}
 
 	push(change: Omit<ChangeRecord, "id">): ChangeRecord {
 		const record: ChangeRecord = { ...change, id: this.nextId++ };

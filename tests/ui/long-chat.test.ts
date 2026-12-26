@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../src/i18n";
 import type { ChatMessage } from "../../src/types";
-import { PLUGIN_DIR, settle, type Started, startPlugin, stopPlugin, until } from "./app";
+import { PLUGIN_DIR, type Reply, settle, type Started, startPlugin, stopPlugin, until } from "./app";
 
 /** A chat that outgrows the model's window: the model no longer gets its beginning, the person keeps all of it. */
 
@@ -119,5 +119,68 @@ describe("a chat that outgrows the model's window", () => {
 		p.panel.querySelector<HTMLButtonElement>(`[aria-label="${t("view.saveNote")}"]`)!.click();
 		await p.dialogWith("Answer 1.");
 		expect(p.dialog!.modalEl.textContent).toContain("What are the main points of Chapter 1");
+	});
+});
+
+describe("'Undo every change from the agent's last message'", () => {
+	const NOTE = "Chapter 1.md";
+	const add = (line: string): Reply => ({ tool: "append_to_note", args: { path: NOTE, content: line } });
+	const lines = (p: Started) => p.app.text(NOTE)!.split("\n").filter((l) => l.startsWith("Line "));
+	/** Runs the command and approves every diff it shows; how many there were. */
+	async function undoAll(p: Started): Promise<number> {
+		let shown = 0;
+		p.run("undo-last-message");
+		for (;;) {
+			await settle(60);
+			if (!p.dialog) return shown;
+			shown++;
+			await p.click(t("approve.approve"));
+		}
+	}
+
+	it("takes back the last message alone, also after the beginning of the chat was cut", async () => {
+		const p = await startPlugin({ notes, settings: { ...settings, autoApproveEdits: true } });
+		for (const n of NUMBERS) {
+			p.server.replies = [add(`Line ${n}`), { content: "Added." }];
+			await p.ask(`Add line ${n} about [[Chapter ${n}]]`);
+			await p.answered();
+		}
+		expect(readFrom(p)).not.toBeNull();
+		expect(lines(p)).toHaveLength(6);
+		expect(await undoAll(p)).toBe(1);
+		expect(lines(p)).toEqual([1, 2, 3, 4, 5].map((n) => `Line ${n}`));
+	});
+
+	it("takes back both forms of a question that was corrected and asked again, as the line above the box says", async () => {
+		const p = await startPlugin({ notes: { [NOTE]: "alpha\n" }, settings: { ...settings, autoApproveEdits: true } });
+		p.server.replies = [add("Line 0"), { content: "Added." }];
+		await p.ask("Add line 0");
+		await p.answered();
+		p.server.replies = [add("Line 1"), { content: "Added." }];
+		await p.ask("Add line 11");
+		await p.answered();
+		p.key("ArrowUp");
+		expect(p.panel.textContent).toContain(t("view.edit.change"));
+		p.server.replies = [add("Line 2"), { content: "Added." }];
+		await p.ask("Add line 2");
+		await p.answered();
+		expect(lines(p)).toEqual(["Line 0", "Line 1", "Line 2"]);
+		expect(await undoAll(p)).toBe(2);
+		expect(lines(p)).toEqual(["Line 0"]);
+	});
+
+	it("takes back the note an answer was saved as, and leaves the message before it; and the other way round", async () => {
+		const p = await startPlugin({ notes: { [NOTE]: "alpha\n" }, settings: { ...settings, autoApproveEdits: true } });
+		p.server.replies = [add("Line 1"), { content: "Added." }];
+		await p.ask("Add line 1");
+		await p.answered();
+		await p.click(t("view.saveNote"));
+		await until("the note", () => p.app.paths().length === 2);
+		p.server.replies = [add("Line 2"), { content: "Added." }];
+		await p.ask("Add line 2");
+		await p.answered();
+		expect(await undoAll(p)).toBe(1);
+		expect(lines(p)).toEqual(["Line 1"]);
+		expect(p.app.paths()).toHaveLength(2);
 	});
 });

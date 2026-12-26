@@ -775,6 +775,8 @@ export interface Conversation {
 	messages: ChatMessage[];
 	/** The beginning of the chat, cut from `messages` to fit the model's window: kept for the person (see earlier.ts) and never sent. */
 	earlier?: ChatMessage[];
+	/** Set when the last question was taken out to be asked in another form: where it stood, and the number of the changes it made. Asked again there, they are changes of the same message. */
+	again?: { at: number; turn: number };
 	/** Set when the user picks "approve all" for this chat. */
 	approveAll: boolean;
 	/**
@@ -1181,8 +1183,11 @@ export class Agent {
 		}
 		/** The model gets no more of these, but the chat still has them. */
 		const onCut = (cut: ChatMessage[]) => keepEarlier((conversation.earlier ??= []), cut);
+		const again = conversation.again?.at === conversation.messages.length ? conversation.again.turn : undefined;
+		delete conversation.again;
 		compactHistory(conversation.messages, cfg.numCtx, onCut);
-		const turn = conversation.messages.length;
+		/** The number the changes of this message are recorded under, for "undo every change from the last message". */
+		const turn = again ?? this.deps.undo?.nextTurn(conversation.id, conversation.messages.length) ?? 0;
 		/**
 		 * Nothing was asked in this conversation yet. A `/find` before the first question is not a
 		 * turn, and neither is what the plugin said about itself (`/help`, the answer to a mistyped

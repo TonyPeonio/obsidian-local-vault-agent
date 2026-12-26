@@ -261,7 +261,7 @@ export interface ChangeRecord {
 	/** Contents of a deleted attachment (absent when it was too large to keep). */
 	binary?: ArrayBuffer;
 	time: number;
-	/** Identifies the agent turn (user message) the change belongs to. */
+	/** Which changes of the chat are taken back together: those of one message, or of one button (see `UndoStack.nextTurn`). */
 	turn: number;
 	/** The chat the change was made in ("scheduled" for queued jobs, "plugin" for mechanical fixes). */
 	chat?: string;

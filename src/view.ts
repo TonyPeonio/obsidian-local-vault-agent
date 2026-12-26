@@ -1304,12 +1304,16 @@ export class AgentView extends ItemView {
 		return true;
 	}
 
+	/** The number the changes of what a button does now are recorded under: /undo-all then takes back exactly these. */
+	private nextTurn(): number {
+		return this.plugin.undo.nextTurn(this.conversation.id, this.conversation.messages.length);
+	}
+
 	/** A mechanical fix: the plugin plans the edits, shows each as a diff and reports. No model call. */
 	private async runGardenAction(fix: GardenFix, report: GardenReport): Promise<void> {
 		this.gardening = true;
 		try {
-			// The same turn number the changes are recorded under, so /undo-all takes back exactly this batch.
-			const result = await this.plugin.applyGardenAction(fix.action, report, this.conversation.messages.length, this.conversation.id);
+			const result = await this.plugin.applyGardenAction(fix.action, report, this.nextTurn(), this.conversation.id);
 			if (result) await this.appendExchange(fix.label, result);
 		} catch (err) {
 			new Notice((err as Error).message ?? String(err), 8000);
@@ -1370,8 +1374,7 @@ export class AgentView extends ItemView {
 	private async runOrphanLinks(label: string, homes: OrphanHome[]): Promise<void> {
 		this.gardening = true;
 		try {
-			// The same turn number the changes are recorded under, so /undo-all takes back exactly this batch.
-			await this.appendExchange(label, await this.plugin.applyOrphanLinks(homes, this.conversation.messages.length, this.conversation.id));
+			await this.appendExchange(label, await this.plugin.applyOrphanLinks(homes, this.nextTurn(), this.conversation.id));
 		} catch (err) {
 			new Notice((err as Error).message ?? String(err), 8000);
 		} finally {
@@ -1416,8 +1419,7 @@ export class AgentView extends ItemView {
 	private async runRelatedLinks(label: string, note: string, others: string[]): Promise<void> {
 		this.gardening = true;
 		try {
-			// The same turn number the change is recorded under, so /undo-all takes back exactly this one.
-			await this.appendExchange(label, await this.plugin.applyRelatedLinks(note, others, this.conversation.messages.length, this.conversation.id));
+			await this.appendExchange(label, await this.plugin.applyRelatedLinks(note, others, this.nextTurn(), this.conversation.id));
 		} catch (err) {
 			new Notice((err as Error).message ?? String(err), 8000);
 		} finally {
@@ -1976,15 +1978,20 @@ export class AgentView extends ItemView {
 		if (!last) return;
 		this.editing = { message: last.message, draft: this.inputEl.value };
 		this.inputEl.value = questionText(last.message);
-		const messages = this.conversation.messages;
-		const made = changesSince(messages, messages.indexOf(last.message)).filter((id) => {
-			const change = this.plugin.undo.byId(id);
-			return change !== undefined && !change.undone && change.chat === this.conversation.id;
-		}).length;
+		const made = this.changesOf(last.message).length;
 		this.editText.setText(made > 0 ? `${t("view.edit.on")} ${t(made === 1 ? "view.edit.change" : "view.edit.changes", { n: made })}` : t("view.edit.on"));
 		this.editBar.show();
 		this.autoGrow();
 		this.inputEl.focus();
+	}
+
+	/** The changes a question made to notes, without those taken back since. */
+	private changesOf(question: ChatMessage): ChangeRecord[] {
+		const messages = this.conversation.messages;
+		return changesSince(messages, messages.indexOf(question)).flatMap((id) => {
+			const change = this.plugin.undo.byId(id);
+			return change && !change.undone && change.chat === this.conversation.id ? [change] : [];
+		});
 	}
 
 	/** Ends the editing; returns what was being typed before it, or null when nothing was being edited. */
@@ -2007,7 +2014,11 @@ export class AgentView extends ItemView {
 	private takeBack(message: ChatMessage): void {
 		const last = this.editable();
 		if (last?.message !== message) return;
-		this.conversation.messages.splice(this.conversation.messages.indexOf(message));
+		const at = this.conversation.messages.indexOf(message);
+		// What it changed stays, and /undo-all still takes it back, together with what the new form of it changes: the line above the box said so.
+		const made = this.changesOf(message)[0];
+		if (made) this.conversation.again = { at, turn: made.turn };
+		this.conversation.messages.splice(at);
 		while (last.el.nextSibling) last.el.nextSibling.remove();
 		last.el.remove();
 	}
@@ -2191,8 +2202,8 @@ export class AgentView extends ItemView {
 			const after = renderReview(existing, quiz.topic, localDate(new Date()), missed);
 			const written = await this.plugin.writeWithApproval(
 				{ tool: existing === null ? "create_note" : "append_to_note", path, before: existing ?? "", after, summary: `Add ${missed.length} missed question${missed.length === 1 ? "" : "s"} to ${path}` },
-				this.conversation.id ?? "plugin",
-				this.conversation.messages.length,
+				this.chatId,
+				this.nextTurn(),
 			);
 			lines.push(written ? `The ${missed.length} question${missed.length === 1 ? "" : "s"} to review ${missed.length === 1 ? "is" : "are"} in [[${path.replace(/\.md$/i, "")}]].` : "The review note was not written.");
 		} else if (quiz.results.length) lines.push("Nothing to review.");
@@ -2255,7 +2266,7 @@ export class AgentView extends ItemView {
 
 	/** An answer as a new note, with the question it answers. */
 	saveAnswer(question: string, answer: string): Promise<void> {
-		return this.plugin.saveAnswer(question, answer, this.chatId, this.conversation.messages.length);
+		return this.plugin.saveAnswer(question, answer, this.chatId, this.nextTurn());
 	}
 
 	/** Puts `text` at the cursor (over the selection) of the note the user was last in; the chat has the focus when this is clicked. */
