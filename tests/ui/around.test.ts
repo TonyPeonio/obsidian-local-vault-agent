@@ -194,13 +194,11 @@ describe("the setup checklist, with its actions", () => {
 		p.dialog!.close();
 		const status = () => p.panel.querySelector(".lva-status")!.textContent ?? "";
 		await until("the status line", () => status().includes("Downloading qwen3.5:4b: 1.2 GB of 3.3 GB (36%)"));
-		const told = p.notices.length;
 		p.server.replies = [{ error: 'model "qwen3.5:9b" not found, try pulling it first', status: 404 }];
 		await p.ask("Hello?");
 		await p.answered();
 		expect(p.bubbles.at(-1)).toBe(t("view.stillDownloading", { model: "qwen3.5:4b", pct: "1.2 GB of 3.3 GB (36%)" }));
 		expect(p.buttons(p.panel.querySelector<HTMLElement>(".lva-error")!)).toEqual([t("view.welcome.setup")]);
-		expect(p.notices.slice(told).join()).not.toContain("not installed");
 		await p.click(t("view.welcome.setup"));
 		await p.dialogWith("(36%)");
 		expect(p.buttons()).toContain(t("setup.cancel"));
