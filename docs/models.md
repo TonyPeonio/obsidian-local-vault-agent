@@ -16,9 +16,10 @@
    beside the download. The download shows how far it is and can be cancelled; what has arrived is
    kept, and the next try goes on from there. (Ollama keeps it until it is started again; it can
    then clear what was not finished.) When a download breaks off, its step says why until you try
-   again. You can close the checklist meanwhile, but leave Obsidian open: Ollama ends a download
-   when the program that asked for it is gone. The line under the message box shows how far the
-   download is, and so does the checklist when you open it again, with the button to cancel it. A
+   again (when something has to be changed in Ollama first: until you press *Check again* or open the
+   checklist anew). You can close the checklist meanwhile, but leave Obsidian open: Ollama ends a
+   download when the program that asked for it is gone. The line under the message box shows how far
+   the download is, and so does the checklist when you open it again, with the button to cancel it. A
    notice says when nothing is left to download, with the names of the models that are ready, or
    that a download broke off, and stays until you click it. If you choose another model server in the
    meantime, the download still ends up in Ollama, but the models you chose for the other server stay,

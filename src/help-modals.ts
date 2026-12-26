@@ -207,9 +207,15 @@ export class SetupModal extends Modal {
 			);
 		this.listEl = contentEl.createDiv({ cls: "lva-setup-list", attr: { role: "list", "aria-live": "polite" } });
 		new Setting(contentEl)
-			.addButton((b) => b.setButtonText(t("setup.recheck")).onClick(() => void this.render()))
+			.addButton((b) => b.setButtonText(t("setup.recheck")).onClick(() => this.lookAnew()))
 			.addButton((b) => b.setButtonText(t("setup.sample")).onClick(() => void this.actions.trySample().then(() => this.close())));
 		this.stopListening = this.actions.run.onChange((news) => this.onRun(news), true);
+		this.lookAnew();
+	}
+
+	/** The person wants to know how things are now. */
+	private lookAnew(): void {
+		this.actions.run.lookAnew();
 		void this.render();
 	}
 
@@ -237,6 +243,7 @@ export class SetupModal extends Modal {
 		}
 		const steps = await this.actions.evaluate(this.tier);
 		if (this.closed || this.busy || asked !== this.asked) return;
+		if (steps[0]?.state === "missing") this.actions.run.lookAnew();
 		const waiting = steps[0]?.state === "missing" || steps.some((s) => s.id === "index" && s.state === "warn" && !s.fix);
 		if (waiting) this.timer = window.setTimeout(() => void this.render(true), RECHECK_MS);
 		const now = JSON.stringify(steps);
@@ -256,7 +263,7 @@ export class SetupModal extends Modal {
 			const size = downloadSize(plan.flatMap((f) => (f.kind === "pull" ? [f.model] : [])));
 			const all = this.listEl.createDiv({ cls: "lva-setup-all" });
 			// Of a download that broke off, a part is there already: the full size would be too much.
-			const begun = plan.some((f) => f.kind === "pull" && f.model === run.failed?.model && !run.failed.refused);
+			const begun = plan.some((f) => f.kind === "pull" && f.model === run.failedHere?.model && !run.failedHere.refused);
 			const btn = all.createEl("button", { cls: "mod-cta", text: size && !begun ? t("setup.all.size", { size }) : t("setup.all") });
 			btn.addEventListener("click", () => void this.runFixes(plan));
 		}
@@ -315,7 +322,7 @@ export class SetupModal extends Modal {
 
 	/** The download that broke off, when this is the step it was for and it is still the one to make (or the server is gone). */
 	private failedAt(step: SetupStep): FailedDownload | null {
-		const f = this.actions.run.failed;
+		const f = this.actions.run.failedHere;
 		if (!f || f.role !== step.id || step.state === "ok") return null;
 		return !step.fix || (step.fix.kind === "pull" && step.fix.model === f.model) ? f : null;
 	}
@@ -335,8 +342,8 @@ export class SetupModal extends Modal {
 				if (!(await this.runFix(fix))) return;
 			}
 		} catch (err) {
-			// (With this dialog closed, a download that broke off was told in a notice that stays, or stands in the one opened since.)
-			if (!this.closed || !run.failed) new Notice((err as Error).message, 10000);
+			// (With this dialog closed, or another server in use, a download that broke off was told in a notice that stays, or stands in the dialog opened since.)
+			if (long.length === 0 || !run.failed || (!this.closed && run.failedHere)) new Notice((err as Error).message, 10000);
 			if (long.length > 0) return;
 		} finally {
 			this.busy = false;

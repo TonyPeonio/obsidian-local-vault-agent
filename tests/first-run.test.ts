@@ -282,7 +282,7 @@ describe("switching to a server that was found", () => {
 			refreshVision: async () => undefined,
 		});
 		p.saveSettings = async () => void (p as unknown as { saved: number }).saved++;
-		(p as unknown as { index: unknown }).index = { syncAll: async () => void (p as unknown as { synced: number }).synced++ };
+		(p as unknown as { index: unknown }).index = { load: async () => undefined, syncAll: async () => void (p as unknown as { synced: number }).synced++ };
 		return p as typeof p & { useServer: LocalVaultAgentPlugin["useServer"] };
 	}
 

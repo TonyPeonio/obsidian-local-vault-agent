@@ -70,12 +70,13 @@ describe("the index in the checklist", () => {
 		expect(p.buttons()).toContain(t("setup.buildIndex"));
 	});
 
-	it("a saved one that another program had hold of is read first, however long that takes", async () => {
+	/** There is a saved index, and another program had hold of it when Obsidian was started. It is free by the time this returns; reading it takes until `go` is called. */
+	async function savedAndHeld(opts: StartOptions = {}): Promise<{ p: Started; go: () => void }> {
 		const first = await startPlugin({ notes: NOTES, settings: { semanticSearch: true }, server: { models: [CHAT, EMBED] } });
 		await until("the index", () => first.plugin.index.whole);
 		await first.plugin.index.flush();
 		const files = Object.fromEntries(Array.from(first.app.hidden).filter(([k]) => /index/.test(k)));
-		const p = await startPlugin({ notes: NOTES, settings: { semanticSearch: true }, server: { models: [CHAT, EMBED] }, files, ready: false });
+		const p = await startPlugin({ notes: NOTES, server: { models: [CHAT, EMBED] }, ...opts, settings: { semanticSearch: true, ...opts.settings }, files, ready: false });
 		let held = true;
 		let go = () => undefined as void;
 		const free = new Promise<void>((r) => (go = r));
@@ -88,10 +89,40 @@ describe("the index in the checklist", () => {
 		};
 		await p.app.ready();
 		await until("the reading to fail", () => p.plugin.index.status().lastError);
+		held = false;
+		return { p, go };
+	}
+
+	it("a saved one that another program had hold of is read first, however long that takes", async () => {
+		const { p, go } = await savedAndHeld();
 		p.plugin.openSetup();
 		await p.dialogWith("Index error: Could not load index: EBUSY");
-		held = false;
 		await press(p, t("setup.buildIndex"));
+		await settle(50);
+		go();
+		await p.dialogWith("3 notes indexed.");
+		expect(shown(p)).not.toContain("Index error");
+	});
+
+	it("so it is after a download of the embedding model", async () => {
+		const { p, go } = await savedAndHeld({ server: { models: [CHAT] } });
+		p.plugin.openSetup();
+		await p.dialogWith("Index error: Could not load index: EBUSY");
+		await press(p, t("setup.all"));
+		await until("the model", () => p.server.models.length === 2);
+		await settle(50);
+		go();
+		await p.dialogWith("3 notes indexed.");
+		expect(shown(p)).toContain(t("setup.done"));
+		expect(shown(p)).not.toContain("Index error");
+	});
+
+	it("and after another server was chosen that has an embedding model", async () => {
+		const { p, go } = await savedAndHeld({ settings: { ollamaUrl: "http://localhost:9999", embeddingModel: "not-there" } });
+		net.handle = async (req: Parameters<typeof p.server.plain>[0]) => (req.url.includes(":9999") || req.url.includes("/v1/") ? Promise.reject(new Error("net::ERR_CONNECTION_REFUSED")) : p.server.plain(req));
+		p.plugin.openSetup();
+		await press(p, t("setup.useServer", { name: "Ollama" }));
+		await until("the switch", () => p.saved.embeddingModel === EMBED.name);
 		await settle(50);
 		go();
 		await p.dialogWith("3 notes indexed.");
@@ -101,16 +132,18 @@ describe("the index in the checklist", () => {
 
 describe("a download that ends when another server is used", () => {
 	/** Ollama gets the models and is held at the half of the first; the checklist is closed. */
-	async function downloading(settings: StartOptions["settings"] = {}): Promise<{ p: Started; go: () => void }> {
+	async function downloading(settings: StartOptions["settings"] = {}): Promise<{ p: Started; go: () => void; fail: (err: Error) => void }> {
 		const p = await startPlugin({ notes: NOTES, server: { models: [] }, settings: { model: "qwen3.5:9b", semanticSearch: true, ...settings } });
 		let go = () => undefined as void;
-		p.server.pulling = new Promise<void>((r) => (go = r));
+		let fail: (err: Error) => void = () => undefined;
+		p.server.pulling = new Promise<void>((r, j) => ((go = r), (fail = j)));
 		p.plugin.openSetup();
 		await press(p, t("setup.all"));
 		await until("the download", () => p.plugin.setupRun.download?.progress.includes("36%"));
 		p.dialog!.close();
-		return { p, go };
+		return { p, go, fail };
 	}
+	const told = (p: Started) => p.notices.map((n) => n.replace(` ${t("cmd.setup")}`, ""));
 
 	it("leaves the model chosen there alone, says where it stands, and begins no other", async () => {
 		const { p, go } = await downloading();
@@ -120,8 +153,43 @@ describe("a download that ends when another server is used", () => {
 		await until("the end", () => !p.plugin.setupRun.running);
 		await settle();
 		expect(p.saved).toMatchObject({ provider: "openai", model: "my-lmstudio-model", embeddingModel: "my-embedding" });
-		expect(p.notices.map((n) => n.replace(` ${t("cmd.setup")}`, ""))).toEqual([t("setup.ready.elsewhere", { model: "qwen3.5:4b" })]);
+		expect(told(p)).toEqual([t("setup.ready.elsewhere", { models: "qwen3.5:4b" })]);
 		expect(pulls(p)).toBe(1);
+	});
+
+	it.each(["arrives", "breaks off"])("that it %s is told although the checklist is open: that shows the server in use now", async (how) => {
+		const { p, go, fail } = await downloading();
+		// Its list has no model either, so the same one is offered there.
+		p.plugin.settings.ollamaUrl = "http://192.168.1.10:11434";
+		await p.plugin.saveSettings();
+		p.plugin.openSetup();
+		await p.dialogWith("Downloading qwen3.5:4b");
+		await until("the look at the other server", () => shown(p).includes("models available"));
+		if (how === "arrives") go();
+		else fail(new TypeError("network error"));
+		await until("the end", () => !p.plugin.setupRun.running);
+		await until("the list", () => shown(p).includes("models available") || shown(p).includes("model available"));
+		expect(told(p)).toEqual([how === "arrives" ? t("setup.ready.elsewhere", { models: "qwen3.5:4b" }) : `Local Vault Agent: ${t("setup.failed", { model: "qwen3.5:4b", error: "network error" })}`]);
+		// Nothing of it has reached that server: no row says that it broke off, or offers to go on with it.
+		expect(shown(p)).not.toContain("broke off");
+		expect(p.buttons()).not.toContain(t("setup.goOn"));
+	});
+
+	it("so it is, once, when the checklist it was begun in stayed open and a sync changed the server", async () => {
+		const { p } = await downloading();
+		p.plugin.setupRun.cancel();
+		await until("the end", () => !p.plugin.setupRun.running);
+		let fail: (err: Error) => void = () => undefined;
+		p.server.pulling = new Promise<void>((_r, j) => (fail = j));
+		p.plugin.openSetup();
+		await press(p, t("setup.all"));
+		await until("the download", () => p.plugin.setupRun.download?.progress.includes("36%"));
+		const before = p.notices.length;
+		p.plugin.settings.ollamaUrl = "http://192.168.1.10:11434";
+		fail(new TypeError("network error"));
+		await until("the end", () => !p.plugin.setupRun.running);
+		await settle();
+		expect(told(p).slice(before)).toEqual([`Local Vault Agent: ${t("setup.failed", { model: "qwen3.5:4b", error: "network error" })}`]);
 	});
 
 	it("so it is with an Ollama on another computer", async () => {
@@ -147,6 +215,10 @@ describe("a download that ends when another server is used", () => {
 });
 
 describe("a server that takes no download from this device", () => {
+	const REFUSED = "takes no downloads from here";
+	/** Whether the open checklist shows what a server that answers has. */
+	const looked = (p: Started) => shown(p).includes("models available");
+
 	it("is not said to be away, and the way out is said: Ollama on an iPhone or iPad", async () => {
 		const p = await startPlugin({ mobile: true, server: { models: [], blocked: true }, settings: { model: "qwen3.5:9b", ollamaUrl: "http://192.168.1.10:11434" } });
 		p.plugin.openSetup();
@@ -162,6 +234,75 @@ describe("a server that takes no download from this device", () => {
 		p.plugin.settings.model = CHAT.name;
 		await p.click(t("setup.recheck"));
 		await p.dialogWith(t("setup.done"));
+	});
+
+	it("that is said only as long as it can be true", async () => {
+		const p = await startPlugin({ mobile: true, server: { models: [], blocked: true }, settings: { model: "qwen3.5:9b", ollamaUrl: "http://192.168.1.10:11434" } });
+		p.plugin.openSetup();
+		await press(p, "Download qwen3.5:4b");
+		await p.dialogWith(REFUSED);
+		// Whoever has opened the page with the steps still needs it.
+		await p.click(t("setup.network"));
+		await settle(50);
+		await until("the list", () => looked(p));
+		expect(shown(p)).toContain(REFUSED);
+		// The steps are done: only the next try can tell whether that was enough.
+		await p.click(t("setup.recheck"));
+		await until("the list", () => looked(p));
+		expect(shown(p)).not.toContain(REFUSED);
+		expect(p.buttons()).toContain("Download qwen3.5:4b (3.3 GB)");
+		expect(p.buttons()).not.toContain(t("setup.network"));
+		// It was not enough, and the checklist is closed and opened again after the next change.
+		await press(p, "Download qwen3.5:4b");
+		await p.dialogWith(REFUSED);
+		p.dialog!.close();
+		p.plugin.openSetup();
+		await until("the list", () => looked(p));
+		expect(shown(p)).not.toContain(REFUSED);
+		// Seen to be away while Ollama is started again, and by itself seen to be back.
+		await press(p, "Download qwen3.5:4b");
+		await p.dialogWith(REFUSED);
+		p.server.down = true;
+		await p.click(t("setup.network"));
+		await p.dialogWith("is not reachable");
+		expect(shown(p)).not.toContain(REFUSED);
+		Object.assign(p.server, { down: false, blocked: false });
+		await until("the list", () => looked(p));
+		expect(shown(p)).not.toContain(REFUSED);
+		await press(p, "Download qwen3.5:4b");
+		await until("the model", () => p.saved.model === "qwen3.5:4b");
+	});
+
+	it("and not of an Ollama that was only just starting: the download begins", async () => {
+		const p = await startPlugin({ server: { models: [] }, settings: { model: "qwen3.5:9b" } });
+		p.plugin.openSetup();
+		await until("the button", () => p.buttons().some((b) => b.startsWith("Download")));
+		const page = globalThis.fetch;
+		globalThis.fetch = (async () => {
+			globalThis.fetch = page;
+			throw new TypeError("Failed to fetch");
+		}) as typeof fetch;
+		await press(p, "Download qwen3.5:4b");
+		await until("the model", () => p.saved.model === "qwen3.5:4b");
+		await p.dialogWith(t("setup.done"));
+		expect(p.notices).toEqual([]);
+	});
+
+	it("and not when another server has answered in its place", async () => {
+		const p = await startPlugin({ server: { models: [] }, settings: { model: "qwen3.5:9b" } });
+		p.plugin.openSetup();
+		await until("the button", () => p.buttons().some((b) => b.startsWith("Download")));
+		let end = () => undefined as void;
+		globalThis.fetch = (() => new Promise((_r, j) => (end = () => j(new TypeError("Failed to fetch"))))) as typeof fetch;
+		await press(p, "Download qwen3.5:4b");
+		await until("the download", () => p.plugin.setupRun.download);
+		p.dialog!.close();
+		Object.assign(p.plugin.settings, { provider: "openai", model: "lm" });
+		await p.plugin.saveSettings();
+		end();
+		await until("the end", () => !p.plugin.setupRun.running);
+		expect(p.notices).toHaveLength(1);
+		expect(p.notices[0]).toContain("The download of qwen3.5:4b broke off (Cannot reach Ollama at http://localhost:11434. Is it running? (Failed to fetch))");
 	});
 
 	it("one that is really away is still said to be", async () => {

@@ -1,7 +1,7 @@
 import { isCloudModel, sameModel, type ModelInfo, type RunningModel } from "./ollama";
-import { unusableReason } from "./setup";
+import { unusableReason } from "./usable-model";
 
-export { unusableReason } from "./setup";
+export { unusableReason } from "./usable-model";
 
 /**
  * The chat model list for the picker in the chat header and the one in settings: only models the

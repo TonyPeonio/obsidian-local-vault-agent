@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GistCache, cleanGist, gistPrompt, type GistData, type GistOptions } from "../src/gists";
+import { t } from "../src/i18n";
 import { DownloadRefusedError, OllamaClient, OllamaError, isCloudModel, ndjson, normalizeToolCall, sameModel, type PlainRequest } from "../src/ollama";
 import { measure, recommend, speedClass, spillFraction, type TuneMeasurement } from "../src/tune";
 import { INVALID_ARGUMENTS } from "../src/types";
@@ -56,6 +57,43 @@ describe("a server that is not there", () => {
 		const stop = new AbortController();
 		const asked = client(DOWN, { plain: () => new Promise(() => stop.abort()) }).pull("m", () => {}, stop.signal);
 		await expect(asked).rejects.toMatchObject({ name: "AbortError" });
+	});
+
+	it("and answers a moment later is asked for the download once more, before that is called a refusal", async () => {
+		const asked: string[] = [];
+		const route: Route = (url, init) => {
+			asked.push(`${init?.method} ${url}`);
+			return asked.length === 1 ? DOWN(url) : new Response('{"status":"success"}\n');
+		};
+		await client(route, { plain: async (url, method) => (asked.push(`${method} ${url}`), { status: 200, text: '{"version":"0.13.0"}' }) }).pull("m", () => {});
+		expect(asked).toEqual(["POST http://s/api/pull", "GET http://s/api/version", "POST http://s/api/pull"]);
+		// Stop counts in the second try as well.
+		const stop = new AbortController();
+		let tries = 0;
+		const second = () => (++tries === 1 ? DOWN("") : (stop.abort(), Promise.reject(new DOMException("Aborted", "AbortError"))));
+		await expect(client(second, { plain: async () => ({ status: 200, text: '{"version":"0.13.0"}' }) }).pull("m", () => {}, stop.signal)).rejects.toMatchObject({ name: "AbortError" });
+	});
+
+	it.each<[string, "ollama" | "openai", (c: OllamaClient) => Promise<unknown>]>([
+		["a download", "ollama", (c) => c.pull("m", () => {})],
+		["an answer", "ollama", (c) => c.chat({ model: "m", messages: [] })],
+		["an answer", "openai", (c) => c.chat({ model: "m", messages: [] })],
+	])("and is no longer the one in use when that is known: %s from %s names the address that was asked, and no other server speaks for it", async (_what, kind, ask) => {
+		for (const now of [{ kind: "openai" as const, url: "http://lm/v1" }, { kind: "ollama" as const, url: "http://other" }]) {
+			let used: { kind: "ollama" | "openai"; url: string } = { kind, url: "http://asleep" };
+			const asked: string[] = [];
+			const route = (async () => {
+				used = now;
+				throw new TypeError("Failed to fetch");
+			}) as unknown as typeof fetch;
+			const plain: PlainRequest = async (url) => {
+				asked.push(url);
+				if (url.startsWith("http://asleep")) throw new Error("timeout");
+				return { status: 200, text: '{"data":[],"version":"0.13.0"}' };
+			};
+			await expect(ask(new OllamaClient(() => used.url, route, undefined, plain, () => used))).rejects.toThrow(/^Cannot reach (Ollama|the server) at http:\/\/asleep\. /);
+			expect(asked.filter((url) => !url.startsWith("http://asleep"))).toEqual([]);
+		}
 	});
 
 	it("whose answer is a web page or an error in a 200 reply is an error", async () => {
@@ -272,6 +310,19 @@ describe("the speed test", () => {
 		expect(advice.lines.at(-1)).toBe("Installed models that can call tools: tiny (1.0 GB), small (3.0 GB), m (9.0 GB) ← current, big (20.0 GB).");
 		expect(recommend(m(), list).suggestedModel).toBeUndefined();
 		expect(recommend(m({ genSeconds: 12 }), [list[0]]).suggestedModel).toBeUndefined();
+	});
+
+	it("proposes nothing the model picker refuses, and says 'supports tools' only of a model Ollama says it of", () => {
+		const chosen = { name: "m", size: 9e9, capabilities: ["tools"] };
+		const embedding = ["bge-m3:latest", "all-minilm", "snowflake-gte-l", "multilingual-e5-large"].map((name) => ({ name, size: 1.2e9, capabilities: [] }));
+		const none = recommend(m({ genSeconds: 12 }), [chosen, ...embedding]);
+		expect(none.suggestedModel).toBeUndefined();
+		expect(none.lines.at(-1)).toBe("Installed models that can call tools: m (9.0 GB) ← current.");
+		for (const capabilities of [[], undefined]) {
+			const unsure = recommend(m({ genSeconds: 12 }), [chosen, { name: "mine", size: 3e9, capabilities }]);
+			expect(unsure.suggestedModel).toBe("mine");
+			expect(unsure.lines.slice(-2)).toEqual([t("setup.chat.unsure", { model: "mine" }), t("tune.tools.unsure", { models: "mine (3.0 GB), m (9.0 GB) ← current" })]);
+		}
 	});
 
 	it("a measurement of nothing gives advice without made-up numbers", () => {

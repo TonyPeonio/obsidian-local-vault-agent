@@ -3,6 +3,9 @@ import type { MachineTier } from "./hardware";
 import { t } from "./i18n";
 import { isCloudModel, sameModel, type ModelInfo } from "./ollama";
 import { describeChange, measuredSlow, slowBundlePlan, slowOffer, type SlowSettings, type SpeedTest } from "./slow-machine";
+import { isEmbedding, unusableReason } from "./usable-model";
+
+export { isEmbedding } from "./usable-model";
 
 /**
  * The first-run checklist: is the model server there, is there a chat model that can call tools,
@@ -64,27 +67,6 @@ export const OLLAMA_DOWNLOAD_URL = "https://ollama.com/download";
 
 /** How a server on another computer is reached, step by step for each system; opened in the browser. */
 export const NETWORK_GUIDE_URL = "https://github.com/TonyPeonio/obsidian-local-vault-agent/blob/main/docs/models.md#ollama-from-a-different-machine-or-on-mobile";
-
-/** Models that are probably embedding models (by capability, else by name). */
-export function isEmbedding(m: ModelInfo): boolean {
-	return m.capabilities ? m.capabilities.includes("embedding") && !m.capabilities.includes("completion") : /embed|bge|e5-|gte-|minilm/i.test(m.name);
-}
-
-/** Models that can call tools (by capability when the server says, else every non-embedding model). */
-export function canCallTools(m: ModelInfo): boolean {
-	return m.capabilities ? m.capabilities.includes("tools") : !isEmbedding(m);
-}
-
-/** Why the agent cannot use an installed model, or null when it can (as far as the server says). */
-export function unusableReason(model: ModelInfo): string | null {
-	// An empty list is a server that could not tell (a model file it cannot inspect), not a model that
-	// can do nothing: it is judged by its name, as when no list is sent. Hiding a model that works is
-	// worse than listing one that does not.
-	const m = model.capabilities?.length ? model : { ...model, capabilities: undefined };
-	if (isEmbedding(m)) return "embedding model";
-	if (!canCallTools(m)) return "cannot call tools";
-	return null;
-}
 
 /** The largest model file, in GB, worth suggesting per tier: it has to fit beside its context. */
 const FITS_GB: Record<MachineTier, number> = { "24": 22.5, "12": 9, "8": 6, cpu: 6 };

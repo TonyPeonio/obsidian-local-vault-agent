@@ -309,7 +309,9 @@ export class OllamaClient {
 		if (req.keep_alive) body.keep_alive = req.keep_alive;
 		if (req.format) body.format = req.format;
 
-		const url = `${this.baseUrl}/api/chat`;
+		// (Remembered: another server can be chosen while this one is waited for, and the error names the one that was asked.)
+		const base = this.baseUrl;
+		const url = `${base}/api/chat`;
 		let response: Response;
 		try {
 			// `fetch` rather than `requestUrl` because only `fetch` can stream the reply.
@@ -329,7 +331,7 @@ export class OllamaClient {
 					r = await abortable(this.fallbackPost(url, JSON.stringify(body)), req.signal);
 				} catch (e) {
 					if (req.signal?.aborted) throw e;
-					throw new OllamaError(`Cannot reach Ollama at ${this.baseUrl}. Is it running? (${(e as Error).message})`);
+					throw new OllamaError(`Cannot reach Ollama at ${base}. Is it running? (${(e as Error).message})`);
 				}
 				if (r.status >= 400) throw new OllamaError(extractError(r.text, r.status), r.status);
 				const json = parseJsonBody(r.text);
@@ -344,7 +346,7 @@ export class OllamaClient {
 				};
 			}
 			throw new OllamaError(
-				`Cannot reach Ollama at ${this.baseUrl}. Is it running? (${(err as Error).message})`,
+				`Cannot reach Ollama at ${base}. Is it running? (${(err as Error).message})`,
 			);
 		}
 
@@ -404,21 +406,24 @@ export class OllamaClient {
 	 */
 	async pull(model: string, onProgress: (fraction: number | null, status: string, bytes?: { done: number; total: number }) => void, signal?: AbortSignal): Promise<void> {
 		if (this.provider !== "ollama") throw new OllamaError("Downloading models works with Ollama only; load the model in your server's own app.");
+		// Another server can be chosen while this one is waited for: what is said here is about the one that was asked.
+		const base = this.baseUrl;
+		const ask = () => this.fetchImpl(`${base}/api/pull`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model, stream: true }), signal });
 		let response: Response;
 		try {
-			response = await this.fetchImpl(`${this.baseUrl}/api/pull`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model, stream: true }), signal });
+			response = await ask();
 		} catch (err) {
 			if (signal?.aborted) throw err;
+			const away = new OllamaError(`Cannot reach Ollama at ${base}. Is it running? (${(err as Error).message})`);
+			if (this.provider !== "ollama" || this.baseUrl !== base) throw away;
 			// Obsidian's own request gets through where the page's is refused.
-			const runs = await abortable(this.version(), signal).then(
-				() => true,
-				(e) => {
-					if (signal?.aborted) throw e;
-					return false;
-				},
-			);
-			if (runs) throw new DownloadRefusedError(t("setup.failed.refused", { model }));
-			throw new OllamaError(`Cannot reach Ollama at ${this.baseUrl}. Is it running? (${(err as Error).message})`);
+			await abortable(this.version(), signal).catch((e: Error) => {
+				throw signal?.aborted ? e : away;
+			});
+			// It may only have been starting, or the network was gone for a moment: refused is what fails now that it is known to run.
+			response = await ask().catch((e: Error) => {
+				throw signal?.aborted ? e : new DownloadRefusedError(t("setup.failed.refused", { model }));
+			});
 		}
 		if (!response.ok) throw new OllamaError(extractError(await response.text(), response.status), response.status);
 		if (!response.body) throw new OllamaError("Ollama returned an empty response body");
@@ -463,7 +468,8 @@ export class OllamaClient {
 		if (thinkSwitch) body.chat_template_kwargs = { enable_thinking: req.think };
 		if (req.tools?.length) body.tools = req.tools;
 		if (req.format === "json") body.response_format = { type: "json_object" };
-		const url = `${this.baseUrl}/chat/completions`;
+		const base = this.baseUrl;
+		const url = `${base}/chat/completions`;
 		const headers = { "Content-Type": "application/json", ...this.headers() };
 		let response: Response;
 		try {
@@ -479,13 +485,13 @@ export class OllamaClient {
 					r = await abortable(this.plainRequest ? this.plainRequest(url, "POST", payload, this.headers()) : this.fallbackPost!(url, payload), req.signal);
 				} catch (e) {
 					if (req.signal?.aborted) throw e;
-					throw new OllamaError(`Cannot reach the server at ${this.baseUrl}. Is it running? (${(e as Error).message})`);
+					throw new OllamaError(`Cannot reach the server at ${base}. Is it running? (${(e as Error).message})`);
 				}
 				if (this.refusesThinkSwitch(thinkSwitch, r.status, r.text)) return this.chatOpenAI(req);
 				if (r.status >= 400) throw new OllamaError(extractError(r.text, r.status), r.status);
 				return wholeOpenAIReply(parseJsonBody(r.text), req);
 			}
-			throw new OllamaError(`Cannot reach the server at ${this.baseUrl}. Is it running? (${(err as Error).message})`);
+			throw new OllamaError(`Cannot reach the server at ${base}. Is it running? (${(err as Error).message})`);
 		}
 		if (!response.ok) {
 			const text = await response.text();

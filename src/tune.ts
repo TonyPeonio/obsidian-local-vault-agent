@@ -1,6 +1,7 @@
 import type { ModelInfo, OllamaClient } from "./ollama";
 import { t } from "./i18n";
 import { sameModel } from "./ollama";
+import { unusableReason } from "./usable-model";
 
 /**
  * Hardware auto-tune: one short generation measures how fast the chosen model reads a
@@ -107,8 +108,7 @@ export function recommend(m: TuneMeasurement, installed: ModelInfo[] = []): Tune
 	if (coldSeconds > 0) lines.push(`A full ${fmtK(m.numCtx)} prompt takes about ${coldSeconds.toFixed(0)} s to read cold; a 40-call clean-up writes roughly 4k tokens, about ${turnSeconds.toFixed(0)} s of generation.`);
 
 	const current = installed.find((i) => sameModel(i.name, m.model));
-	// (An empty list is a server that cannot tell, see `unusableReason` in setup.ts.)
-	if (current?.capabilities?.length && !current.capabilities.includes("tools")) {
+	if (current && unusableReason(current) !== null) {
 		advice.noTools = true;
 		advice.headline = `${m.model} does not support tool calling; the agent cannot work with it.`;
 	}
@@ -139,22 +139,24 @@ export function recommend(m: TuneMeasurement, installed: ModelInfo[] = []): Tune
 		}
 	}
 
-	// Installed alternatives that can call tools, smallest first.
-	const toolModels = installed.filter((i) => !i.capabilities?.length || i.capabilities.includes("tools")).filter((i) => !/embed/i.test(i.name));
+	// Installed alternatives, the same ones the model picker offers. Of some Ollama does not say what they can do.
+	const toolModels = installed.filter((i) => unusableReason(i) === null);
+	const saysTools = (i: ModelInfo) => i.capabilities?.includes("tools") === true;
 	if (tooSlow || advice.noTools) {
 		const smaller = toolModels.filter((i) => !current || i.size < current.size).sort((a, b) => b.size - a.size);
 		const pick = advice.noTools ? toolModels.sort((a, b) => b.size - a.size)[0] : smaller[0];
 		if (pick && pick.name !== m.model) {
 			advice.suggestedModel = pick.name;
-			lines.push(`${pick.name} (${gb(pick.size)} on disk) is installed and supports tools; it should be noticeably faster.`);
+			lines.push(saysTools(pick) ? `${pick.name} (${gb(pick.size)} on disk) is installed and supports tools; it should be noticeably faster.` : t("setup.chat.unsure", { model: pick.name }));
 		}
 	}
 	if (toolModels.length) {
-		lines.push(`Installed models that can call tools: ${toolModels
+		const models = toolModels
 			.slice()
 			.sort((a, b) => a.size - b.size)
 			.map((i) => `${i.name} (${gb(i.size)})${sameModel(i.name, m.model) ? " ← current" : ""}`)
-			.join(", ")}.`);
+			.join(", ");
+		lines.push(toolModels.every(saysTools) ? `Installed models that can call tools: ${models}.` : t("tune.tools.unsure", { models }));
 	}
 	return advice;
 }

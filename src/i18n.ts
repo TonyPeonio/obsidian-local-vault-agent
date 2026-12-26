@@ -502,7 +502,7 @@ const en = {
 	"setup.goOn": "Go on with the download",
 	"setup.ready": "Local Vault Agent: {model} is downloaded and ready.",
 	"setup.ready.more": "Local Vault Agent: {models} and {last} are downloaded and ready.",
-	"setup.ready.elsewhere": "Local Vault Agent: {model} is downloaded. It was not chosen, because the plugin uses another model server now.",
+	"setup.ready.elsewhere": "Local Vault Agent: Downloaded, but not in use: {models}. The plugin uses another model server now.",
 	"setup.getOllama": "Get Ollama",
 	"setup.useServer": "Use {name}",
 	"setup.noModel": "Meanwhile, these work without any model:",
@@ -557,6 +557,7 @@ const en = {
 	"placement.unused": "Local Vault Agent: {model} runs on the processor although this computer has a graphics card ({card}), so answers take much longer than they need to. Ollama did not use the card: update its driver and Ollama, then start Ollama again.",
 	"tune.processor": "Ollama has no graphics card it can use, so the processor does the work.",
 	"tune.processor.memory": "The model and its context take {size} of memory.",
+	"tune.tools.unsure": "Installed models that can call tools, as far as Ollama can tell: {models}.",
 	"tune.spill.small": "Too slow for agent turns: part of the model is in system RAM, although the context is already small. Use a smaller model.",
 
 	// Errors a turn ends on

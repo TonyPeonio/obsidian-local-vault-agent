@@ -71,7 +71,7 @@ describe("another server chosen during a download", () => {
 			},
 		});
 		await run.run([CHAT, EMBED]);
-		expect(did).toEqual([t("setup.ready.elsewhere", { model: "qwen3.5:9b" })]);
+		expect(did).toEqual([t("setup.ready.elsewhere", { models: "qwen3.5:9b" })]);
 		// It is on its way, but not for the server in use.
 		expect(seen).toEqual(["qwen3.5:9b", undefined, "qwen3.5:9b"]);
 		expect([run.running, run.failed]).toEqual([false, null]);
@@ -79,5 +79,30 @@ describe("another server chosen during a download", () => {
 		const back = make({ server: () => server, pull: async () => void ((server = "x"), (server = "openai http://localhost:1234/v1")) });
 		await back.run.run([CHAT]);
 		expect(back.did[0]).toBe("use qwen3.5:9b chat");
+	});
+
+	it.each([
+		[false, "closed"],
+		[true, "closed"],
+		[false, "open"],
+		[true, "open"],
+	])("during the second one: all that arrived is named, and none of it is called ready (breaks off: %s, checklist %s)", async (breaks, checklist) => {
+		let server = "ollama http://localhost:11434";
+		const { run, did } = make({
+			server: () => server,
+			pull: async (model) => {
+				if (model === CHAT.model) return;
+				server = "openai http://localhost:1234/v1";
+				if (breaks) throw new Error("network error");
+			},
+		});
+		// (Open, it shows the other server, which has no row for any of this.)
+		if (checklist === "open") run.onChange(() => undefined, true);
+		await run.run([CHAT, EMBED]).catch(() => undefined);
+		expect(did.filter((d) => !d.startsWith("use"))).toEqual([breaks ? `${t("setup.ready.elsewhere", { models: "qwen3.5:9b" })} ${t("setup.failed", { model: "nomic-embed-text", error: "network error" })}` : t("setup.ready.elsewhere", { models: "qwen3.5:9b, nomic-embed-text" })]);
+		// Why it broke off belongs into the checklist of the server it came from alone.
+		expect(run.failedHere).toBeNull();
+		server = "ollama http://localhost:11434";
+		expect(run.failedHere?.model).toBe(breaks ? "nomic-embed-text" : undefined);
 	});
 });

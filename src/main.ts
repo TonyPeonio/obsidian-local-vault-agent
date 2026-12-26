@@ -1856,16 +1856,19 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			await this.saveSettings();
 			void this.refreshVision();
 			if (role === "chat") this.modelsChanged();
-			if (role === "embed" && this.settings.semanticSearch) void this.index.syncAll();
+			if (role === "embed" && this.usesIndex) await this.beginIndex();
 		},
-		buildIndex: async () => {
-			// What is saved is read first, when that failed at the start: until then the index does not say that it is being built.
-			await this.index.load();
-			// Not waited for: it can take an hour, the checklist shows how far it is, and a model can be downloaded meanwhile.
-			void this.index.syncAll();
-		},
+		buildIndex: () => this.beginIndex(),
 		tell: (text) => this.tellAboutSetup(text),
 	});
+
+	/** Begins the index for the setup checklist, which looks again as soon as this is over. */
+	private async beginIndex(): Promise<void> {
+		// What is saved is read first, when that failed at the start: until then the index does not say that it is being built.
+		await this.index.load();
+		// Not waited for: it can take an hour, the checklist shows how far it is, and a model can be downloaded meanwhile.
+		void this.index.syncAll();
+	}
 
 	/** The setup checklist: server, models, index, each with a fix. */
 	openSetup(): void {
@@ -1954,7 +1957,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		new Notice(usable ? t("notice.server.used", { name: server.name, model: s.model }) : t("notice.server.usedNoModel", { name: server.name }), 8000);
 		void this.refreshVision();
 		this.modelsChanged();
-		if (embed && s.semanticSearch) void this.index.syncAll();
+		if (embed && this.usesIndex) await this.beginIndex();
 	}
 
 	/** Questions for the empty chat, made from this vault's own names (see `starters`). Empty while Obsidian is still reading the vault. */

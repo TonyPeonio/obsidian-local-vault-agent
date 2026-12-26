@@ -39,6 +39,11 @@ export function needsNewerOllama(error: string): boolean {
 	return /newer version of Ollama/i.test(error);
 }
 
+/** Whether the cause is Ollama itself, which is changed by hand: only another try can tell whether it has been changed since. */
+function causedByOllama(f: FailedDownload): boolean {
+	return f.refused === true || needsNewerOllama(f.error);
+}
+
 /** What the checklist, and a notice when it is closed, say about a download that broke off. */
 export function failedText(f: FailedDownload): string {
 	if (f.refused) return t("setup.failed.refused", { model: f.model });
@@ -50,12 +55,6 @@ export function failedText(f: FailedDownload): string {
 /** "Downloading qwen3.5:4b: 1.2 GB of 3.3 GB (36%)", in the checklist and in the chat's status line. */
 export function downloadText(d: ModelDownload): string {
 	return t("setup.pulling", { model: d.model, pct: d.progress });
-}
-
-/** What a notice says of the models that have arrived. */
-function readyText(models: string[]): string {
-	const last = models[models.length - 1];
-	return models.length === 1 ? t("setup.ready", { model: last }) : t("setup.ready.more", { models: models.slice(0, -1).join(", "), last });
 }
 
 export interface SetupJobs {
@@ -90,23 +89,46 @@ export class SetupRun {
 		return () => this.listeners.delete(listener);
 	}
 
+	/** Whether the plugin still uses the server this run is for. */
+	private get here(): boolean {
+		return this.jobs.server() === this.server;
+	}
+
 	/** The download whose model is used when it is there: not one for a server that is no longer the one in use. */
 	get coming(): ModelDownload | null {
-		return this.jobs.server() === this.server ? this.download : null;
+		return this.here ? this.download : null;
+	}
+
+	/** The last download that broke off, for the checklist: that of another server has nothing to say about it. */
+	get failedHere(): FailedDownload | null {
+		return this.here ? this.failed : null;
+	}
+
+	/** Somebody asks how things are now, or the server was seen to be away: Ollama may have been changed as the text of a failed download said, so that text is no longer known to be true. */
+	lookAnew(): void {
+		if (this.failed && causedByOllama(this.failed)) this.failed = null;
 	}
 
 	private changed(news: SetupNews): void {
 		for (const listener of Array.from(this.listeners.keys())) listener(news);
 	}
 
-	private get checklistOpen(): boolean {
-		return Array.from(this.listeners.values()).includes(true);
+	/** A notice for whoever does not see how the run ended: the checklist is closed, or shows another server, which has no row for it. */
+	private tell(text: string): void {
+		if (!this.here || !Array.from(this.listeners.values()).includes(true)) this.jobs.tell(text);
+	}
+
+	/** What a notice says of the models that have arrived. With another server in use none of them is ready, also not one that was chosen before. */
+	private arrivedText(models: string[]): string {
+		if (!this.here) return t("setup.ready.elsewhere", { models: models.join(", ") });
+		const last = models[models.length - 1];
+		return models.length === 1 ? t("setup.ready", { model: last }) : t("setup.ready.more", { models: models.slice(0, -1).join(", "), last });
 	}
 
 	/**
 	 * Runs the steps in order; the first that fails ends it, and is thrown. Does nothing while a run
-	 * is under way. Whoever closed the checklist is told once, when nothing is left to download: who
-	 * reads that a model is ready may close Obsidian, and that would end the next download.
+	 * is under way. What a notice has to say is said once, when nothing is left to download: who reads
+	 * that a model is ready may close Obsidian, and that would end the next download.
 	 */
 	async run(fixes: LongFix[]): Promise<void> {
 		if (this.running) return;
@@ -120,18 +142,15 @@ export class SetupRun {
 				this.changed(i === 0 ? "begun" : "next");
 				if (fix.kind === "pull") {
 					await this.pull(fix.model, fix.role, ready);
+					ready.push(fix.model);
 					// The model is not on the other server, and what is missing there is another question.
-					if (this.jobs.server() !== this.server) {
-						if (!this.checklistOpen) this.jobs.tell(t("setup.ready.elsewhere", { model: fix.model }));
-						return;
-					}
+					if (!this.here) break;
 					// The role comes from the step that offered the download, never from the model's name (bge-m3 has no "embed" in it).
 					await this.jobs.use(fix.model, fix.role);
-					ready.push(fix.model);
 				} else if (fix.kind === "use") await this.jobs.use(fix.model, fix.role);
 				else await this.jobs.buildIndex();
 			}
-			if (ready.length > 0 && !this.checklistOpen) this.jobs.tell(readyText(ready));
+			if (ready.length > 0) this.tell(this.arrivedText(ready));
 		} finally {
 			this.running = false;
 			this.download = null;
@@ -147,7 +166,7 @@ export class SetupRun {
 		} catch (err) {
 			if (stop.signal.aborted) throw new Error(t("setup.cancelled"));
 			this.failed = { model, role, error: (err as Error).message, ...(err instanceof DownloadRefusedError ? { refused: true } : {}) };
-			if (!this.checklistOpen) this.jobs.tell(`${ready.length > 0 ? readyText(ready) : "Local Vault Agent:"} ${failedText(this.failed)}`);
+			this.tell(`${ready.length > 0 ? this.arrivedText(ready) : "Local Vault Agent:"} ${failedText(this.failed)}`);
 			throw err;
 		} finally {
 			this.stop = null;
