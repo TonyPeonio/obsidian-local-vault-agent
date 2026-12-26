@@ -23,6 +23,7 @@ import { hasReadableText } from "./readable";
 import { HELP_TEXT, attachMentions, correctedCommand, hasAttachedNotes, namesInVault, parseSlash, unknownSlash, unknownSlashReply, unusedWords, unusedWordsReply, wordsAfter, type UnknownSlash } from "./mentions";
 import { MessageQueue, queuePreview, restoredDraft, withDraft, type QueuedMessage } from "./message-queue";
 import { conversationToMarkdown } from "./transcript";
+import { wholeChat } from "./earlier";
 import { localDate } from "./note-lines";
 import { QuizSession, isNonAnswer, parseQuizRequest, questionMarkdown, renderReview, resultMarkdown, reviewNotePath, selectQuizNotes } from "./quiz";
 import { VoiceRecorder } from "./voice";
@@ -86,6 +87,8 @@ export class AgentView extends ItemView {
 	private approveAllShown: "chat" | "setting" | null = null;
 	/** The question being edited, and what stood in the message box before; null when none is. */
 	private editing: { message: ChatMessage; draft: string } | null = null;
+	/** The panel is gone: what still ends of its last turn no longer says what is typed in the message box. */
+	private closed = false;
 	private editBar!: HTMLElement;
 	private editText!: HTMLElement;
 	/** The bar that names a scheduled job while it runs, with "Stop". */
@@ -150,6 +153,7 @@ export class AgentView extends ItemView {
 	}
 
 	async onOpen(): Promise<void> {
+		this.closed = false;
 		const root = this.contentEl;
 		root.empty();
 		root.addClass("lva-root");
@@ -173,7 +177,7 @@ export class AgentView extends ItemView {
 		const copyChat = header.createEl("button", { cls: "clickable-icon lva-icon-btn", attr: { "aria-label": t("view.copyChat") } });
 		setIcon(copyChat, "clipboard-copy");
 		copyChat.addEventListener("click", () => {
-			const md = conversationToMarkdown(this.conversation.messages);
+			const md = conversationToMarkdown(wholeChat(this.conversation));
 			if (!md.trim()) {
 				new Notice("Nothing to copy yet.");
 				return;
@@ -351,6 +355,8 @@ export class AgentView extends ItemView {
 			// About to write a message: have the model loaded and its prompt read by the time it is sent.
 			this.plugin.warmModel();
 		});
+		// Something else is looked at, another window perhaps, and Obsidian may be closed from there.
+		this.inputEl.addEventListener("blur", () => void this.plugin.draft.flush());
 		// Voice input goes through Lecture Companion's whisper server; without it there is no button.
 		this.micBtn = composer.createEl("button", { cls: "clickable-icon lva-mic", attr: { "aria-label": t("view.mic") } });
 		setIcon(this.micBtn, "mic");
@@ -381,6 +387,8 @@ export class AgentView extends ItemView {
 
 	async onClose(): Promise<void> {
 		this.stop();
+		this.closed = true;
+		void this.plugin.draft.flush();
 		// A model list still on its way must not fill a picker that is gone.
 		this.modelListRequest++;
 		this.recorder.cancel();
@@ -439,7 +447,17 @@ export class AgentView extends ItemView {
 	/** Starts reading the saved chat; called once, when the panel opens. */
 	private beginRestore(): void {
 		// A chat that cannot be read is no reason to keep every later message waiting.
-		this.restored = this.restoreChat().catch((err: unknown) => log.warn(`The saved chat could not be drawn: ${err instanceof Error ? err.message : String(err)}`));
+		const chat = this.restoreChat().catch((err: unknown) => log.warn(`The saved chat could not be drawn: ${err instanceof Error ? err.message : String(err)}`));
+		this.restored = Promise.all([chat, this.restoreDraft()]).then(() => undefined);
+	}
+
+	/** What was typed and not sent when the panel was closed, or Obsidian, stands in the message box again. */
+	private async restoreDraft(): Promise<void> {
+		const draft = await this.plugin.draft.load();
+		if (!draft) return;
+		// (Someone may have begun to type while the file was read.)
+		this.inputEl.value = this.inputEl.value.trim() ? restoredDraft([{ text: draft }], this.inputEl.value) : draft;
+		this.autoGrow();
 	}
 
 	private modelListRequest = 0;
@@ -541,11 +559,12 @@ export class AgentView extends ItemView {
 	/** Re-renders the saved conversation (if any) when the panel opens. */
 	private async restoreChat(): Promise<void> {
 		const messages = await this.plugin.loadChat();
-		if (!messages || messages.length === 0 || this.conversation.messages.length > 0) return;
-		this.conversation = { id: this.plugin.lastChatId ?? newConversation().id, messages, approveAll: false };
+		const earlier = this.plugin.lastChatEarlier ?? [];
+		if (!messages || messages.length + earlier.length === 0 || this.conversation.messages.length > 0) return;
+		this.conversation = { id: this.plugin.lastChatId ?? newConversation().id, messages, earlier, approveAll: false };
 		this.usage = this.plugin.lastChatUsage;
 		this.messagesEl.querySelector(".lva-welcome")?.remove();
-		await this.renderHistory(messages);
+		await this.renderHistory(wholeChat(this.conversation), t("view.restored"), earlier.length);
 		this.updateStatus();
 		this.scrollToBottom(true);
 	}
@@ -553,14 +572,17 @@ export class AgentView extends ItemView {
 	/** Saves the conversation, with how each tool call ended, so it can be drawn again after a restart. */
 	private saveChat(): void {
 		recordOutcomes(this.conversation.messages, this.outcomes);
-		this.plugin.saveChat(this.conversation.messages, this.conversation.id, this.usage);
+		// The list for what is cut later is made now: the file is written in a moment, and the next message may have moved something there by then.
+		this.plugin.saveChat(this.conversation.messages, this.conversation.id, this.usage, (this.conversation.earlier ??= []));
 	}
 
-	private async renderHistory(messages: ChatMessage[], note = t("view.restored")): Promise<void> {
+	/** Draws a saved chat; the model no longer gets the first `unread` of its messages. */
+	private async renderHistory(messages: ChatMessage[], note = t("view.restored"), unread = 0): Promise<void> {
 		const chat = this.conversation;
 		for (let i = 0; i < messages.length; i++) {
 			// Another chat took its place while this one was being drawn.
 			if (this.conversation !== chat) return;
+			if (unread > 0 && i === unread) this.unreadLine();
 			const m = messages[i];
 			if (m.role === "user") {
 				if (isAgentLine(m.content)) {
@@ -617,6 +639,29 @@ export class AgentView extends ItemView {
 		this.offerEdit();
 	}
 
+	/** A thin line that says from where on the model reads the chat: why it may not know what stands above. */
+	private unreadLine(): HTMLElement {
+		// Not announced: it is put between messages that were read long ago.
+		return this.messagesEl.createDiv({ cls: "lva-msg lva-note lva-unread", text: t("view.unread"), attr: { "aria-live": "off" } });
+	}
+
+	/** Puts that line above the first question the model still gets, after a turn that cut the conversation. */
+	private markUnread(): void {
+		if (!this.conversation.earlier?.length) return;
+		// From the end, by what they say: a question that never reached the agent is on screen and in no list.
+		const drawn = Array.from(this.messagesEl.querySelectorAll<HTMLElement>(".lva-user"));
+		let first = drawn.length;
+		for (const m of [...this.conversation.messages].reverse()) {
+			if (m.role !== "user" || m.nudge || isAgentLine(m.content)) continue;
+			let i = first - 1;
+			while (i >= 0 && drawn[i].querySelector(".lva-bubble")?.textContent?.trim() !== questionText(m)) i--;
+			if (i >= 0) first = i;
+		}
+		if (first === drawn.length) return;
+		const line = this.messagesEl.querySelector(".lva-unread") ?? this.unreadLine();
+		if (line.nextElementSibling !== drawn[first]) this.messagesEl.insertBefore(line, drawn[first]);
+	}
+
 	private resetConversation(): void {
 		this.leaveConversation(newConversation(), null);
 		this.renderWelcome();
@@ -631,7 +676,7 @@ export class AgentView extends ItemView {
 		this.quizSources.clear();
 		this.flushAsides();
 		recordOutcomes(this.conversation.messages, this.outcomes);
-		this.plugin.leaveChat(this.conversation.messages, this.chatId, this.usage);
+		this.plugin.leaveChat(this.conversation.messages, this.chatId, this.usage, this.conversation.earlier);
 		this.conversation = next;
 		this.syncApproveAll();
 		this.usage = usage;
@@ -661,11 +706,11 @@ export class AgentView extends ItemView {
 			new Notice(t("past.busy"));
 			return false;
 		}
-		this.leaveConversation({ id: chat.id, messages: chat.messages, approveAll: false }, chat.usage ?? null);
+		this.leaveConversation({ id: chat.id, messages: chat.messages, earlier: chat.earlier, approveAll: false }, chat.usage ?? null);
 		this.plugin.takeUpChat(chat);
 		// A message sent while it is being drawn waits for it, as after a restart.
 		const date = new Date(chat.time ?? Date.now()).toLocaleDateString();
-		this.restored = this.renderHistory(chat.messages, t("view.past.restored", { date })).catch((err: unknown) => log.warn(`The past chat could not be drawn: ${err instanceof Error ? err.message : String(err)}`));
+		this.restored = this.renderHistory(wholeChat(chat), t("view.past.restored", { date }), chat.earlier?.length).catch((err: unknown) => log.warn(`The past chat could not be drawn: ${err instanceof Error ? err.message : String(err)}`));
 		await this.restored;
 		this.updateStatus();
 		this.scrollToBottom(true);
@@ -673,9 +718,23 @@ export class AgentView extends ItemView {
 		return true;
 	}
 
+	/** Called whenever the message box has another text. (Its size follows from that in CSS, `field-sizing: content`.) */
 	private autoGrow(): void {
-		// Sizing is done in CSS (`field-sizing: content`), nothing to do here; kept as a hook
-		// so callers that change the value programmatically read naturally.
+		this.keepDraft();
+	}
+
+	/**
+	 * What was typed and not sent is remembered, for when the panel is opened again: the messages
+	 * that wait for the running turn, then what the box holds. While a question is being corrected
+	 * the box holds that; what was typed there before is kept as well, and a question nothing was
+	 * changed in is not, because it is in the chat.
+	 */
+	private keepDraft(): void {
+		if (this.closed) return;
+		const { editing } = this;
+		const box = this.inputEl.value;
+		const typed = editing ? restoredDraft([{ text: editing.draft }], box === questionText(editing.message) ? "" : box) : box;
+		this.plugin.draft.typed(restoredDraft(this.queue.list, typed));
 	}
 
 	private setSendState(running: boolean): void {
@@ -760,7 +819,8 @@ export class AgentView extends ItemView {
 
 	/** The question a reply of this chat answers. */
 	questionOf(reply: ChatMessage): string {
-		return askedBefore(this.conversation.messages, this.conversation.messages.indexOf(reply));
+		const messages = wholeChat(this.conversation);
+		return askedBefore(messages, messages.indexOf(reply));
 	}
 
 	/** Whether notes were attached to that question. */
@@ -823,6 +883,7 @@ export class AgentView extends ItemView {
 
 	/** Draws the waiting messages above the message box, each with a button that takes it back. */
 	private renderQueue(): void {
+		this.keepDraft();
 		this.queueEl.empty();
 		this.queueEl.toggle(this.queue.size > 0);
 		if (this.queue.size === 0) return;
@@ -1362,12 +1423,16 @@ export class AgentView extends ItemView {
 		return true;
 	}
 
+	/** The number the changes of what a button does now are recorded under: /undo-all then takes back exactly these. */
+	private nextTurn(): number {
+		return this.plugin.undo.nextTurn(this.conversation.id, this.conversation.messages.length);
+	}
+
 	/** A mechanical fix: the plugin plans the edits, shows each as a diff and reports. No model call. */
 	private async runGardenAction(fix: GardenFix, report: GardenReport): Promise<void> {
 		this.gardening = true;
 		try {
-			// The same turn number the changes are recorded under, so /undo-all takes back exactly this batch.
-			const result = await this.plugin.applyGardenAction(fix.action, report, this.conversation.messages.length, this.conversation.id);
+			const result = await this.plugin.applyGardenAction(fix.action, report, this.nextTurn(), this.conversation.id);
 			if (result) await this.appendExchange(fix.label, result);
 		} catch (err) {
 			new Notice((err as Error).message ?? String(err), 8000);
@@ -1428,8 +1493,7 @@ export class AgentView extends ItemView {
 	private async runOrphanLinks(label: string, homes: OrphanHome[]): Promise<void> {
 		this.gardening = true;
 		try {
-			// The same turn number the changes are recorded under, so /undo-all takes back exactly this batch.
-			await this.appendExchange(label, await this.plugin.applyOrphanLinks(homes, this.conversation.messages.length, this.conversation.id));
+			await this.appendExchange(label, await this.plugin.applyOrphanLinks(homes, this.nextTurn(), this.conversation.id));
 		} catch (err) {
 			new Notice((err as Error).message ?? String(err), 8000);
 		} finally {
@@ -1474,8 +1538,7 @@ export class AgentView extends ItemView {
 	private async runRelatedLinks(label: string, note: string, others: string[]): Promise<void> {
 		this.gardening = true;
 		try {
-			// The same turn number the change is recorded under, so /undo-all takes back exactly this one.
-			await this.appendExchange(label, await this.plugin.applyRelatedLinks(note, others, this.conversation.messages.length, this.conversation.id));
+			await this.appendExchange(label, await this.plugin.applyRelatedLinks(note, others, this.nextTurn(), this.conversation.id));
 		} catch (err) {
 			new Notice((err as Error).message ?? String(err), 8000);
 		} finally {
@@ -1872,6 +1935,7 @@ export class AgentView extends ItemView {
 			log.info(`Turn ${lease.stopped ? "stopped" : failed ? "failed" : "finished"}: ${calls} tool calls, ${summary.steps} model calls${stats ? `, ${stats}` : ` in ${formatDuration(summary.totalMs)}`}`);
 			if (!lease.stopped) this.notifyIfAway(summary.totalMs, failed);
 			this.setSendState(false);
+			if (!left) this.markUnread();
 			// The notes the turn names, taken now: before a `/find` or `/said` answered meanwhile joins the chat
 			// after it, and before a queued message starts the next turn, which may shorten the chat from the front.
 			const notes = replies.length > 0 ? this.turnNotes(this.conversation.messages, this.conversation.messages.length - 1) : [];
@@ -1961,7 +2025,7 @@ export class AgentView extends ItemView {
 					this.notifyIfAway(Date.now() - started, false);
 				},
 			};
-			outcome = await this.plugin.editPassage(edit, lease.signal, follow, this.chatId, chat.messages.length);
+			outcome = await this.plugin.editPassage(edit, lease.signal, follow, this.chatId, this.nextTurn());
 		} catch (err) {
 			error = err;
 			if (!lease.stopped) this.notifyIfAway(Date.now() - started, true);
@@ -2087,6 +2151,7 @@ export class AgentView extends ItemView {
 			if (text) {
 				const cur = this.inputEl.value;
 				this.inputEl.value = cur && !/\s$/.test(cur) ? `${cur} ${text}` : cur + text;
+				this.autoGrow();
 				this.inputEl.focus();
 			} else new Notice("Heard nothing to transcribe.");
 		} catch (err) {
@@ -2194,15 +2259,20 @@ export class AgentView extends ItemView {
 		if (!last) return;
 		this.editing = { message: last.message, draft: this.inputEl.value };
 		this.inputEl.value = questionText(last.message);
-		const messages = this.conversation.messages;
-		const made = changesSince(messages, messages.indexOf(last.message)).filter((id) => {
-			const change = this.plugin.undo.byId(id);
-			return change !== undefined && !change.undone && change.chat === this.conversation.id;
-		}).length;
+		const made = this.changesOf(last.message).length;
 		this.editText.setText(made > 0 ? `${t("view.edit.on")} ${t(made === 1 ? "view.edit.change" : "view.edit.changes", { n: made })}` : t("view.edit.on"));
 		this.editBar.show();
 		this.autoGrow();
 		this.inputEl.focus();
+	}
+
+	/** The changes a question made to notes, without those taken back since. */
+	private changesOf(question: ChatMessage): ChangeRecord[] {
+		const messages = this.conversation.messages;
+		return changesSince(messages, messages.indexOf(question)).flatMap((id) => {
+			const change = this.plugin.undo.byId(id);
+			return change && !change.undone && change.chat === this.conversation.id ? [change] : [];
+		});
 	}
 
 	/** Ends the editing; returns what was being typed before it, or null when nothing was being edited. */
@@ -2225,7 +2295,11 @@ export class AgentView extends ItemView {
 	private takeBack(message: ChatMessage): void {
 		const last = this.editable();
 		if (last?.message !== message) return;
-		this.conversation.messages.splice(this.conversation.messages.indexOf(message));
+		const at = this.conversation.messages.indexOf(message);
+		// What it changed stays, and /undo-all still takes it back, together with what the new form of it changes: the line above the box said so.
+		const made = this.changesOf(message)[0];
+		if (made) this.conversation.again = { at, turn: made.turn };
+		this.conversation.messages.splice(at);
 		while (last.el.nextSibling) last.el.nextSibling.remove();
 		last.el.remove();
 	}
@@ -2350,6 +2424,7 @@ export class AgentView extends ItemView {
 			// Not graded and not shown yet: back into the message box, to send again.
 			this.noticeBusy();
 			this.inputEl.value = text;
+			this.autoGrow();
 			return;
 		}
 		this.lease = lease;
@@ -2409,8 +2484,8 @@ export class AgentView extends ItemView {
 			const after = renderReview(existing, quiz.topic, localDate(new Date()), missed);
 			const written = await this.plugin.writeWithApproval(
 				{ tool: existing === null ? "create_note" : "append_to_note", path, before: existing ?? "", after, summary: `Add ${missed.length} missed question${missed.length === 1 ? "" : "s"} to ${path}` },
-				this.conversation.id ?? "plugin",
-				this.conversation.messages.length,
+				this.chatId,
+				this.nextTurn(),
 			);
 			lines.push(written ? `The ${missed.length} question${missed.length === 1 ? "" : "s"} to review ${missed.length === 1 ? "is" : "are"} in [[${path.replace(/\.md$/i, "")}]].` : "The review note was not written.");
 		} else if (quiz.results.length) lines.push("Nothing to review.");
@@ -2473,7 +2548,7 @@ export class AgentView extends ItemView {
 
 	/** An answer as a new note, with the question it answers. */
 	saveAnswer(question: string, answer: string): Promise<void> {
-		return this.plugin.saveAnswer(question, answer, this.chatId, this.conversation.messages.length);
+		return this.plugin.saveAnswer(question, answer, this.chatId, this.nextTurn());
 	}
 
 	/**

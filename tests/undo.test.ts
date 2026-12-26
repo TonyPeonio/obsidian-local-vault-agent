@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Agent, newConversation, type AgentConfig } from "../src/agent";
+import { attachMentions } from "../src/mentions";
 import { keywordSearch } from "../src/search";
 import { ALL_TOOLS } from "../src/tools";
 import { RevertError, UndoStack, carryOnto, describeChange, planRevert, reverseOnto, stillApplied } from "../src/undo";
@@ -46,6 +47,93 @@ describe("stillApplied", () => {
 		stack.push({ tool: "undo", path: "X.md", before: "2", after: "1", time: 2, turn: 4, chat: "c" });
 		expect(stack.forTurn(4, "c").map((c) => c.tool)).toEqual(["undo", "edit_note"]);
 		expect(stillApplied(made).map((c) => c.path)).toEqual(["Y.md"]);
+	});
+});
+
+describe("the size of the change history", () => {
+	const big = (stack: UndoStack, path: string, chars: number) => stack.push({ tool: "edit_note", path, before: "b".repeat(chars / 2), after: "a".repeat(chars / 2), time: 0, turn: 1 });
+	const paths = (stack: UndoStack) => stack.list().map((c) => c.path);
+
+	it("the oldest changes go, each as a whole, when all of them come to more than the limit", () => {
+		const stack = new UndoStack(300, 1000);
+		for (const path of ["A.md", "B.md", "C.md"]) big(stack, path, 300);
+		expect(paths(stack)).toEqual(["A.md", "B.md", "C.md"]);
+		big(stack, "D.md", 100);
+		expect(paths(stack)).toEqual(["A.md", "B.md", "C.md", "D.md"]);
+		big(stack, "E.md", 2);
+		expect(paths(stack)).toEqual(["B.md", "C.md", "D.md", "E.md"]);
+		expect(stack.list().map((c) => c.before.length + c.after.length)).toEqual([300, 300, 100, 2]);
+	});
+
+	it("the newest stays however large it is, and can be undone", () => {
+		const stack = new UndoStack(300, 1000);
+		big(stack, "A.md", 10);
+		const huge = big(stack, "Transcript.md", 5000);
+		expect([paths(stack), stack.latest()]).toEqual([["Transcript.md"], huge]);
+		big(stack, "B.md", 10);
+		expect(paths(stack)).toEqual(["B.md"]);
+	});
+
+	it("a history an older version let grow is cut when it is read, and ids go on after it", () => {
+		const old = new UndoStack(300, 1_000_000);
+		for (const path of ["A.md", "B.md", "C.md"]) big(old, path, 600);
+		const stack = new UndoStack(300, 1000);
+		stack.load(JSON.parse(JSON.stringify(old.toJSON())));
+		expect(paths(stack)).toEqual(["C.md"]);
+		expect(big(stack, "D.md", 10).id).toBe(4);
+	});
+
+	it("is about 20 million characters, which 300 changes of ordinary notes never reach", () => {
+		const stack = new UndoStack();
+		for (let i = 0; i < 300; i++) big(stack, `${i}.md`, 60_000);
+		expect(stack.size).toBe(300);
+		for (let i = 0; i < 5; i++) big(stack, `Transcript ${i}.md`, 8_000_000);
+		expect(paths(stack)).toEqual(["Transcript 3.md", "Transcript 4.md"]);
+	});
+});
+
+describe("nextTurn", () => {
+	const push = (stack: UndoStack, turn: number, chat?: string) => stack.push({ tool: "edit_note", path: "A.md", before: "1", after: "2", time: 0, turn, chat });
+
+	it("is the length of the conversation while that grows, and larger than every number of the chat when it does not", () => {
+		const stack = new UndoStack();
+		expect(stack.nextTurn("c", 0)).toBe(0);
+		expect(stack.nextTurn("c", 4)).toBe(4);
+		push(stack, 4, "c");
+		expect(stack.nextTurn("c", 2)).toBe(5);
+		// Given out, though nothing was changed under it yet: a reply that is still being written may.
+		expect(stack.nextTurn("c", 2)).toBe(6);
+		expect(stack.nextTurn("c", 30)).toBe(30);
+	});
+
+	it("goes by the saved history after a restart, each chat for itself", () => {
+		const before = new UndoStack();
+		push(before, 9, "c");
+		push(before, 40, "d");
+		push(before, 3);
+		const stack = new UndoStack();
+		stack.load(JSON.parse(JSON.stringify([...before.toJSON(), { id: 8, tool: "edit_note", path: "Old.md", before: "", after: "", chat: "c" }])));
+		expect([stack.nextTurn("c", 2), stack.nextTurn("d", 2), stack.nextTurn(undefined, 0), stack.nextTurn("new", 2)]).toEqual([10, 41, 4, 2]);
+	});
+
+	it("every message of a chat that is cut to fit the window has one of its own, so the last one alone is taken back", async () => {
+		const vault = new FakeVault({ "Log.md": "Log\n", ...Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => [`Chapter ${n}.md`, `# Chapter ${n}\n\n${"Some sentence of the chapter. ".repeat(260)}`])) });
+		const undo = new UndoStack();
+		const ollama = new FakeOllama([1, 2, 3, 4, 5, 6].flatMap((n) => [{ tool: "append_to_note", args: { path: "Log.md", content: `Line ${n}` } }, { content: "Added." }]));
+		const agent = new Agent({ client: ollama.asClient(), vault, tools: ALL_TOOLS, search: (q, l) => keywordSearch(vault, q, l), approve: async () => "approve", getConfig: () => ({ ...config, numCtx: 16384 }), undo });
+		const conv = newConversation();
+		const lengths: number[] = [];
+		for (const n of [1, 2, 3, 4, 5, 6]) {
+			await agent.run(conv, (await attachMentions(`Add line ${n} about [[Chapter ${n}]] to the log`, vault, 24_000)).message, {});
+			lengths.push(conv.messages.length);
+		}
+		// The conversation was cut, so its length says nothing about the order of the messages.
+		expect(new Set(lengths).size).toBeLessThan(6);
+		const turns = undo.list().map((c) => c.turn);
+		expect(turns).toHaveLength(6);
+		expect([...turns].sort((a, b) => a - b)).toEqual(turns);
+		expect(new Set(turns).size).toBe(6);
+		expect(undo.forTurn(turns[5], conv.id).map((c) => c.after.trim().split("\n").at(-1))).toEqual(["Line 6"]);
 	});
 });
 

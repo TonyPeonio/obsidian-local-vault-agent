@@ -48,8 +48,10 @@ import { findMentions } from "./mentions";
 import { selectedText, type SelectionEdit } from "./edit-selection";
 import { DEFAULT_PROMPTS_FOLDER, examplePrompts, fillPrompt, ownPrompts, promptPieces, promptUses, replacesSelection, unknownResult, type Missing, type OwnPrompt } from "./own-prompts";
 import { queuePreview } from "./message-queue";
-import { PastChats, parseChat, slimMessages, type SavedChat } from "./past-chats";
+import { PastChats, chatFile, parseChat, type SavedChat } from "./past-chats";
 import { PastChatsModal } from "./past-chats-modal";
+import { Draft } from "./draft";
+import { KeptList, copyAside } from "./kept-list";
 import { answerNoteName, answerNoteText, freePath } from "./answer-note";
 import { cosine } from "./index";
 import { LECTURE_TOOLS, allowedLectures, lectureCompanionApi, type LectureCompanionApi, type LocalVaultAgentApi } from "./lecture-companion";
@@ -234,6 +236,9 @@ export default class LocalVaultAgentPlugin extends Plugin {
 
 		this.chatPath = `${pluginDir}/chat.json`;
 		this.pastChats = new PastChats(this.app.vault.adapter, `${pluginDir}/chats`, () => this.settings.pastChats);
+		this.draft = new Draft(this.app.vault.adapter, `${pluginDir}/draft.txt`);
+		// (Quitting does not close the panels, so what was typed last is written here.)
+		this.registerEvent(this.app.workspace.on("quit", (tasks) => tasks.addPromise(this.draft.flush())));
 		const gistPath = `${pluginDir}/gists.json`;
 		this.gists = new GistCache(
 			this.client,
@@ -257,8 +262,9 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			},
 		);
 
-		const historyPath = `${pluginDir}/history.json`;
-		const pendingPath = `${pluginDir}/pending.json`;
+		const kept = (name: string, said: "notice.historyUnreadable" | "notice.pendingUnreadable") => new KeptList(this.app.vault.adapter, `${pluginDir}/${name}`, (file) => void new Notice(t(said, { file }), 0));
+		const historyFile = kept("history.json", "notice.historyUnreadable");
+		const pendingFile = kept("pending.json", "notice.pendingUnreadable");
 		const visionPath = `${pluginDir}/image-cache.json`;
 		const readJson = async (path: string): Promise<unknown> => {
 			try {
@@ -268,8 +274,8 @@ export default class LocalVaultAgentPlugin extends Plugin {
 				return null;
 			}
 		};
-		this.undo.load(await readJson(historyPath));
-		this.pending.load(await readJson(pendingPath));
+		this.undo.load(await historyFile.read());
+		this.pending.load(await pendingFile.read());
 		this.gardenMemoryPath = `${pluginDir}/garden-memory.json`;
 		this.gardenMemory = parseMemory(await readJson(this.gardenMemoryPath));
 		let historyTimer: number | null = null;
@@ -278,13 +284,13 @@ export default class LocalVaultAgentPlugin extends Plugin {
 				if (historyTimer !== null) window.clearTimeout(historyTimer);
 				historyTimer = window.setTimeout(() => {
 					historyTimer = null;
-					void this.app.vault.adapter.write(historyPath, JSON.stringify(this.undo.toJSON()));
+					void historyFile.write(this.undo.toJSON());
 				}, 1000);
 			}),
 		);
 		this.register(
 			this.pending.onChange(() => {
-				void this.app.vault.adapter.write(pendingPath, JSON.stringify(this.pending.toJSON()));
+				void pendingFile.write(this.pending.toJSON());
 				this.updateStatusBar();
 			}),
 		);
@@ -692,6 +698,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			if (!chat) return null;
 			if (chat.id) this.lastChatId = chat.id;
 			this.lastChatUsage = chat.usage ?? null;
+			this.lastChatEarlier = chat.earlier ?? [];
 			// Saved before 0.16.0 without a time: the file has one.
 			this.chatTime = chat.time ?? (await this.app.vault.adapter.stat(this.chatPath))?.mtime ?? Date.now();
 			return chat.messages;
@@ -700,10 +707,14 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		}
 	}
 
+	/** What is typed in the message box and not sent yet. */
+	draft!: Draft;
 	/** The id of the chat restored from chat.json, so its changes stay grouped in the history. */
 	lastChatId: string | null = null;
 	/** The context use of the chat restored from chat.json, for the status line. */
 	lastChatUsage: UsageInfo | null = null;
+	/** What the model no longer gets of the chat restored from chat.json. */
+	lastChatEarlier: ChatMessage[] = [];
 	/** When the current chat was last added to. */
 	private chatTime = 0;
 	/** Writes and removals of chat.json, one after the other: a chat being left must not take the file of the next one with it. */
@@ -711,27 +722,28 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	private pastChats!: PastChats;
 
 	private writeChat(chat: SavedChat): void {
-		const data = JSON.stringify({ id: chat.id || undefined, time: chat.time, messages: slimMessages(chat.messages), usage: chat.usage ?? undefined });
+		const data = chatFile(chat);
 		this.chatWrites = this.chatWrites.then(() => this.app.vault.adapter.write(this.chatPath, data)).catch((err: unknown) => log.warn(`The chat could not be saved: ${err instanceof Error ? err.message : String(err)}`));
 	}
 
-	saveChat(messages: ChatMessage[], id?: string, usage?: UsageInfo | null): void {
+	/** `earlier` is what the model no longer gets of it. Both lists are read when the file is written, a moment later. */
+	saveChat(messages: ChatMessage[], id?: string, usage?: UsageInfo | null, earlier?: ChatMessage[]): void {
 		if (!this.chatPath) return;
 		this.chatTime = Date.now();
 		if (this.chatSaveTimer !== null) window.clearTimeout(this.chatSaveTimer);
 		this.chatSaveTimer = window.setTimeout(() => {
 			this.chatSaveTimer = null;
-			this.writeChat({ id: id ?? "", messages, usage, time: this.chatTime });
+			this.writeChat({ id: id ?? "", messages, earlier, usage, time: this.chatTime });
 		}, 500);
 	}
 
 	/** The chat on screen is left for a new one or a past one: it goes into the list of past chats. */
-	leaveChat(messages: ChatMessage[], id: string, usage: UsageInfo | null): void {
+	leaveChat(messages: ChatMessage[], id: string, usage: UsageInfo | null, earlier?: ChatMessage[]): void {
 		if (!this.chatPath) return;
 		// What was about to be saved is being put away; saved later, it would be back after a restart.
 		if (this.chatSaveTimer !== null) window.clearTimeout(this.chatSaveTimer);
 		this.chatSaveTimer = null;
-		const kept = this.pastChats.keep({ id, messages, usage }, this.chatTime || Date.now());
+		const kept = this.pastChats.keep({ id, messages, earlier, usage }, this.chatTime || Date.now());
 		// Its failure is told below, when its turn comes.
 		kept.catch(() => undefined);
 		this.chatWrites = this.chatWrites.then(async () => {
@@ -1986,12 +1998,13 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	/** Writes the notes that are not there yet, for a button that says so; each is in the change history. Returns how many. */
 	private async createStarterNotes(notes: { path: string; content: string }[], what: string): Promise<number> {
 		let created = 0;
+		const turn = this.undo.nextTurn("plugin");
 		for (const n of notes) {
 			if (this.vault.exists(n.path)) continue;
 			const folder = n.path.slice(0, n.path.lastIndexOf("/"));
 			if (!this.app.vault.getFolderByPath(folder)) await this.app.vault.createFolder(folder);
 			await this.vault.create(n.path, n.content);
-			this.undo.push({ tool: "create_note", path: n.path, before: "", after: n.content, time: Date.now(), turn: 0, chat: "plugin", summary: `${what} ${n.path}` });
+			this.undo.push({ tool: "create_note", path: n.path, before: "", after: n.content, time: Date.now(), turn, chat: "plugin", summary: `${what} ${n.path}` });
 			this.index.enqueue(n.path);
 			created++;
 		}
@@ -2080,7 +2093,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	 * can leave parts of it out only when the request has `onParts`: who asks then knows that not all
 	 * of it was written, and does not say so.
 	 */
-	async writeWithApproval(req: ApprovalRequest, chat = "plugin", turn = 0): Promise<boolean> {
+	async writeWithApproval(req: ApprovalRequest, chat = "plugin", turn = this.undo.nextTurn(chat)): Promise<boolean> {
 		const unattended = this.settings.autoApproveEdits;
 		const answer: { taken?: TakenParts } = {};
 		if (!unattended || !mayPassUnseen(req)) {
@@ -2833,14 +2846,9 @@ export default class LocalVaultAgentPlugin extends Plugin {
 
 	/** The settings file cannot be read, so the defaults count, and the next change would be written over it: a copy is kept, and the user is told, for the excluded folders are the first ones again. */
 	private async keepUnreadableSettings(): Promise<void> {
-		const { adapter } = this.app.vault;
-		const name = (n: number) => this.settingsPath.replace(/data\.json$/, `data-unreadable${n > 1 ? `-${n}` : ""}.json`);
-		let copy = name(1);
+		let copy: string;
 		try {
-			const text = await adapter.read(this.settingsPath);
-			// An earlier copy may be the good one.
-			for (let n = 2; (await adapter.exists(copy)) && (await adapter.read(copy)) !== text; n++) copy = name(n);
-			await adapter.write(copy, text);
+			({ copy } = await copyAside(this.app.vault.adapter, this.settingsPath));
 		} catch {
 			return; // no file after all: nothing is lost
 		}

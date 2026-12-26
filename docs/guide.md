@@ -383,12 +383,16 @@ the result tells the model what was not searched.
 
 **Undo and the change history.** Every approved write is recorded with what it replaced, the
 time, and the chat and message it came from, in `history.json` in the plugin's folder (the last 300
-changes; it survives restarts). *Show change history* (`/history`) lists them newest first with the
+changes, or fewer once the texts in it come to more than about 20 million characters; it survives
+restarts). *Show change history* (`/history`) lists them newest first with the
 diff and an **Undo** button; *Undo the agent's last change* and *Undo every change from the agent's
 last message* are commands (also `/undo`, `/undo-all`), and each tool card has an **Undo** button
 too. A revert is shown as a diff and applied only when approved. If the note was edited after the
 change, only the change is taken back and the later edits stay; if the later edits overlap it, the
 undo is refused rather than overwriting them. An undo is itself in the history and can be undone.
+Should `history.json` be damaged, by a crash or a sync, it starts empty again, but what was in it is
+kept beside it in `history-unreadable.json`, and a notice says so. The same holds for the changes
+waiting for your review (`pending.json`).
 
 **Nothing half-written.** A write is one whole note or nothing. If you press Stop while a diff is
 open, approving it afterwards writes nothing. If the note changed while the diff was open (you
@@ -641,18 +645,27 @@ and the answer to a mistyped command say is read by the model with your next mes
 message still counts as the first question of the chat (see *Search before the first reply*). The header has a **Copy conversation** button that copies the whole chat,
 including tool calls and results, as markdown. The footer shows index and gist status and the
 context used by the last model call. The chat is saved and restored when you reopen the panel or
-restart Obsidian.
+restart Obsidian. So is what you typed and did not send yet: it stands in the message box again, with
+the messages that were still waiting for a reply to end. (Pictures you put there are in your vault,
+but have to be added to the message again.)
 
 **Past chats.** **New chat** puts the chat you leave into a list, which the button with the clock
 opens (also `/chats` and the command *Open a past chat*). It has the newest first, with the first
 thing you asked as the title, and a filter that looks at what you asked in the whole chat. Opening
 one shows it as it was, with its cards and Undo buttons, and your next message goes on with it; the
-chat that was on screen joins the list. A long chat that outgrew what the model can read has lost
-its beginning, here as on screen. While a reply is being written no other chat is opened. A chat
+chat that was on screen joins the list. While a reply is being written no other chat is opened. A chat
 without a message of yours (only `/help` or `/find`) is not kept. The last 100 are kept; *Settings →
 Past chats to keep* offers none, 20, 100 or 500. Each can be deleted from the list, or all at once,
 after a second click. They are files in the plugin's folder in your vault, so whatever syncs or
 backs up that folder has them too.
+
+**A long chat.** When a chat outgrows what the model can read at once (*Settings → Context window*),
+the model no longer gets its beginning. You keep it: it stays on screen, in the saved chat, in **Copy
+conversation** and in the list of past chats. A thin line in the chat, *The model no longer reads what
+is above this line*, shows from where on it does. To ask about something above the line, name it again
+or start a new chat with the note. Only when the part above the line comes to more than about a million
+characters is it cut: first the text of the notes that were attached and read, which are still in your
+vault, and after that the oldest questions with their answers.
 
 **While a reply is written.** The footer says what the turn is doing: *Loading the model…* (when
 Ollama does not have it in memory yet), *Reading about 11k tokens…*, *Thinking…* or *Writing… about

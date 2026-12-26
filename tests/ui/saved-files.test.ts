@@ -6,7 +6,8 @@ import { PLUGIN_DIR, change, control, settle, startPlugin, stopPlugin, until, ty
 /**
  * The files the plugin keeps in its folder. People update from any version, and a file can be cut
  * short by a crash or a sync: each file as older versions wrote it still works, and a broken one
- * costs what was in it, never the plugin. When a format changes, add the old form here.
+ * costs what was in it, never the plugin. Of the settings, the change history and the changes that
+ * wait for a review a copy is kept then. When a format changes, add the old form here.
  */
 
 afterEach(stopPlugin);
@@ -335,7 +336,7 @@ describe("the settings file is held by another program when Obsidian starts", ()
 });
 
 describe("a file that is broken", () => {
-	const FILES = ["chat.json", "history.json", "pending.json", "gists.json", "garden-memory.json", "image-cache.json", "index.json", "chats/index.json"];
+	const FILES = ["chat.json", "draft.txt", "history.json", "pending.json", "gists.json", "garden-memory.json", "image-cache.json", "index.json", "chats/index.json"];
 	const BROKEN = ["", "{", "null", "[]", "{}", "[null]", "7", '"x"', '{"version":1}', '{"version":2,"shards":32}', '{"messages":[null]}', '{"messages":[{}]}', '{"files":null,"version":1,"model":"nomic-embed-text"}', '{"entries":null}'];
 
 	it.each(FILES)("%s: the plugin starts, answers, and undoes", async (file) => {
@@ -402,6 +403,37 @@ describe("a file that is broken", () => {
 		const fresh = await startPlugin({ data: null });
 		expect(fresh.notices.join()).not.toContain("could not be read");
 		expect(fresh.app.hidden.has(f("data-unreadable.json"))).toBe(false);
+	});
+
+	it.each([
+		{ file: "history.json", said: "notice.historyUnreadable" as const, change: (p: Started): unknown => p.plugin.undo.push({ tool: "edit_note", path: NOTE, before: "", after: "alpha\n", time: 1, turn: 0 }) },
+		{ file: "pending.json", said: "notice.pendingUnreadable" as const, change: (p: Started): unknown => p.plugin.pending.add("daily", [{ tool: "edit_note", path: NOTE, before: "alpha\n", after: "beta\n" }]) },
+	])("$file that is no list is copied aside, once, before it is written over, and that is said", async ({ file, said, change }) => {
+		const [path, copy, second] = [f(file), f(file.replace(".", "-unreadable.")), f(file.replace(".", "-unreadable-2."))];
+		const cut = '[{"id":1,"path":"Ideas/Plan.md","before":"what I wrote';
+		const p = await startPlugin({ notes: { [NOTE]: "alpha\n" }, files: { [path]: cut } });
+		expect(p.notices).toEqual([t(said, { file: copy })]);
+		expect([p.app.hidden.get(path), p.app.hidden.get(copy)]).toEqual([cut, cut]);
+		change(p);
+		await until("the new list", () => p.app.hidden.get(path) !== cut);
+		expect(p.stored(file)).toHaveLength(1);
+		expect([p.app.hidden.get(copy), p.app.hidden.has(second)]).toEqual([cut, false]);
+		// The next start has a list to read, and nothing to say.
+		const next = await startPlugin({ notes: { [NOTE]: "alpha\n" }, files: Object.fromEntries(p.app.hidden) });
+		expect(next.notices.filter((n) => /could not be read/.test(n))).toEqual([]);
+		expect(file === "history.json" ? next.plugin.undo.size : next.plugin.pending.size).toBe(1);
+		// Started twice with the same broken file: one copy, said once. With another one: the first copy stays.
+		const same = await startPlugin({ files: { [path]: cut, [copy]: cut } });
+		expect([same.notices, same.app.hidden.has(second)]).toEqual([[], false]);
+		const other = await startPlugin({ files: { [path]: "{", [copy]: cut } });
+		expect([other.notices, other.app.hidden.get(copy), other.app.hidden.get(second)]).toEqual([[t(said, { file: second })], cut, "{"]);
+	});
+
+	it("a list that is missing, empty or nothing but zeros after a power cut has nothing to copy, and nothing is said", async () => {
+		for (const text of [undefined, "", " \n", "\0\0\0\0", "[]"]) {
+			const p = await startPlugin({ files: text === undefined ? {} : { [f("history.json")]: text, [f("pending.json")]: text } });
+			expect([p.notices, [...p.app.hidden.keys()].filter((k) => k.includes("unreadable"))]).toEqual([[], []]);
+		}
 	});
 
 	it("excluded folders that say no folder at all are not passed over in silence", async () => {

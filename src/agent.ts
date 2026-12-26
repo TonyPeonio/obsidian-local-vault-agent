@@ -16,6 +16,7 @@ import { INVALID_ARGUMENTS } from "./types";
 import { ATTACHED_OPENING, attachedInFull } from "./mentions";
 import { namesOpenFile, namesOpenNote, withoutNoteNames } from "./open-note";
 import { hasReadableText } from "./readable";
+import { keepEarlier } from "./earlier";
 import { safeMarkdown } from "./safe-markdown";
 import type { UndoStack } from "./undo";
 import type {
@@ -810,6 +811,10 @@ export interface Conversation {
 	/** Identifies the chat in the change history, so "undo this message" never reaches another chat's changes. */
 	id?: string;
 	messages: ChatMessage[];
+	/** The beginning of the chat, cut from `messages` to fit the model's window: kept for the person (see earlier.ts) and never sent. */
+	earlier?: ChatMessage[];
+	/** Set when the last question was taken out to be asked in another form: where it stood, and the number of the changes it made. Asked again there, they are changes of the same message. */
+	again?: { at: number; turn: number };
 	/** Set when the user picks "approve all" for this chat. */
 	approveAll: boolean;
 	/**
@@ -1234,8 +1239,13 @@ export class Agent {
 				throw new ContextTooSmallError(cfg.model, cfg.numCtx, needed ?? HISTORY_CTX_CAP);
 			}
 		}
-		compactHistory(conversation.messages, cfg.numCtx);
-		const turn = conversation.messages.length;
+		/** The model gets no more of these, but the chat still has them. */
+		const onCut = (cut: ChatMessage[]) => keepEarlier((conversation.earlier ??= []), cut);
+		const again = conversation.again?.at === conversation.messages.length ? conversation.again.turn : undefined;
+		delete conversation.again;
+		compactHistory(conversation.messages, cfg.numCtx, onCut);
+		/** The number the changes of this message are recorded under, for "undo every change from the last message". */
+		const turn = again ?? this.deps.undo?.nextTurn(conversation.id, conversation.messages.length) ?? 0;
 		/**
 		 * Nothing was asked in this conversation yet. A `/find` before the first question is not a
 		 * turn, and neither is what the plugin said about itself (`/help`, the answer to a mistyped
@@ -1450,7 +1460,7 @@ export class Agent {
 				const header = /^# (.+)$/m.exec(m.content);
 				if (m.tool_name === "read_note" && header) ctx.readLog?.delete(header[1].trim());
 				if (m.cacheKey) callCache.delete(m.cacheKey);
-			});
+			}, onCut);
 			// Without what the chat only shows (a `/find` and its cards): that is not the model's to read.
 			const history = conversation.messages.filter((m) => !m.aside);
 			const short = quick;
@@ -1739,7 +1749,7 @@ export class Agent {
 		// Ran out of iterations (or was stopped for repeating itself): ask the model to wrap up.
 		if (signal?.aborted) return;
 		callbacks.onAssistantStart?.();
-		fitHistory(conversation.messages, turnBudget(cfg.numCtx, fixedChars, this.charsPerToken));
+		fitHistory(conversation.messages, turnBudget(cfg.numCtx, fixedChars, this.charsPerToken), undefined, onCut);
 		const wrapUp: ChatMessage = {
 			role: "user",
 			content: wrapUpText ?? "You have used the maximum number of tool calls for this turn. Answer now with what you have found so far, and say what is still missing.",
@@ -1975,13 +1985,20 @@ export class ContextTooSmallError extends OllamaError {
  * useful again), and the oldest turns go when the conversation is over budget. Tool results of
  * earlier turns are kept as they are while there is room, so a follow-up question can be answered
  * from what is already in the conversation and the next request starts with what Ollama has
- * already read; `fitHistory` shortens them when the window fills.
+ * already read; `fitHistory` shortens them when the window fills. `onCut` is given what goes.
  */
-export function compactHistory(messages: ChatMessage[], numCtx: number): void {
+export function compactHistory(messages: ChatMessage[], numCtx: number, onCut?: (cut: ChatMessage[]) => void): void {
 	const budget = historyBudget(numCtx);
 	for (const m of messages) if (m.role === "assistant" && m.thinking) delete m.thinking;
-	fitHistory(messages, budget);
-	while (messages.length && messages[0].role !== "user") messages.shift();
+	fitHistory(messages, budget, undefined, onCut);
+	beginWithUser(messages, onCut);
+}
+
+/** Never start with a tool message; the model has no call to attach it to. */
+function beginWithUser(messages: ChatMessage[], onCut?: (cut: ChatMessage[]) => void): void {
+	const first = messages.findIndex((m) => m.role === "user");
+	const cut = messages.splice(0, first < 0 ? messages.length : first);
+	if (cut.length > 0) onCut?.(cut);
 }
 
 /** Over budget, the conversation is cut to this share of the budget, not to just under it. */
@@ -1992,9 +2009,10 @@ const LOW_WATER = 0.75;
  * Tool results of earlier turns are shortened first, then whole early turns are dropped, then the
  * current turn's own results are shortened oldest first (the two most recent stay whole). Each
  * time it has to act it cuts down to `LOW_WATER` of the budget: the requests that follow then only
- * append to what Ollama has cached, until the budget is reached again.
+ * append to what Ollama has cached, until the budget is reached again. `onCut` is given the turns
+ * that go, oldest first.
  */
-export function fitHistory(messages: ChatMessage[], budget: number, onShortened?: (m: ChatMessage) => void): boolean {
+export function fitHistory(messages: ChatMessage[], budget: number, onShortened?: (m: ChatMessage) => void, onCut?: (cut: ChatMessage[]) => void): boolean {
 	let total = messages.reduce((n, m) => n + messageSize(m), 0);
 	if (total <= budget) return false;
 	const target = budget * LOW_WATER;
@@ -2013,7 +2031,9 @@ export function fitHistory(messages: ChatMessage[], budget: number, onShortened?
 		const first = messages.findIndex(startsTurn);
 		const next = messages.findIndex((m, i) => i > first && startsTurn(m));
 		if (next < 0) break;
-		total -= messages.splice(0, next).reduce((n, m) => n + messageSize(m), 0);
+		const cut = messages.splice(0, next);
+		total -= cut.reduce((n, m) => n + messageSize(m), 0);
+		onCut?.(cut);
 	}
 	// Pass 3: still over inside the current turn (a long multi-note task). Shorten this turn's
 	// tool results oldest first, keeping the two most recent whole, so the system prompt and the
@@ -2029,8 +2049,7 @@ export function fitHistory(messages: ChatMessage[], budget: number, onShortened?
 			onShortened?.(m);
 		}
 	}
-	// Never start with a tool message; the model has no call to attach it to.
-	while (messages.length && messages[0].role !== "user") messages.shift();
+	beginWithUser(messages, onCut);
 	return true;
 }
 

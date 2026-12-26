@@ -44,11 +44,13 @@ What it touches in your vault, and why:
   agent calls `read_image`. **Reads a PDF or text file** when you pick it with `@`, when you ask about "this
   paper" while it is open, or when the agent calls `read_file`. They go to the same server as your
   questions. The agent is told the path of the note or file you have open.
-- Stores the search index, the chat, the chats you left with *New chat* (`chats/`; as many as
+- Stores the search index, the chat, what you typed into the message box and did not send yet
+  (`draft.txt`, gone when you send or delete it), the chats you left with *New chat* (`chats/`; as many as
   *Settings → Past chats to keep* says, and you can delete them), the change history (`history.json`, with the text each change
   replaced), queued scheduled changes (`pending.json`) and image readings (`image-cache.json`) in
-  the plugin's own folder inside your vault's config directory. Whether this device uses the search
-  index is kept by Obsidian on the device, outside the vault.
+  the plugin's own folder inside your vault's config directory. Should the settings, the change history or
+  the queued changes be damaged, a copy of the file (`…-unreadable.json`) stays there until you delete it.
+  Whether this device uses the search index is kept by Obsidian on the device, outside the vault.
 
 Releases are built by GitHub Actions from the committed lockfile and carry
 [artifact attestations](https://docs.github.com/en/actions/security-for-github-actions/using-artifact-attestations/using-artifact-attestations-to-establish-provenance-for-builds),

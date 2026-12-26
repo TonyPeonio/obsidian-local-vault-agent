@@ -311,6 +311,7 @@ const en = {
 	"view.undone": "Undone",
 	"view.timestamp.play": "Play the recording of {note} at {time}",
 	"view.restored": "Restored from the previous session.",
+	"view.unread": "The model no longer reads what is above this line.",
 	"view.queue.hint": "Queued: sent when this reply is finished. Stop clears the queue.",
 	"view.queue.hint.job": "Queued: sent when {job} has finished.",
 	"view.queue.takeBack": "Take back into the message box",
@@ -561,6 +562,8 @@ const en = {
 	// Notices (common)
 	"notice.settingsHeld": "Local Vault Agent has not started yet: another program is holding its settings file ({file}), so it cannot tell which folders you excluded. It starts by itself as soon as the file can be read.",
 	"notice.settingsUnreadable": "This plugin's settings file could not be read, so it starts with the default settings and these excluded folders: {folders}. A copy of the file is in {file}. Check Settings → Local Vault Agent → Excluded folders before you ask anything.",
+	"notice.historyUnreadable": "The change history could not be read, so it starts empty: earlier changes can no longer be undone from here. A copy of the file is in {file}.",
+	"notice.pendingUnreadable": "The changes waiting for your review could not be read, so the list starts empty. A copy of the file is in {file}.",
 	"notice.embedMissing": "{model} is not on the server. Until it is, or another embedding model is set, notes are found by their words only.",
 	"notice.excludedUnreadable": "The excluded folders in this plugin's settings file could not be read. The ones it starts with count now ({folders}): check them under Settings → Local Vault Agent → Excluded folders.",
 	"notice.outsideNote": "This file is not in your vault, so nothing was done with it.",

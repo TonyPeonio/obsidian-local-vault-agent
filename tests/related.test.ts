@@ -791,6 +791,7 @@ describe("in the chat", () => {
 				relatedNotes: async (view: unknown) => {
 					asked.push(view);
 				},
+				undo: new UndoStack(),
 				applyRelatedLinks: async (...args: unknown[]) => {
 					applied.push(args);
 					return "Done.";

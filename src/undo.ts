@@ -3,6 +3,8 @@ import type { ApprovalRequest, ChangeRecord, VaultAccess } from "./types";
 
 /** Records kept in the change history (oldest are dropped first). */
 export const MAX_HISTORY = 300;
+/** ...and the characters they may hold, the texts before and after the changes together: the file is read at the start and written whole after every change. */
+export const MAX_HISTORY_CHARS = 20_000_000;
 
 /**
  * Every approved write is recorded here with the content it replaced, so the user can take a
@@ -14,26 +16,54 @@ export class UndoStack {
 	private changes: ChangeRecord[] = [];
 	private nextId = 1;
 	private listeners = new Set<() => void>();
+	/** The last number given out in each chat (see `nextTurn`): what it was given for may still be about to change its first note. */
+	private given = new Map<string | undefined, number>();
 
-	constructor(private max = MAX_HISTORY) {}
+	constructor(
+		private max = MAX_HISTORY,
+		private maxChars = MAX_HISTORY_CHARS,
+	) {}
+
+	/**
+	 * The number for the changes of a message, or of anything else that is taken back as one: larger
+	 * than every number of the chat so far. The length of the conversation alone is not: it falls when
+	 * the conversation is cut to fit the model's window, and a number that came twice made "undo every
+	 * change from the last message" take back an older message's as well.
+	 */
+	nextTurn(chat: string | undefined, atLeast = 0): number {
+		let turn = Math.max(atLeast, (this.given.get(chat) ?? -1) + 1);
+		for (const c of this.changes) if (c.chat === chat && c.turn >= turn) turn = c.turn + 1;
+		this.given.set(chat, turn);
+		return turn;
+	}
 
 	push(change: Omit<ChangeRecord, "id">): ChangeRecord {
 		const record: ChangeRecord = { ...change, id: this.nextId++ };
 		this.changes.push(record);
-		if (this.changes.length > this.max) this.changes.splice(0, this.changes.length - this.max);
+		this.dropOldest();
 		this.emit();
 		return record;
+	}
+
+	/** Lets go of the oldest changes, each as a whole, while there are too many or they are too large; never of the newest, however large it is. */
+	private dropOldest(): void {
+		let from = this.changes.length - 1;
+		const size = (at: number) => this.changes[at].before.length + this.changes[at].after.length;
+		for (let left = this.maxChars; from >= 0; from--) {
+			left -= size(from);
+			if (this.changes.length - from > this.max || (left < 0 && from < this.changes.length - 1)) break;
+		}
+		if (from >= 0) this.changes.splice(0, from + 1);
 	}
 
 	/** Replaces the history with saved records (from `toJSON`). */
 	load(records: unknown): void {
 		if (!Array.isArray(records)) return;
-		this.changes = records
-			.filter((r): r is ChangeRecord => {
-				const c = r as Partial<ChangeRecord> | null;
-				return !!c && typeof c.id === "number" && typeof c.path === "string" && typeof c.before === "string" && typeof c.after === "string";
-			})
-			.slice(-this.max);
+		this.changes = records.filter((r): r is ChangeRecord => {
+			const c = r as Partial<ChangeRecord> | null;
+			return !!c && typeof c.id === "number" && typeof c.path === "string" && typeof c.before === "string" && typeof c.after === "string";
+		});
+		this.dropOldest();
 		this.nextId = this.changes.reduce((m, c) => Math.max(m, c.id), 0) + 1;
 		this.emit();
 	}

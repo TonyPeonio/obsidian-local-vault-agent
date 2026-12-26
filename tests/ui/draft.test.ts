@@ -1,0 +1,127 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { t } from "../../src/i18n";
+import { VIEW_TYPE } from "../../src/view";
+import { PLUGIN_DIR, settle, type Started, startPlugin, stopPlugin, until } from "./app";
+
+/** Text typed into the message box and not sent is there again after the panel was closed, or Obsidian. */
+
+afterEach(stopPlugin);
+
+const NOTE = "Ideas/Plan.md";
+const FILE = `${PLUGIN_DIR}/draft.txt`;
+const notes = { [NOTE]: "alpha\n" };
+
+/** Quits Obsidian (which tells the plugins, and closes no panel) and starts it again over the same files. */
+async function restart(p: Started): Promise<Started> {
+	const tasks: Promise<unknown>[] = [];
+	p.app.workspace.trigger("quit", { addPromise: (task: Promise<unknown>) => void tasks.push(task) });
+	await Promise.all(tasks);
+	const again = await startPlugin({ notes, files: Object.fromEntries(p.app.hidden) });
+	await again.chat();
+	return again;
+}
+/** Closes the panel, as its X does, and opens it again. */
+async function reopen(p: Started): Promise<void> {
+	await p.app.close();
+	expect(p.app.workspace.getLeavesOfType(VIEW_TYPE)).toHaveLength(0);
+	await p.chat();
+}
+async function asked(): Promise<Started> {
+	const p = await startPlugin({ notes, settings: { preSearch: false } });
+	p.server.replies = [{ content: "The first letter." }];
+	await p.ask("What is alpha?");
+	await p.answered();
+	return p;
+}
+
+describe("text that was typed and not sent", () => {
+	it("is in the message box when the panel is opened again, and after a restart, with the chat it was typed in", async () => {
+		const p = await asked();
+		p.type("And what did I write about\nbeta?");
+		await reopen(p);
+		expect(p.input.value).toBe("And what did I write about\nbeta?");
+		await settle(600);
+		const again = await restart(p);
+		expect(again.input.value).toBe("And what did I write about\nbeta?");
+		expect(again.bubbles).toEqual(["What is alpha?", "The first letter."]);
+		// Sent, it is gone for good.
+		again.server.replies = [{ content: "Nothing yet." }];
+		again.key("Enter");
+		await again.answered();
+		expect(again.server.chats[0].messages.at(-1).content).toContain("And what did I write about\nbeta?");
+		const last = await restart(again);
+		expect([last.input.value, last.app.hidden.has(FILE)]).toEqual(["", false]);
+	});
+
+	it("is there without a saved chat too, and stays when a new chat is begun", async () => {
+		const p = await startPlugin({ notes });
+		await p.chat();
+		p.type("My first question");
+		const again = await restart(p);
+		expect([again.input.value, again.bubbles]).toEqual(["My first question", []]);
+		await again.click(t("view.newChat"));
+		expect((await restart(again)).input.value).toBe("My first question");
+	});
+
+	it("is on the disk when another window is turned to, though Obsidian then ends without a word", async () => {
+		const p = await startPlugin({ notes });
+		await p.chat();
+		p.type("My first question");
+		expect(p.app.hidden.has(FILE)).toBe(false);
+		p.input.dispatchEvent(new Event("blur"));
+		await until("the file", () => p.app.hidden.get(FILE) === "My first question");
+	});
+
+	it("comes after what a command puts into the box of a panel it opens", async () => {
+		const p = await startPlugin({ notes, files: { [FILE]: "is the second step right?" } });
+		p.app.open(NOTE, "alpha");
+		p.run("ask-about-selection");
+		await until("the text", () => p.input?.value.includes("alpha"));
+		expect(p.input.value).toBe('About this selected text:\n"""\nalpha\n"""\n\nis the second step right?');
+	});
+
+	it("is kept with the messages that wait for the running reply, in their order", async () => {
+		const p = await asked();
+		p.server.replies = [{ content: "A long answer that does not end.", wait: new Promise(() => {}) }];
+		await p.ask("Tell me more");
+		await until("the turn", () => p.running);
+		p.type("First of all, why?");
+		p.key("Enter");
+		p.type("Then how?");
+		p.key("Enter");
+		p.type("And also");
+		await until("two to wait", () => p.panel.querySelectorAll(".lva-queued").length === 2);
+		expect((await restart(p)).input.value).toBe("First of all, why?\n\nThen how?\n\nAnd also");
+	});
+
+	it("a message that waited and was sent is not in the box again", async () => {
+		const p = await asked();
+		let go = () => {};
+		p.server.replies = [{ content: "A long answer that ends.", wait: new Promise<void>((r) => (go = r)) }, { content: "Because." }];
+		await p.ask("Tell me more");
+		await until("the turn", () => p.running);
+		p.type("First of all, why?");
+		p.key("Enter");
+		go();
+		await until("the second answer", () => p.bubbles.at(-1) === "Because.");
+		await p.answered();
+		expect((await restart(p)).input.value).toBe("");
+	});
+
+	it("while the last question is being corrected: the correction is kept, and what was typed before it; the question itself is in the chat", async () => {
+		const p = await asked();
+		p.type("Half a thought");
+		await p.click(t("view.edit"));
+		expect(p.input.value).toBe("What is alpha?");
+		await settle(600);
+		expect((await restart(p)).input.value).toBe("Half a thought");
+
+		const q = await asked();
+		q.key("ArrowUp");
+		q.type("What is alpha in the plan?");
+		await settle(600);
+		const again = await restart(q);
+		expect(again.input.value).toBe("What is alpha in the plan?");
+		expect(again.bubbles).toEqual(["What is alpha?", "The first letter."]);
+	});
+});
