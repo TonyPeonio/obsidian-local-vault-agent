@@ -4,8 +4,8 @@ import type { ChatMessage } from "./types";
 /**
  * Quick answers. Before its first word the model reads the plugin's instructions, the list of its
  * tools and the outline of the vault: about ten thousand tokens, of which the question and the
- * passages found for it are less than a tenth. A graphics card reads that in two seconds; a laptop
- * without one needs a minute or more. So when this computer reads slowly and the plugin's own
+ * passages found for it are less than a tenth. A graphics card reads that in two seconds; a computer
+ * without one needs minutes. So when this computer reads slowly and the plugin's own
  * search has found passages close to the question, the model is given only those and the question.
  * When they do not hold the answer it says so with one word, and the turn goes on as it always
  * did, with everything.
@@ -20,8 +20,25 @@ export const NOT_IN_PASSAGES = "NOT_IN_PASSAGES";
 /** A quick answer has to save at least this many seconds; for less, the model gets everything. */
 export const QUICK_GAIN_SECONDS = 10;
 
-/** Tokens a second assumed for a computer without a graphics card of its own, until it was measured. */
-export const ASSUMED_SLOW_READING = 150;
+/** What the whole assistant read for a first question, in tokens: "Quick answers" in docs/benchmarks.md, the column "Tokens read". */
+const FIRST_READING_TOKENS = 11_266;
+
+/**
+ * Tokens a second assumed for a computer without a graphics card of its own, until it was measured.
+ * From docs/benchmarks.md, "Quick answers": without one, with qwen3.5:4b and nothing in memory, the
+ * whole assistant's first word came after 298 s (median of five machines, 227 to 441), which is
+ * 11,266 tokens at about 38 a second. An integrated graphics chip can be several times faster; a wait
+ * shorter than the one announced does no harm, and the first reply puts the real speed in its place.
+ */
+export const ASSUMED_SLOW_READING = 40;
+
+/** From this many seconds before the first word on, it is said before a person starts, not only while they wait. */
+const LONG_WAIT_SECONDS = 180;
+
+/** Whether the first question that needs the whole assistant takes several minutes at this speed. False when it is not known. */
+export function firstReadingTakesMinutes(tokensPerSecond: number | undefined): boolean {
+	return tokensPerSecond !== undefined && tokensPerSecond > 0 && FIRST_READING_TOKENS / tokensPerSecond >= LONG_WAIT_SECONDS;
+}
 
 /** Fewer newly read tokens than this say nothing about the speed. */
 const MIN_MEASURED_TOKENS = 200;

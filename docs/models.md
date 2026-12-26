@@ -37,6 +37,11 @@ card it takes the card's memory:
 | No graphics card of its own, or a smaller one | `qwen3.5:4b`, slowly | 3.3 GB |
 | Nothing it knows | `qwen3.5:4b`, and it says that it does not know | 3.3 GB |
 
+*Slowly* means minutes at first. On test machines without a graphics card, the first words of the
+whole assistant, which summaries, lists and changes need, came after 4 to 7 minutes when the model
+had just been loaded; an answer from the passages found began after 21 to 34 seconds. The checklist
+says so too when everything is there. More under *If it feels slow* in [Settings](settings.md).
+
 It can be wrong, and the list beside it changes it with one click: a laptop with two graphics
 chips may draw Obsidian on the slower one, a card sold with two memory sizes counts as the smaller,
 and the table of cards is from their specifications, not from measurements. When the server is

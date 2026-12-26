@@ -24,6 +24,14 @@
   of them while the machine was short of memory; 183 to 267 s in five runs of slightly
   earlier code on a quiet machine, see [Benchmarks](benchmarks.md)), and a plain question about
   the notes took one to seven seconds in the closing runs.
+- **Without any graphics card that Ollama can use** — the processor reads, and that takes minutes.
+  On GitHub's machines without one, with `qwen3.5:4b`, the first words of a first question came
+  after 4 to 7 minutes when the whole assistant answered, and after 21 to 34 seconds as a quick
+  answer (see [Benchmarks](benchmarks.md)). Summaries, lists and changes always need the whole
+  assistant. So on such a computer the setup checklist says this when everything is there, a line
+  under two of the first questions in the empty chat does, and until the plugin has measured how
+  fast the model reads it assumes 40 tokens a second, the speed of that test, for the time it names
+  under the message box.
 - **On a laptop without a discrete GPU** — measured on a Ryzen 7940HS with its integrated Radeon
   780M: `qwen3.5:9b` reads a prompt at about 170 tokens a second and writes about 6.5. The system
   prompt, outline and tool list are about 8,000 tokens, so the first message after the model loads
@@ -80,7 +88,7 @@
   until then.
 - **Get the model ready while you type** — on by default. Focusing the chat box loads the model
   and has it read its instructions and the vault outline, so the first message does not wait
-  for that. It uses the GPU as soon as you click into the box, at most once in four minutes.
+  for that (a few seconds with a graphics card, minutes without one). It uses the GPU as soon as you click into the box, at most once in four minutes.
   Turn it off if you often open the chat without sending anything.
 - **Folder of your prompts** — `Prompts` by default. Every note in it becomes a command of the chat
   and of the command palette ([Your own prompts](guide.md#usage)); *Make examples* writes three to

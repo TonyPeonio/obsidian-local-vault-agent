@@ -60,7 +60,7 @@ import { buildReport, chatTranscript, reportTitle, surveyUrl, withoutModelText, 
 import { SAMPLE_FOLDER, sampleNotes } from "./sample";
 import { findServers, type FoundServer } from "./find-servers";
 import { describeMachine, guessMachine, isThisComputer, readRenderer, type MachineGuess } from "./hardware";
-import { ASSUMED_SLOW_READING, learnReadSpeed } from "./quick";
+import { ASSUMED_SLOW_READING, firstReadingTakesMinutes, learnReadSpeed } from "./quick";
 import { bestInstalled, checksServerAtStartup, evaluateSetup, isEmbedding, serverProblem, type MachineTier } from "./setup";
 import { starters, type Starter } from "./starters";
 import { editSelectionPrompt, processDailyNotesPrompt, reformatPrompt, summarizePrompt } from "./prompts";
@@ -1722,6 +1722,11 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		return machine.known && machine.tier === "cpu" ? ASSUMED_SLOW_READING : undefined;
 	}
 
+	/** Whether what the whole assistant answers takes several minutes here until its first word, the first time. */
+	startsSlowly(): boolean {
+		return firstReadingTakesMinutes(this.readSpeed());
+	}
+
 	private learnReadSpeed(tokensPerSecond: number): void {
 		const known = this.settings.readSpeed;
 		const now = learnReadSpeed(known, { model: this.settings.model, where: this.whereModelRuns(), tokensPerSecond });
@@ -1757,6 +1762,8 @@ export default class LocalVaultAgentPlugin extends Plugin {
 				return evaluateSetup({ provider: this.settings.provider, models, serverError, chatModel: this.settings.model, embeddingModel: this.settings.embeddingModel, semanticSearch: this.settings.semanticSearch, index: { ...this.index.status(), outdated: this.index.outdated }, notes: this.vault.listNotes().length, tier, found, mobile: Platform.isMobile, remote: !isThisComputer(this.client.baseUrl), slow: this.settings });
 			},
 			slowMachine: (apply) => (apply ? this.setUpForSlowMachine() : this.putBackSlowMachine()),
+			// For the machine that is picked: it may be another one than was seen. A speed that was measured counts for more.
+			slowStart: (tier) => tier === "cpu" && firstReadingTakesMinutes(this.readSpeed() ?? ASSUMED_SLOW_READING),
 			useServer: (server) => this.useServer(server),
 			checkVault: () => void this.suggestImprovements(),
 			findPassage: () => void this.activateView().then((view) => view?.runSlash("find")),

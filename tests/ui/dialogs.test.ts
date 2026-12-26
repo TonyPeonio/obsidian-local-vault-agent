@@ -192,6 +192,7 @@ describe("the setup checklist", () => {
 			openSettings: () => void calls.push("settings"),
 			trySample: note("sample"),
 			slowMachine: async (apply) => (calls.push(`slow ${apply}`), ["Outline: full → short"]),
+			slowStart: () => false,
 			initialTier: "8",
 			machineNote: "Seen: a laptop",
 			useServer: async (s) => void calls.push(`server ${s.name}`),
@@ -273,6 +274,17 @@ describe("the setup checklist", () => {
 		(await until("the button", () => Array.from(el(m).querySelectorAll("button")).find((b) => b.textContent === t("setup.slow")))).click();
 		await until("the result", () => text(m).includes("Outline: full → short"));
 		expect(calls).toEqual(["slow true"]);
+	});
+
+	it("says how long the first answers take once all is there, for a machine without a graphics card only", async () => {
+		const { m } = make(OK, { slowStart: (tier) => tier === "cpu" });
+		await until("the list", () => text(m).includes(t("setup.done")));
+		expect(text(m)).not.toContain(t("slow.ready"));
+		change(control(el(m), t("setup.recommend")), "cpu");
+		await until("the sentence", () => text(m).includes(t("slow.ready")));
+		const { m: other } = make([{ ...OK[0], state: "missing" }], { slowStart: () => true });
+		await until("the list", () => text(other).includes(t("setup.noModel")));
+		expect(text(other)).not.toContain(t("slow.ready"));
 	});
 
 	it("asks about the machine that was picked", async () => {

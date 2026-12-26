@@ -26,7 +26,9 @@ Things to try:
 
 **The first screen.** An empty chat offers questions made from your vault: the subject most of
 your notes link to, the note you last worked on, and your open tasks. They come from names, dates
-and link counts Obsidian already has; no note is read and no model is asked to make them. Below
+and link counts Obsidian already has; no note is read and no model is asked to make them. On a
+computer that reads slowly, a line under the last two says that they take several minutes the first
+time. Below
 them stands what needs no model at all: *Check my vault* and *Find a passage in my notes*. A
 message that fails because there is no server or no model leads to the setup checklist.
 
@@ -308,7 +310,8 @@ happens by itself, and the chat says so.
 
 It is decided by the wait. The plugin learns from Ollama's own figures how many tokens a second your
 model reads on this computer, and gives a quick answer only when that saves ten seconds or more.
-Until it has measured, a computer known to have no graphics card of its own counts as slow. Once the
+Until it has measured, a computer known to have no graphics card of its own counts as slow (40 tokens
+a second, as measured on machines without one). Once the
 model has read everything (*Get the model ready while you type*), the whole assistant answers just as
 fast, so it does. Lists, comparisons, summaries, "the latest …" and every request to change
 something always go to the whole assistant. With a server that sends no figures (LM Studio, Jan,

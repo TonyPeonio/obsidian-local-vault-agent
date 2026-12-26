@@ -656,6 +656,13 @@ button.lva-said-play:hover {
 	border: 1px solid var(--interactive-accent);
 	color: var(--text-normal);
 }
+/* A question that takes minutes on this computer, with that said under it */
+.lva-starter-slow {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 2px;
+}
 
 /* Option dialogs (Process my daily notes, Edit selection, speed test) */
 .lva-options-modal .lva-modal-help {

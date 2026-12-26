@@ -116,6 +116,8 @@ export interface SetupActions {
 	trySample(): Promise<void>;
 	/** "Set up for a slow machine" (true) or "Put it back" (false); resolves to what it changed, one line each. */
 	slowMachine(apply: boolean): Promise<string[]>;
+	/** Whether the first answers on such a machine take minutes, which is said once everything is there. */
+	slowStart(tier: MachineTier): boolean;
 	initialTier: MachineTier;
 	/** One line under "Which model fits your machine?": what was seen, or that another computer runs the model. */
 	machineNote: string;
@@ -259,7 +261,10 @@ export class SetupModal extends Modal {
 			row.createEl("button", { text: t("setup.noModel.garden") }).addEventListener("click", leave(() => this.actions.checkVault()));
 			row.createEl("button", { text: t("setup.noModel.find") }).addEventListener("click", leave(() => this.actions.findPassage()));
 		}
-		if (setupComplete(steps)) this.listEl.createDiv({ cls: "lva-setup-done", text: t("setup.done") });
+		if (setupComplete(steps)) {
+			this.listEl.createDiv({ cls: "lva-setup-done", text: t("setup.done") });
+			if (this.actions.slowStart(this.tier)) this.listEl.createDiv({ cls: "lva-setup-detail", text: t("slow.ready") });
+		}
 		if (this.slowResult.length > 0) {
 			const result = this.listEl.createDiv({ cls: "lva-setup-slow-result" });
 			for (const line of this.slowResult) result.createDiv({ cls: "lva-setup-detail", text: line });

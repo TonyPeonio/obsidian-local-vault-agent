@@ -3,6 +3,7 @@ import { Agent, newConversation, type AgentConfig } from "../src/agent";
 import {
 	ASSUMED_SLOW_READING,
 	bestLast,
+	firstReadingTakesMinutes,
 	fitsQuickAnswer,
 	keepAliveMs,
 	lastExchange,
@@ -398,6 +399,19 @@ describe("the line that says how long it takes", () => {
 		p.stepStart();
 		expect(p.phase(10)).toEqual({ kind: "reading", tokens: 9000 });
 		expect([formatEstimate(6), formatEstimate(43), formatEstimate(72), formatEstimate(181)]).toEqual(["5 s", "45 s", "1 min 10 s", "3 min"]);
+	});
+
+	it("a computer without a graphics card that was not measured yet is told minutes, not one", () => {
+		const p = new TurnProgress(0, { loaded: true });
+		p.stepStart();
+		p.reading(11_000, 11_000 / ASSUMED_SLOW_READING);
+		expect(phaseText(p.phase(10))).toBe("Reading about 11k tokens, about 4 min 40 s here…");
+	});
+
+	it("before anything is asked it is said only where the first reading takes several minutes", () => {
+		expect([ASSUMED_SLOW_READING, 25, 60].map(firstReadingTakesMinutes)).toEqual([true, true, true]);
+		// The laptop of docs/settings.md, whose graphics chip reads 170 tokens a second; a graphics card; a speed that is not known.
+		expect([170, 4500, 0, undefined].map(firstReadingTakesMinutes)).toEqual([false, false, false, false]);
 	});
 
 	it("a quick answer says nothing about how full the conversation is", () => {

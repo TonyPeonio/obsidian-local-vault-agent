@@ -473,7 +473,11 @@ export class AgentView extends ItemView {
 			const text = s.kind === "topic" ? t("view.starter.topic", { name: s.name }) : s.kind === "recent" ? t("view.starter.recent", { name: s.name }) : t("view.starter.tasks");
 			// "Summarize" names the note by its path: two notes may share a name, and the linked one is attached.
 			const message = s.kind === "recent" ? summarizeRequest(s.path, s.name) : text;
-			const chip = list.createEl("button", { cls: "lva-chip lva-starter", text });
+			// These two are answered by the whole assistant, never from a few passages: whoever clicks one on a slow computer knows it before.
+			const slow = s.kind !== "topic" && this.plugin.startsSlowly();
+			const box = slow ? list.createDiv({ cls: "lva-starter-slow" }) : list;
+			const chip = box.createEl("button", { cls: "lva-chip lva-starter", text });
+			if (slow) box.createDiv({ cls: "lva-welcome-hint", text: t("slow.starter") });
 			chip.addEventListener("click", () => {
 				if (!this.running) void this.send(message);
 			});

@@ -1,12 +1,14 @@
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { looksLikeVaultQuestion } from "../src/agent";
+import { t } from "../src/i18n";
 import LocalVaultAgentPlugin from "../src/main";
+import { ASSUMED_SLOW_READING } from "../src/quick";
 import { DEFAULT_SETTINGS } from "../src/settings";
 import { bare } from "./fakes";
 
 /**
- * Three numbers the documentation (docs/, until 0.13.0 the README) and the release notes state. Each test fails when the code's number
+ * Numbers the documentation (docs/, until 0.13.0 the README) and the release notes state. Each test fails when the code's number
  * changes, and names the sentence that then has to change with it.
  */
 
@@ -78,6 +80,38 @@ describe("the warm-up runs at most once in four minutes", () => {
 	it("is what the documentation and the release notes say", () => {
 		expect(settings).toContain("at most once in four minutes");
 		expect(notes).toContain("at most once in four minutes");
+	});
+});
+
+describe("the wait without a graphics card", () => {
+	const benchmarks = readFileSync("docs/benchmarks.md", "utf8");
+	/** The numbers of a row of the table "Quick answers (0.15.0)". */
+	const row = (start: string) => {
+		const line = benchmarks.split(/\r?\n/).find((l) => l.startsWith(`| ${start}`));
+		if (!line) throw new Error(`docs/benchmarks.md has no row "${start}" any more`);
+		return Array.from(line.slice(start.length).matchAll(/\d+(?:[.,]\d+)?/g), (m) => Number(m[0].replace(",", "")));
+	};
+	const [, wholeMedian] = row("First word of a first question, nothing in memory, median of five machines");
+	const [quickLeast, quickMost, wholeLeast, wholeMost] = row("The same, range");
+	const tokens = row("The whole assistant |").at(-1)!;
+
+	it("that is assumed before a speed was measured is the one of the benchmark", () => {
+		expect([wholeMedian, wholeLeast, wholeMost, tokens]).toEqual([298.1, 226.7, 441.1, 11_266]);
+		expect(ASSUMED_SLOW_READING).toBeGreaterThan(tokens / wholeMost);
+		expect(ASSUMED_SLOW_READING).toBeLessThan(tokens / wholeLeast);
+		expect(Math.abs(tokens / ASSUMED_SLOW_READING - wholeMedian)).toBeLessThan(30);
+	});
+
+	it("is what the setting, the checklist and the documentation say", () => {
+		const minutes = `${Math.round(wholeLeast / 60)} to ${Math.round(wholeMost / 60)} minutes`;
+		// To the nearest five seconds.
+		const seconds = `${Math.round(quickLeast / 5) * 5} to ${Math.round(quickMost / 5) * 5} seconds`;
+		expect([minutes, seconds]).toEqual(["4 to 7 minutes", "20 to 35 seconds"]);
+		expect(t("set.warmUp.desc")).toContain(minutes);
+		expect(t("slow.ready")).toContain(minutes);
+		expect(t("slow.ready")).toContain(seconds);
+		for (const file of ["docs/settings.md", "docs/models.md"]) expect(readFileSync(file, "utf8").replace(/\s+/g, " "), file).toContain(minutes);
+		expect(readFileSync("docs/guide.md", "utf8").replace(/\s+/g, " ")).toContain(`took ${Math.round(quickLeast)} to ${Math.round(quickMost)} seconds instead of ${Math.round(wholeLeast)} to ${Math.round(wholeMost)}`);
 	});
 });
 
