@@ -427,6 +427,11 @@ button.lva-said-play:hover {
 	width: min(900px, 95vw);
 }
 
+.lva-approval-risks ul {
+	margin: 4px 0 0;
+	padding-inline-start: 20px;
+}
+
 .lva-approval-caution {
 	padding: 8px 10px;
 	margin-bottom: 8px;

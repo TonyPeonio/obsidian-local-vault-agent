@@ -210,6 +210,17 @@ describe("under an answer", () => {
 		expect(copied).toEqual(["**Bold** words."]);
 		await p.click(t("view.insert"));
 		expect(p.app.text(NOTE)).toBe("**Bold** words. beta\n");
+		expect(p.notices.at(-1)).toBe(t("notice.insert.done", { note: "Plan" }));
+	});
+
+	it("'Insert' shows no diff, so it says when the text does something by itself in a note", async () => {
+		const p = await startPlugin({ notes: { [NOTE]: "alpha beta\n" } });
+		p.app.open(NOTE, "alpha");
+		p.server.replies = [{ content: "```dataviewjs\ndv.pages()\n```" }];
+		await p.ask("Which block lists my notes?");
+		await p.answered();
+		await p.click(t("view.insert"));
+		expect(p.notices.at(-1)).toContain(t("approve.risk.script", { language: "dataviewjs" }));
 	});
 
 	it("'Save as a note' shows the new note as a diff, writes it under a free name and opens it", async () => {
@@ -378,6 +389,23 @@ describe("the bars above the box", () => {
 		await p.click(t("approve.reject"));
 		await p.answered();
 		expect(p.app.text(NOTE)).toBe("alpha\n");
+	});
+
+	it("nor is an answer with a picture from another computer saved as a note without one", async () => {
+		const p = await startPlugin({ settings: { autoApproveEdits: true } });
+		for (const [content, notes] of [["Because of the torque.", 1], ["```dataviewjs\ndv.pages()\n```", 1]] as const) {
+			p.server.replies = [{ content }];
+			await p.ask("Why this motor?");
+			await p.answered();
+			const save = Array.from(p.panel.querySelectorAll<HTMLElement>(`[aria-label="${t("view.saveNote")}"]`)).at(-1)!;
+			save.click();
+			if (content.startsWith("`")) {
+				await p.dialogWith(t("approve.risk.script", { language: "dataviewjs" }));
+				await p.click(t("approve.reject"));
+				await settle(20);
+			} else await until("the note", () => p.app.paths()[0]);
+			expect(p.app.paths()).toHaveLength(notes);
+		}
 	});
 
 	it("a scheduled job that runs is said there, with its Stop button", async () => {

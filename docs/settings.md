@@ -93,7 +93,8 @@
 - **Auto-approve edits** — off by default. Leave it off; use "Approve all in this chat" in the
   dialog when you trust a particular task. With either of them on, a change the model wants
   after a message that only asked a question still opens the diff dialog, with a line saying
-  it was not asked for.
+  it was not asked for. So does one that would put something into a note that loads from
+  another computer or that another plugin would run.
 - **Keep going when the model asks for permission** — on by default. Turn it off if you prefer
   the model to stop and check in with you after each step.
 - **Max tool calls per message** — default 60 (3 to 150). What it limits is the model's steps

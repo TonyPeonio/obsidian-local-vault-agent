@@ -50,6 +50,7 @@ import { cosine } from "./index";
 import { LECTURE_TOOLS, allowedLectures, lectureCompanionApi, type LectureCompanionApi, type LocalVaultAgentApi } from "./lecture-companion";
 import { QuizEngine, sourceBudget } from "./quiz";
 import { localDate } from "./note-lines";
+import { RISKY_WRITE_CAUTION, mayPassUnseen } from "./note-risks";
 import { JOB_NAMES, OverlayVault, PendingQueue, afterRun, dailyNotes, dailyNotesBefore, digestPath, digestPrompt, dueJobs, ensureSources, movedNowhere, movesTo, planPending, recentNotes, renderDigest, reviewOrder, type PendingChange, type JobId, type JobOutcome, type JobRetry } from "./scheduler";
 import { ImageReader, readImage, type VisionData } from "./vision";
 import { ReportModal, SetupModal } from "./help-modals";
@@ -1447,8 +1448,8 @@ export default class LocalVaultAgentPlugin extends Plugin {
 				left.push(`${name(change.path)}: kept, because a note that links to it may not have been changed`);
 				continue;
 			}
-			if (!approveAll) {
-				const modal = new ApprovalModal(this.app, { tool: change.tool, path: change.path, before: change.before, after: change.after, summary: change.summary }, "batch");
+			if (!approveAll || !mayPassUnseen(change)) {
+				const modal = new ApprovalModal(this.app, { tool: change.tool, path: change.path, before: change.before, after: change.after, summary: change.summary, ...(approveAll ? { caution: RISKY_WRITE_CAUTION } : {}) }, "batch");
 				modal.open();
 				const decision = await modal.result;
 				if (decision === "reject") {
@@ -1951,8 +1952,9 @@ export default class LocalVaultAgentPlugin extends Plugin {
 
 	/** Shows the diff, writes on approval, records the change. Returns whether it was written. */
 	async writeWithApproval(req: ApprovalRequest, chat = "plugin", turn = 0): Promise<boolean> {
-		if (!this.settings.autoApproveEdits) {
-			const modal = new ApprovalModal(this.app, req);
+		const unattended = this.settings.autoApproveEdits;
+		if (!unattended || !mayPassUnseen(req)) {
+			const modal = new ApprovalModal(this.app, unattended ? { ...req, caution: RISKY_WRITE_CAUTION } : req);
 			modal.open();
 			if ((await modal.result) === "reject") return false;
 		}
@@ -2368,8 +2370,8 @@ export default class LocalVaultAgentPlugin extends Plugin {
 				else drop(item);
 				continue;
 			}
-			if (!approveAll) {
-				const modal = new ApprovalModal(this.app, { tool: item.tool, path: item.path, before: plan.before, after: plan.after, summary: `${item.summary} (${new Date(item.time).toLocaleString()})` }, "batch");
+			if (!approveAll || !mayPassUnseen({ tool: item.tool, before: plan.before, after: plan.after })) {
+				const modal = new ApprovalModal(this.app, { tool: item.tool, path: item.path, before: plan.before, after: plan.after, summary: `${item.summary} (${new Date(item.time).toLocaleString()})`, ...(approveAll ? { caution: RISKY_WRITE_CAUTION } : {}) }, "batch");
 				modal.open();
 				const decision = await modal.result;
 				if (decision === "reject") {

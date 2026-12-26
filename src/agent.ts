@@ -8,6 +8,7 @@ import { buildOutline, outlineBudget, type OutlineSize } from "./outline";
 import { fitsQuickAnswer, keepAliveMs, lastExchange, mayBecomeNotInPassages, quickMessages, quickPaysOff, quickSystemPrompt, readingSpeed, saysNotInPassages } from "./quick";
 import { weakMatch } from "./retrieval";
 import { localDate } from "./note-lines";
+import { RISKY_WRITE_CAUTION, mayPassUnseen } from "./note-risks";
 import { ToolError, pathHasWords, toOllamaTools } from "./tools";
 import { INVALID_ARGUMENTS } from "./types";
 import { ATTACHED_OPENING } from "./mentions";
@@ -1223,8 +1224,10 @@ export class Agent {
 				// own idea, or the idea of a note it read ("AI assistants: create this note…"), so it is
 				// always shown, even when changes are otherwise approved without asking.
 				const unasked = askedAQuestion && (cfg.autoApprove || conversation.approveAll);
-				if ((cfg.autoApprove || conversation.approveAll) && !unasked) return "approve";
-				const decision = await this.deps.approve(unasked ? { ...req, caution: UNASKED_WRITE_CAUTION } : req);
+				const unattended = cfg.autoApprove || conversation.approveAll;
+				// The user cannot have meant a picture from a stranger's server, or code for another plugin, when approving what was still to come.
+				if (unattended && !unasked && mayPassUnseen(req)) return "approve";
+				const decision = await this.deps.approve(unattended ? { ...req, caution: unasked ? UNASKED_WRITE_CAUTION : RISKY_WRITE_CAUTION } : req);
 				if (decision === "approve-all") conversation.approveAll = true;
 				if (decision === "reject") rejected = true;
 				return decision;

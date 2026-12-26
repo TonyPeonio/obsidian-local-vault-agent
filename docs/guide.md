@@ -89,6 +89,12 @@ empty everything under a heading), `replace_note`, `move_note` (links are update
 vision model is available. It calls
 them in a loop until the task is done, then reports. Every write opens an approval dialog with a
 line diff before touching the vault (Enter approves, Esc rejects; *Approve all in this chat* asks once more before it is granted, and the chat shows a bar with *Turn off* for as long as it is on).
+Above the diff the dialog names what the change would bring into the note that does something by
+itself: a picture, frame or style from another computer, which would be asked for each time the note
+is shown; a block that another plugin runs (`dataviewjs`, `js-engine` and any other language that
+is not only coloured); Dataview's inline `$=`; Templater's `<% … %>`. Only what is *new* is named, and
+nothing is forbidden. Such a change is shown even when all others are approved without asking. *Insert
+at cursor* under an answer has no diff, so it says the same in its notice.
 
 **What it sees on every message.** Besides your question, the model gets an outline of the whole
 vault — every note's folder, name, headings and tags, budgeted to the context window — and, when

@@ -107,9 +107,9 @@ const FOOTNOTE = /^\^[^\s\]]+$/;
 /** "[name]: address", with no more of the address than one can have: a long row of these is read once then, and not from each of them to its end. */
 const ADDRESS_OF_NAME = new RegExp(`\\[((?:[^\\]\\\\[]|\\\\[^])+)\\]:(?=[\\s>]*(<[^>\\n]{0,${LONG}}>\\S{0,${LONG}}|\\S{1,${LONG + 1}}))`, "g");
 
-/** The names of the link definitions ("[name]: address") whose address is not certainly `harmless`. */
-function remoteNames(text: string, harmless: (address: string) => boolean): Set<string> {
-	const out = new Set<string>();
+/** The names of the link definitions ("[name]: address") whose address is not certainly `harmless`, with that address. */
+function remoteNames(text: string, harmless: (address: string) => boolean): Map<string, string> {
+	const out = new Map<string, string>();
 	for (const m of text.matchAll(ADDRESS_OF_NAME)) {
 		// "<>https://…" is that address to Obsidian.
 		const after = m[2].replace(/^<[^>\n]*>/, "");
@@ -120,7 +120,7 @@ function remoteNames(text: string, harmless: (address: string) => boolean): Set<
 			if (!/^[ \t]*(?:[\r\n"'(]|$)/.test(text.slice(end, end + LONG))) continue;
 		}
 		const stays = isNote ? isLocal : harmless;
-		if (!stays(m[2].replace(/^<([^>\n]*)>/, "$1")) || (after && !stays(after))) out.add(sameLabel(m[1]));
+		if (!stays(m[2].replace(/^<([^>\n]*)>/, "$1")) || (after && !stays(after))) out.set(sameLabel(m[1]), after || m[2]);
 	}
 	return out;
 }
@@ -145,7 +145,7 @@ interface Change {
 }
 
 /** What to put in place of the image that starts `text` ("![…"), or null to leave it. `text` ends with its paragraph; `targets`: it has a "](" with an address that is not certainly harmless; `named`: it can have one of the names in `remote`. */
-function image(text: string, remote: Set<string>, targets: boolean, drawn: boolean, named: boolean): Change | null {
+function image(text: string, remote: Map<string, string>, targets: boolean, drawn: boolean, named: boolean): Change | null {
 	// "This matters![^1]" ends with a footnote. (With a bracket, an escape or code in its name it is not certain where that ends.)
 	const ending = /^!\[(\^[^\]\s[\\`<$%]+)\](?![[(])/.exec(text);
 	if (ending) return remote.has(sameLabel(ending[1])) ? { length: 1, by: "! " } : null;
@@ -351,11 +351,15 @@ export function formulaAsWords(formula: string): string {
 /** A tag that makes all lines after it raw HTML, code blocks included, until it is closed. */
 const TAKES_ALL = /^<(?:script|style|pre|textarea|[!?])/i;
 
-/** `drawn`: the text is drawn now, and does not go into a note. `stepwise`: what comes after a tag that takes all is left for the next time, when that tag is words and the code after it is code. */
-function defuseOnce(text: string, drawn: boolean, stepwise: boolean): string {
+/**
+ * `drawn`: the text is drawn now, and does not go into a note. `stepwise`: what comes after a tag that takes all is left for the
+ * next time, when that tag is words and the code after it is code. `found`: nothing is changed, and the address is told of each
+ * thing that would be, "" when it has none that can be read.
+ */
+function defuseOnce(text: string, drawn: boolean, stepwise: boolean, found?: (address: string) => void): string {
 	const code = new Code(text);
 	const remote = remoteNames(text, drawn ? isShownHere : isLocal);
-	const named = Array.from(remote).some((name) => !name.startsWith("^"));
+	const named = Array.from(remote.keys()).some((name) => !name.startsWith("^"));
 	const macros = MACROS.test(text);
 	// (The "$" of a script in a code block begins no formula.)
 	const dollars = RAW_COMMANDS.test(text) ? Array.from(text.matchAll(/\$+/g)).filter((m) => code.kind(m.index) !== "code") : [];
@@ -397,7 +401,10 @@ function defuseOnce(text: string, drawn: boolean, stepwise: boolean): string {
 		else if (m[0] === "<") change = tag(part, text.slice(at, code.nextBlock(at)), (open >= 0 && at > open) || code.mayBeRaw(code.lineAt(at)), text.slice(code.lines[code.lineAt(at)].start, at));
 		else change = command(part, macros);
 		if (change && kind === "doubt") change = m[0] === "![" ? { length: 1, by: "! " } : m[0] === "<" ? SPACED : change;
-		if (!change) {
+		// (In raw HTML a tag can go on after a blank line, and a style reaches to its end.)
+		if (change) found?.(addressOf(m[0] === "<" ? text.slice(at, Math.max(end, code.nextBlock(at))) : part, remote));
+		// (Where only the addresses are wanted, a picture in a tag that would go as a whole is one of them.)
+		if (!change || found) {
 			starts.lastIndex = at + 1;
 			continue;
 		}
@@ -426,6 +433,49 @@ export function forDrawing(text: string): string {
 		now = next;
 	}
 	return commandsAsText(now);
+}
+
+/** The first address in `text` that is not certainly one of this computer, or "". */
+export function addressIn(text: string): string {
+	for (const m of decoded(text).matchAll(/(?:\b(?:https?|ftp|wss?|file):|[\\/]{2})[^\s"'<>()[\]{}]+/gi)) if (!isLocal(m[0])) return m[0];
+	return "";
+}
+
+/** The address from which the picture, tag or formula that starts `part` would load something, or "". */
+function addressOf(part: string, remote: Map<string, string>): string {
+	const far = (address: string | undefined) => (address && !isLocal(address) ? decoded(address.replace(/^<([^>\n]*)>$/, "$1")).trim() : "");
+	if (part.startsWith("![")) {
+		const end = closing(part, 1, LONG);
+		if (end < 0) return addressIn(part.slice(0, LONG));
+		const [alt, rest] = [part.slice(2, end), part.slice(end + 1, end + 3 + LONG)];
+		const given = /^\([\s>]*(<[^<>\n]*>|(?:[^\s()\\]|\\.|\([^\s()]*\))*)/.exec(rest)?.[1];
+		const name = /^\[([^\]]*)\]/.exec(rest)?.[1] || alt;
+		// With a link in its words, "![a [b](c)](https://…)", the address is somewhere behind.
+		return far(given) || far(remote.get(sameLabel(name))) || far(remote.get(sameLabel(alt))) || addressIn(part.slice(0, end + 1));
+	}
+	if (part.startsWith("<")) {
+		const t = parseTag(part.replace("</", "<"));
+		if (t.name === "style") return addressIn(part.slice(t.length, t.length + LONG).split(/<\/style/i)[0]);
+		for (const { name, value } of t.attributes) {
+			if (!value || (name === "href" && (t.name === "a" || t.name === "area"))) continue;
+			if (name === "srcset") return far(decoded(value).split(/[\s,]+/).find((u) => !isLocal(u))) || "";
+			if (/^(?:src|poster|data|background|href|xlink:href)$/.test(name) && far(value)) return far(value);
+			if ((name === "style" || name === "data-callout-icon") && addressIn(value)) return addressIn(value);
+		}
+		return "";
+	}
+	return addressIn(part.slice(0, LONG).split("$")[0]);
+}
+
+/**
+ * The addresses from which a note with this text would load something when it is opened: of pictures, frames, sound, styles.
+ * For a note nothing is taken out (see note-risks.ts), so it is read as it stands, once.
+ */
+export function whatLoads(text: string): string[] {
+	if (!/!\[|<[a-z/!?]/i.test(text) && !RAW_COMMANDS.test(text)) return [];
+	const out: string[] = [];
+	defuseOnce(text.replace(/^\ufeff+/, "").replace(/\r(?!\n)/g, "\n"), false, false, (address) => address && out.push(address));
+	return out;
 }
 
 /** `text` without anything that would load something from the network when it is drawn. */
@@ -462,7 +512,7 @@ export const PLAIN_LANGUAGES = new Set(
 );
 
 /** Whether what follows the marks of a code block names a language that is only coloured. */
-function isPlainLanguage(info: string): boolean {
+export function isPlainLanguage(info: string): boolean {
 	const name = /^([\w+#-]+)(?=$|[ \t]|[{:,(=[][^&\\\f\v]*$)/.exec(info);
 	return !!name && PLAIN_LANGUAGES.has(name[1].toLowerCase());
 }
@@ -545,6 +595,27 @@ export function codeAsText(text: string): string {
 /** The marks of the quotes, items, callouts and footnotes a line begins with, and the space after them: code can be indented behind each. */
 const BOXES = /^(?:[\s>]|[-*+](?=\s)|\d{1,9}[.)](?=\s)|\[!?[^\]\n]*\][-+:]?)*/;
 
+/** The places where a code block with a language can begin: the line, and what stands behind its marks. */
+export function namedBlocks(code: Code): { line: number; at: number; info: string }[] {
+	return code.lines.flatMap((l, n) => {
+		if (code.inBlock(n, true)) return [];
+		const out: { line: number; at: number; info: string }[] = [];
+		// Wherever they stand in the line: after a task's box or the end of a comment they open a block as well.
+		// (Of backticks only the last in a line: after others, those are code within the line.)
+		const lastTick = l.text.lastIndexOf("`");
+		for (const m of l.text.matchAll(/`{3,}|~{3,}/g)) {
+			const end = m.index + m[0].length;
+			if (m[0][0] === "`" && end - 1 !== lastTick) continue;
+			const info = l.text.slice(end).trimStart();
+			if (!info || /^[`~]/.test(info)) continue;
+			// "Put three backticks (```) before the code" opens nothing, nor does "| ``` | a code block |".
+			if (!code.mayOpen(n) && !l.text.includes("%%") && /\S/.test(l.text.slice(BOXES.exec(l.text)![0].length, m.index))) continue;
+			out.push({ line: n, at: l.start + l.text.length - info.length, info });
+		}
+		return out;
+	});
+}
+
 function codeAsTextOnce(text: string): string {
 	const code = new Code(text);
 	const changes: (Change & { at: number })[] = [];
@@ -569,22 +640,10 @@ function codeAsTextOnce(text: string): string {
 		indented = depth;
 	});
 	for (const at of equals) changes.push({ at, length: 0, by: "\u200b" });
-	code.lines.forEach((l, n) => {
-		if (code.inBlock(n, true)) return;
-		// Wherever they stand in the line: after a task's box or the end of a comment they open a block as well.
-		// (Of backticks only the last in a line: after others, those are code within the line.)
-		const lastTick = l.text.lastIndexOf("`");
-		for (const m of l.text.matchAll(/`{3,}|~{3,}/g)) {
-			const end = m.index + m[0].length;
-			if (m[0][0] === "`" && end - 1 !== lastTick) continue;
-			const language = l.text.slice(end).trimStart();
-			if (!language || /^[`~]/.test(language)) continue;
-			// "Put three backticks (```) before the code" opens nothing, nor does "| ``` | a code block |".
-			if (!code.mayOpen(n) && !l.text.includes("%%") && /\S/.test(l.text.slice(BOXES.exec(l.text)![0].length, m.index))) continue;
-			if (isPlainLanguage(language) || (/^mermaid(?=$|[ \t])/.test(language) && !language.includes("&") && isQuietDrawing(code.blockText(n)))) continue;
-			changes.push({ at: l.start + l.text.length - language.length, length: 0, by: "text " });
-		}
-	});
+	for (const { line, at, info } of namedBlocks(code)) {
+		if (isPlainLanguage(info) || (/^mermaid(?=$|[ \t])/.test(info) && !info.includes("&") && isQuietDrawing(code.blockText(line)))) continue;
+		changes.push({ at, length: 0, by: "text " });
+	}
 	for (const [s, e] of code.allInline()) {
 		// (In a quote the ">" of the next line is no part of it.)
 		const inner = withoutAtEnd(text.slice(s, e).replace(/^`+/, ""), "`").replace(/^\s*\n[\s>]*/, "");

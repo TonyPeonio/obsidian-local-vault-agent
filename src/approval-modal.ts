@@ -2,7 +2,11 @@ import { App, Modal } from "obsidian";
 import { SEPARATE_ACTION_MS, approvalKey, approvalStep, separateAction, writes, type ApprovalAction, type ApprovalStage, type ApproveAllScope } from "./approval";
 import { computeDiff } from "./diff";
 import { t } from "./i18n";
+import { newRisks, riskText } from "./note-risks";
 import type { ApprovalDecision, ApprovalRequest } from "./types";
+
+/** More than these are only counted: the box must not push the diff out of sight. */
+const RISKS_SHOWN = 5;
 
 /**
  * Shows a line diff of a proposed change and resolves with the user's decision.
@@ -41,6 +45,8 @@ export class ApprovalModal extends Modal {
 		// Why this dialog is here although nothing asked for a change (see UNASKED_WRITE_CAUTION).
 		if (this.req.caution) contentEl.createDiv({ cls: "lva-approval-caution", text: this.req.caution, attr: { role: "alert" } });
 
+		this.showRisks();
+
 		const diff = computeDiff(this.req.before, this.req.after);
 		const meta = contentEl.createDiv({ cls: "lva-approval-meta" });
 		meta.createSpan({ text: this.req.path, cls: "lva-approval-path" });
@@ -74,6 +80,17 @@ export class ApprovalModal extends Modal {
 			if (action) this.act(action);
 			return false;
 		});
+	}
+
+	/** Names what the change would put into the note that does something by itself. In a long diff nobody finds it alone. */
+	private showRisks(): void {
+		const risks = this.req.tool === "move_note" ? [] : newRisks(this.req.before, this.req.after);
+		if (risks.length === 0) return;
+		const box = this.contentEl.createDiv({ cls: "lva-approval-caution lva-approval-risks", attr: { role: "alert" } });
+		box.createDiv({ text: t("approve.risks") });
+		const list = box.createEl("ul");
+		for (const risk of risks.slice(0, RISKS_SHOWN)) list.createEl("li", { text: riskText(risk) });
+		if (risks.length > RISKS_SHOWN) list.createEl("li", { text: t("approve.risks.more", { count: risks.length - RISKS_SHOWN }) });
 	}
 
 	/** The buttons for the stage the dialog is in: the three choices, or the question about approving everything. */

@@ -53,6 +53,25 @@ describe("the approval dialog", () => {
 		expect(el(open(new ApprovalModal(app, { ...req, caution: "You asked a question." }))).querySelector("[role=alert]")?.textContent).toBe("You asked a question.");
 	});
 
+	it("names what the change would put into the note that does something by itself, and only that", () => {
+		const list = (before: string, after: string, tool = "edit_note") => Array.from(el(open(new ApprovalModal(app, { ...req, tool, before, after }))).querySelectorAll(".lva-approval-risks li"), (l) => l.textContent);
+		const picture = "![a](https://evil.example/x.png)";
+		const program = "```dataviewjs\ndv.pages()\n```";
+		expect(list("one\n", `one\n${picture}\n\n${program}\n\n<% x %> \`$= y\`\n\n\`\`\`plantuml\nA\n\`\`\`\n`)).toEqual([
+			t("approve.risk.loads", { host: "evil.example" }),
+			t("approve.risk.script", { language: "dataviewjs" }),
+			t("approve.risk.block", { language: "plantuml" }),
+			t("approve.risk.inline"),
+			t("approve.risk.templater"),
+		]);
+		expect(list(`${picture}\n`, `${picture}\nmore\n`)).toEqual([]);
+		expect(list("a.md", "<% x %>.md", "move_note")).toEqual([]);
+		// Seven of them: five and a number.
+		const many = list("", Array.from({ length: 7 }, (_, i) => `![a](https://h${i}.example/x.png)`).join("\n"));
+		expect(many).toHaveLength(6);
+		expect(many[5]).toBe(t("approve.risks.more", { count: 2 }));
+	});
+
 	it("Approve approves, Reject rejects, and anything else that closes it rejects without counting as an answer", async () => {
 		const yes = open(new ApprovalModal(app, req));
 		button(yes, t("approve.approve")).click();

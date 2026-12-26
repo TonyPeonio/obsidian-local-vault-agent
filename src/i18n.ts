@@ -74,7 +74,7 @@ const en = {
 
 	// Settings: agent
 	"set.autoApprove.name": "Auto-approve edits",
-	"set.autoApprove.desc": "Skip the diff approval dialog and let the agent write to notes directly. Not recommended; you can also choose 'Approve all in this chat' in the diff dialog, which the chat shows while it is on.",
+	"set.autoApprove.desc": "Skip the diff approval dialog and let the agent write to notes directly. Not recommended; you can also choose 'Approve all in this chat' in the diff dialog, which the chat shows while it is on. A change that would load something from the internet, or that another plugin would run, is shown all the same.",
 	"set.gardenLearning.name": "Learn from how I handle vault suggestions",
 	"set.gardenLearning.desc": "/garden remembers, on this device only: a suggestion whose diff you turn down with Reject is not made again (closing the dialog is not remembered); links you repoint (through it or by hand) teach it where a renamed folder's notes went; and the sections you act on come first. Each report says what it applied, and every change is still a diff you approve. Forget clears all of it.",
 	"set.gardenLearning.forget": "Forget",
@@ -404,6 +404,14 @@ const en = {
 	"approve.confirm.yes": "Yes, approve all",
 	"approve.confirm.back": "Back to the diff",
 	"approve.diff": "Proposed change, line by line",
+	"approve.risks": "New in this note, and it does something by itself. Approve it only if you want that:",
+	"approve.risk.loads": "Something is loaded from {host} each time the note is shown.",
+	"approve.risk.loadsSomewhere": "Something is loaded from the internet each time the note is shown.",
+	"approve.risk.script": "A \"{language}\" block: a program that runs when the note is shown, if you have the plugin for it.",
+	"approve.risk.block": "A \"{language}\" block: a plugin that knows this kind of block draws or runs it.",
+	"approve.risk.inline": "Code that begins with \"$=\": the Dataview plugin runs it as a program, if you allowed that.",
+	"approve.risk.templater": "A command in \"<% … %>\": the Templater plugin can run it.",
+	"approve.risks.more": "… and {count} more.",
 
 	// Report a problem
 	"report.title": "Report a problem",

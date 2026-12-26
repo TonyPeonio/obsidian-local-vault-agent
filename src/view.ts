@@ -29,6 +29,7 @@ import { StreamRenderer, nextRenderDelay } from "./stream-blocks";
 import { describeCall, describePassage, describeResult, iconFor } from "./tool-cards";
 import { copyAsWritten, copyBlockAsWritten, drawnApart } from "./drawn-page";
 import { withoutModelText } from "./report";
+import { newRisks, riskText } from "./note-risks";
 import { forDrawing } from "./safe-markdown";
 import { linkNoteTimestamps, modelTurn, playAt, turnNotes, type Timestamp } from "./timestamps";
 import { TurnProgress, formatDuration, formatTokens, phaseText, shouldNotify, summaryText } from "./turn-progress";
@@ -2236,7 +2237,9 @@ export class AgentView extends ItemView {
 		}
 		view.editor.replaceSelection(text);
 		// Named, because the note is not the panel the user is looking at.
-		new Notice(t("notice.insert.done", { note: view.file?.basename ?? "" }));
+		// No diff was shown, so what does something by itself in a note is named here.
+		const risks = newRisks("", text).slice(0, 3).map(riskText);
+		new Notice([t("notice.insert.done", { note: view.file?.basename ?? "" }), ...risks].join("\n"), risks.length ? 12000 : undefined);
 	}
 }
 
