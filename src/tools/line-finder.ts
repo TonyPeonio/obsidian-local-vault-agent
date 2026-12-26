@@ -6,17 +6,23 @@
  * So what is only words one behind the other, with anything between them, is looked for here without that: the
  * first word, behind it the second, and so on. There is no need to go back, because whatever follows a later
  * place of a word follows the first one too. That takes one look along the line for each word, and says yes to
- * the same lines. Everything else is given to RegExp, and of a long line as much as it is quick with.
+ * the same lines. Any other expression with several repeats, or with one and a long line, is looked for by
+ * steady-finder.ts, which does not go back either. What is left is given to RegExp, and when it has several repeats, of
+ * a long line as much as it is quick with.
  */
 
-/** RegExp never sees more than this much of one line. */
+import { SHORT_LINE, quantifierAt, steadyFinder } from "./steady-finder";
+
+/** Except for words with gaps, never more than this much of one line is searched. */
 export const MAX_REGEX_LINE = 10_000;
-/** With so many repeats in an expression the time can grow with the third power of the length, and each one more adds another. */
+/** With so many repeats in an expression the time RegExp takes can grow with the third power of the length, and each one more adds another. */
 const MANY_REPEATS = 2;
 /** Then so much of a line is tried first, and after it twice as much each time. */
 const FIRST_PART = 50;
-/** A part that took this many milliseconds is the last one: twice as much could take a second. */
-const SLOW_PART_MS = 25;
+/** A part that is likely to take more milliseconds than this is not tried. */
+const SLOW_PART_MS = 200;
+/** A time below this says nothing about the next part: most of it is the clock's, or that of the first run. */
+const SHORT_MS = 0.5;
 
 export interface FoundInLine {
 	/** Where in the line the match starts, or -1. */
@@ -32,36 +38,32 @@ export function lineFinder(pattern: string): LineFinder {
 	const words = wordsOf(pattern);
 	const shorter = withoutOpenEnds(pattern);
 	const re = new RegExp(shorter, "i");
-	const manyRepeats = repeatsIn(shorter) >= MANY_REPEATS;
+	const repeats = repeatsIn(shorter);
+	const manyRepeats = repeats >= MANY_REPEATS;
+	const steady = repeats > 0 ? steadyFinder(shorter) : null;
 	const match = (text: string) => re.exec(text)?.index ?? -1;
 	const timed = (text: string) => {
 		const started = performance.now();
 		const at = match(text);
-		return { at, slow: performance.now() - started > SLOW_PART_MS };
+		return { at, ms: performance.now() - started };
 	};
+	/** What a part took times what twice the length made of it the last time; for a part that is only a little longer, only a little more than it took. */
+	const nextPart = (ms: number, before: number, longer: number) => ms * Math.min(ms / before, 2 ** (repeats + 1)) ** Math.log2(Math.min(2, longer));
 	return (line) => {
 		if (words && !(words.takesLineEnd && LINE_END.test(line))) return { at: findWords(words, line), seen: line.length };
 		const most = Math.min(line.length, MAX_REGEX_LINE);
+		if (steady && (manyRepeats || most > SHORT_LINE)) return { at: steady(line, most), seen: most };
+		let before = 0;
 		for (let seen = FIRST_PART; manyRepeats && seen < most; seen *= 2) {
 			const part = line.slice(0, seen);
-			const { at, slow } = timed(part);
+			const { at, ms } = timed(part);
+			const nextIsSlow = (took: number) => took > SHORT_MS && nextPart(took, before, most / seen) > SLOW_PART_MS;
 			// (Twice, because the computer may have had something else to do the first time.)
-			if (slow && timed(part).slow) return { at, seen };
+			if (nextIsSlow(ms) && nextIsSlow(timed(part).ms)) return { at, seen };
+			before = ms;
 		}
 		return { at: match(line.slice(0, most)), seen: most };
 	};
-}
-
-/** The quantifier at `i` (`*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}`): its length in the pattern and how many rounds it allows. */
-export function quantifierAt(pattern: string, i: number): { length: number; min: number; max: number } | null {
-	const c = pattern[i];
-	if (c === "*") return { length: 1, min: 0, max: Infinity };
-	if (c === "+") return { length: 1, min: 1, max: Infinity };
-	if (c === "?") return { length: 1, min: 0, max: 1 };
-	const m = /^\{(\d+)(?:(,)(\d*))?\}/.exec(pattern.slice(i, i + 24));
-	if (!m) return null;
-	const min = Number(m[1]);
-	return { length: m[0].length, min, max: m[2] ? (m[3] ? Number(m[3]) : Infinity) : min };
 }
 
 /** How many parts of an expression are repeated without an upper limit, or ten times and more. */

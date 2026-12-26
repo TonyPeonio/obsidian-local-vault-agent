@@ -17,7 +17,8 @@ import { hasFrontmatter } from "../prompts";
 import { hasReadableText } from "../readable";
 import { weakMatch } from "../retrieval";
 import { isExcluded, isOutside } from "../excluded";
-import { MAX_REGEX_LINE, lineFinder, quantifierAt, type LineFinder } from "./line-finder";
+import { MAX_REGEX_LINE, lineFinder, type LineFinder } from "./line-finder";
+import { quantifierAt } from "./steady-finder";
 
 /**
  * The tools the model can call. Each tool returns plain text for the model; the
@@ -723,6 +724,9 @@ export const grepVault: ToolDefinition = {
 				notes = single ? notes.filter((n) => n.path === single) : [];
 			}
 		}
+		// The folder that was looked into: of a larger one than the question is about, only what the question is about.
+		const within = folder && ctx.folders && !inFolders(ctx.folders)(`${folder}/`) ? ctx.folders.filter((f) => inFolders([folder])(f)) : [];
+		const place = !folder ? where(ctx) : within.length ? ` in ${folderNames(within)}` : ` under ${folder}/`;
 		// "No note contains it" would be read as true of a folder that was not looked into.
 		if (ctx.folders && notes.length === 0) throw new ToolError(`Nothing was searched: the user's question is about ${folderNames(ctx.folders)} only, and ${folder ? "the folder you gave is not in it. Leave it out" : "there is no note in it"}.`);
 		// "The open tasks of my meetings with Ana Rocha": the notes are told apart by a name in their
@@ -733,7 +737,7 @@ export const grepVault: ToolDefinition = {
 			// Management/ and Banana bread. Letters anywhere in a path only when no path has the words.
 			const whole = notes.filter((n) => pathHasWords(n.path, inPath));
 			notes = whole.length ? whole : notes.filter((n) => n.path.toLowerCase().includes(inPath.toLowerCase()));
-			if (notes.length === 0) throw new ToolError(`No note's path contains "${inPath}"${folder ? ` under ${folder}/` : ""}. Nothing was searched; list_notes shows the names there are.`);
+			if (notes.length === 0) throw new ToolError(`No note's path contains "${inPath}"${place}. Nothing was searched; list_notes shows the names there are.`);
 		}
 		const among = inPath ? ` among the ${notes.length} note${notes.length === 1 ? "" : "s"} whose path contains "${inPath}"` : "";
 		notes.sort((a, b) => a.path.localeCompare(b.path));
@@ -822,10 +826,10 @@ export const grepVault: ToolDefinition = {
 				pattern = tidyAlternation(rawPattern);
 				const re = unsafeRegex(pattern) ? null : compileRegex(pattern);
 				if (re) {
-					const asRegex = await scan(re, true);
-					if (asRegex.total > 0 || asRegex.searched < notes.length) {
+					// Also when it finds nothing: what it did not see of long lines has to be said.
+					result = await scan(re, true);
+					if (result.total > 0 || result.searched < notes.length) {
 						note = `(No line contains that text literally; it looks like a regular expression, so it was searched as one${pattern !== rawPattern ? `, as ${JSON.stringify(pattern)}` : ""}.)\n`;
-						result = asRegex;
 					} else {
 						note = "(Searched both as literal text and as a regular expression.)\n";
 					}
@@ -840,7 +844,7 @@ export const grepVault: ToolDefinition = {
 		note = partial + note;
 		if (unread.size) note += unreadRemark(Array.from(unread));
 		note += result.parts.remark();
-		if (result.total === 0) return partial ? `${note}No match in the notes searched so far.` : `${note}No note contains "${rawPattern}"${folder ? ` under ${folder}/` : where(ctx)}${among}.`;
+		if (result.total === 0) return partial ? `${note}No match in the notes searched so far.` : `${note}No note contains "${rawPattern}"${place}${among}.`;
 		const { hits, total, perNote } = result;
 		const counts = `${note}${total} matching line${total === 1 ? "" : "s"} in ${perNote.length} note${perNote.length === 1 ? "" : "s"}`;
 		if (notesOnly) {
@@ -891,8 +895,8 @@ function tryRegexError(pattern: string): string {
 /*
  * Regular expressions come from the model and run on the UI thread, where nothing can
  * interrupt one. Four things keep a bad pattern from freezing Obsidian: patterns that can
- * backtrack exponentially are refused before they run (unsafeRegex), words with ".*" between
- * them are looked for without backtracking, a long line is only matched as far as that is quick
+ * backtrack exponentially are refused before they run (unsafeRegex), one with several repeats
+ * is looked for without backtracking, or else a long line only matched as far as that is quick
  * (both in line-finder.ts), and a search stops after REGEX_BUDGET_MS of matching and returns
  * what it has.
  */
@@ -901,8 +905,8 @@ function tryRegexError(pattern: string): string {
 const MAX_REGEX_CHARS = 300;
 /** Matching time after which a regular expression search returns what it has. */
 export const REGEX_BUDGET_MS = 3000;
-/** Whether it is time to look at the clock before line `i`: after a long line, which can take a while by itself, and after every 200. */
-const looksAtClock = (lines: string[], i: number): boolean => i % 200 === 199 || (i > 0 && lines[i - 1].length > 500);
+/** Whether it is time to look at the clock before line `i`: after every 200, and after each that is not short. One of 200 characters, such as the row of a table, can take a tenth of a second by itself. */
+const looksAtClock = (lines: string[], i: number): boolean => i % 200 === 199 || (i > 0 && lines[i - 1].length > 50);
 
 /** The lines a regular expression was tried on only the beginning of, and what a search says about them. */
 class LinesInPart {
