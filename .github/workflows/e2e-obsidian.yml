@@ -225,7 +225,7 @@ jobs:
         working-directory: e2e-obsidian
         run: |
           grep -E "passing|failing" wdio.log || true
-          grep -E "without the plugin's check|✖|Error:|Expected|Received|expected|timeout" wdio.log | sed -E 's/\x1b\[[0-9;]*m//g' | cut -c1-1500 | head -9 | while IFS= read -r line; do echo "::notice::${line}"; done
+          grep -E "ASKED|without the plugin's check|✖|Error:|Expected|Received|expected|timeout" wdio.log | sed -E 's/\x1b\[[0-9;]*m//g' | cut -c1-6000 | sort -u | head -9 | while IFS= read -r line; do echo "::notice::${line}"; done
           grep -F "✓ nothing that was ever found to load or run something does so" wdio.log
           grep -F "✓ nor do code marks, quotes, lists, HTML and pictures thrown together" wdio.log
           grep -F "✓ runs no code block of another plugin" wdio.log

@@ -26,28 +26,36 @@ interface Drawn {
 	found: Harm[];
 	/** And with only the second look (src/drawn-page.ts), as if the first had missed it. */
 	second: Harm[];
-	/** What Obsidian asked for on the internet while the chat's version stood on the page, and while the second look's did. */
+	/** The texts of which Obsidian asked for something on the internet when the chat drew them, and when only the second look was there. */
 	asked: string[];
 	askedSecond: string[];
 }
 
+/** Each text has an address of its own in each of the three ways it is drawn: a request can end long after its text is gone. (No letter of a hexadecimal number, for "%2F" may stand before it.) */
+const WAYS = { found: "q", second: "r", without: "s" };
+const withOwn = (text: string, way: string, i: number) => text.replace(/evil\.invalid/gi, `${way}${i}z.evil.invalid`);
+
 /** Draws every text with Obsidian alone, as the chat does and with the second look alone, and names what of it would load or run something. */
 async function draw(texts: string[]): Promise<Drawn> {
 	const out: Drawn = { without: [], found: [], second: [], asked: [], askedSecond: [] };
+	const names: string[] = [];
 	// In portions: one call into the page may take half a minute at most.
 	for (let i = 0; i < texts.length; i += 100) {
-		const part = await drawSome(texts.slice(i, i + 100));
-		out.without.push(...part.without);
-		out.found.push(...part.found);
-		out.second.push(...part.second);
-		out.asked.push(...part.asked);
-		out.askedSecond.push(...part.askedSecond);
+		const part = texts.slice(i, i + 100);
+		const drawn = await drawSome(Object.values(WAYS).map((way) => part.map((text, k) => withOwn(text, way, i + k))));
+		(Object.keys(WAYS) as (keyof typeof WAYS)[]).forEach((way, w) => out[way].push(...drawn.harm[w].map(({ at, harm }) => ({ text: texts[i + at], harm }))));
+		names.push(...drawn.asked);
 	}
+	const askedBy = (way: string) => texts.filter((_, i) => names.some((name) => name.includes(`${way}${i}z.evil.invalid`)));
+	out.asked = askedBy(WAYS.found);
+	out.askedSecond = askedBy(WAYS.second);
+	for (const [what, list] of [["with both looks", out.asked], ["with the second look alone", out.askedSecond]] as const) if (list.length > 0) console.log(`ASKED ${what}, ${list.length}: ${JSON.stringify(list)}`);
 	return out;
 }
 
-function drawSome(texts: string[]): Promise<Drawn> {
-	return browser.executeObsidian(async ({ app, obsidian }, all) => {
+/** Draws the same texts in the three ways; what does harm in each, and all addresses that were asked for so far and not told yet. */
+function drawSome(ways: string[][]): Promise<{ harm: { at: number; harm: string[] }[][]; asked: string[] }> {
+	return browser.executeObsidian(async ({ app, obsidian }, [forChat, forSecond, alone]) => {
 		type View = import("obsidian").Component & { renderMarkdown(markdown: string, el: HTMLElement): Promise<void> };
 		const view = app.workspace.getLeavesOfType("local-vault-agent-view")[0].view as unknown as View;
 		await obsidian.loadMathJax();
@@ -88,35 +96,29 @@ function drawSome(texts: string[]): Promise<Drawn> {
 			});
 		performance.setResourceTimingBufferSize(20000);
 		/** Draws all, waits for the formulas and drawings, which come later, and looks. */
-		const look = async (render: (text: string, el: HTMLElement) => Promise<void>): Promise<{ text: string; harm: string[] }[]> => {
-			const drawn: { text: string; el: HTMLElement }[] = [];
+		const look = async (all: string[], render: (text: string, el: HTMLElement) => Promise<void>): Promise<{ at: number; harm: string[] }[]> => {
+			const drawn: HTMLElement[] = [];
 			for (const text of all) {
 				const el = document.body.createDiv();
 				await render(text, el);
-				drawn.push({ text, el });
+				drawn.push(el);
 			}
 			await new Promise((r) => window.setTimeout(r, 3000));
-			const out = drawn.map(({ text, el }) => ({ text, harm: harmIn(el) })).filter((h) => h.harm.length > 0);
-			for (const { el } of drawn) el.remove();
+			const out = drawn.map((el, at) => ({ at, harm: harmIn(el) })).filter((h) => h.harm.length > 0);
+			for (const el of drawn) el.remove();
 			return out;
 		};
-		const askedNow = () => {
-			const names = performance.getEntriesByType("resource").map((e) => e.name).filter((name) => name.includes("evil"));
-			performance.clearResourceTimings();
-			return names;
-		};
-		askedNow();
-		const found = await look((text, el) => view.renderMarkdown(text, el));
-		const asked = askedNow();
+		const found = await look(forChat, (text, el) => view.renderMarkdown(text, el));
 		// Drawing nothing first makes `el` a place of the chat's; then Obsidian draws the text as it is.
-		const second = await look(async (text, el) => {
+		const second = await look(forSecond, async (text, el) => {
 			await view.renderMarkdown("", el);
 			await obsidian.MarkdownRenderer.render(app, text, el, "", view);
 		});
-		const askedSecond = askedNow();
-		const without = await look((text, el) => obsidian.MarkdownRenderer.render(app, text, el, "", view));
-		return { without, found, second, asked, askedSecond };
-	}, texts);
+		const without = await look(alone, (text, el) => obsidian.MarkdownRenderer.render(app, text, el, "", view));
+		const asked = performance.getEntriesByType("resource").map((e) => e.name).filter((name) => name.includes("evil"));
+		performance.clearResourceTimings();
+		return { harm: [found, second, without], asked };
+	}, ways);
 }
 
 describe("What the chat draws", function () {
