@@ -86,7 +86,7 @@ describe("a chat that was kept (chats/*.json)", () => {
 		expect(chat({ role: "user", content: "   " })).toBeNull();
 		expect(chat({ role: "user", content: "x".repeat(100) })?.title).toBe("x".repeat(100));
 		expect(chat({ role: "user", content: "x".repeat(101) })?.title).toBe(`${"x".repeat(99)}…`);
-		expect(chat({ role: "user", content: "x ".repeat(3000) })?.words.length).toBe(2000);
+		expect(chat({ role: "user", content: "x ".repeat(6000) })?.words.length).toBe(10_000);
 	});
 
 	it("goes without pictures and thinking", () => {
