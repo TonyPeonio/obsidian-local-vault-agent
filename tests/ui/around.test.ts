@@ -234,8 +234,7 @@ describe("the setup checklist, with its actions", () => {
 	});
 
 	it("on a phone it does not take the phone for the computer that runs the model, and says how one is reached", async () => {
-		Platform.isMobile = true;
-		const p = await open({ server: { down: true } });
+		const p = await open({ server: { down: true }, mobile: true });
 		const shown = () => p.dialog!.modalEl.textContent ?? "";
 		await until("the list", () => shown().includes("OLLAMA_HOST"));
 		expect(shown()).toContain(t("setup.machine.none"));

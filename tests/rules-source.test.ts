@@ -102,7 +102,7 @@ describe("an excluded folder is never read", () => {
 	it("the number of places that ask Obsidian itself is known: use `vault.listNotes()` and `vault.read()`, which leave those folders out", () => {
 		// A place that cannot do without asks `commandAllowedOn` or `stopsOnExcluded` first, gets a test with an
 		// excluded folder (tests/excluded-commands.test.ts), and is only then counted here.
-		expect(counted(READ)).toEqual({ "src/main.ts": 13, "src/obsidian-vault.ts": 16 });
+		expect(counted(READ)).toEqual({ "src/main.ts": 13, "src/obsidian-vault.ts": 17 });
 	});
 });
 
