@@ -2,8 +2,8 @@ import { App, Modal, Notice, Setting } from "obsidian";
 import { t } from "./i18n";
 import { issueUrl, withChatSection, withDescription } from "./report";
 import type { FoundServer } from "./find-servers";
-import { failedText, needsNewerOllama, type FailedDownload } from "./model-download";
-import { OLLAMA_DOWNLOAD_URL, RECOMMENDED, downloadSize, formatProgress, setupComplete, setupPlan, type MachineTier, type SetupFix, type SetupStep } from "./setup";
+import { downloadText, failedText, isLongFix, needsNewerOllama, type FailedDownload, type SetupNews, type SetupRun } from "./model-download";
+import { OLLAMA_DOWNLOAD_URL, RECOMMENDED, downloadSize, setupComplete, setupPlan, type MachineTier, type SetupFix, type SetupStep } from "./setup";
 
 /**
  * "Report a problem": the issue body is built from what the user writes plus redacted diagnostics,
@@ -110,9 +110,8 @@ export class ReportModal extends Modal {
 
 export interface SetupActions {
 	evaluate(tier: MachineTier): Promise<SetupStep[]>;
-	pull(model: string, onProgress: (fraction: number | null, status: string, bytes?: { done: number; total: number }) => void, signal: AbortSignal): Promise<void>;
-	use(model: string, role: "chat" | "embed"): Promise<void>;
-	buildIndex(): Promise<void>;
+	/** The downloads and what follows them. The plugin's, not the dialog's: they go on when it is closed. */
+	run: SetupRun;
 	openSettings(): void;
 	trySample(): Promise<void>;
 	/** "Set up for a slow machine" (true) or "Put it back" (false); resolves to what it changed, one line each. */
@@ -125,8 +124,6 @@ export interface SetupActions {
 	/** Two things that need no model, for whoever has none yet. */
 	checkVault(): void;
 	findPassage(): void;
-	/** A notice that stays until it is clicked, with the way back to this checklist: for whoever closed it and went away. */
-	tell(text: string): void;
 }
 
 /** How often the open checklist looks again by itself while the server is missing or the index is being built. */
@@ -162,8 +159,11 @@ export class SetupModal extends Modal {
 	private busy = false;
 	/** What the last press of "Set up for a slow machine" or "Put it back" changed, one line each. */
 	private slowResult: string[] = [];
-	/** The download that broke off, shown in the row of its step until the next try. */
-	private failed: FailedDownload | null = null;
+	/** The steps as last looked at, drawn again when a download begins. */
+	private steps: SetupStep[] = [];
+	/** Where the progress of the running download stands. */
+	private progressEl: HTMLElement | null = null;
+	private stopListening: (() => void) | null = null;
 	private closed = false;
 	private timer = 0;
 	/** Every evaluation has a number: an answer that comes after a newer question is dropped. */
@@ -205,7 +205,22 @@ export class SetupModal extends Modal {
 		new Setting(contentEl)
 			.addButton((b) => b.setButtonText(t("setup.recheck")).onClick(() => void this.render()))
 			.addButton((b) => b.setButtonText(t("setup.sample")).onClick(() => void this.actions.trySample().then(() => this.close())));
+		this.stopListening = this.actions.run.onChange((news) => this.onRun(news), true);
 		void this.render();
+	}
+
+	/** The run of downloads got further, begun here or in a checklist that was closed since. */
+	private onRun(news: SetupNews): void {
+		const { download } = this.actions.run;
+		if (news === "progress") {
+			if (download) this.progressEl?.setText(downloadText(download));
+			return;
+		}
+		window.clearTimeout(this.timer);
+		// One step is done: its row says so while the next one runs.
+		if (news !== "begun") void this.render(news === "next");
+		// (Nothing to draw yet in a checklist that is still looking for the first time.)
+		if (news !== "ended" && this.steps.length > 0) this.draw(this.steps);
 	}
 
 	/** Asks again and draws the list. `quiet` is the look the open dialog takes by itself: nothing moves unless something changed. */
@@ -223,31 +238,43 @@ export class SetupModal extends Modal {
 		const now = JSON.stringify(steps);
 		if (quiet && now === this.drawn) return;
 		this.drawn = now;
+		this.steps = steps;
 		this.draw(steps);
 	}
 
 	private draw(steps: SetupStep[]): void {
 		this.listEl.empty();
-		const plan = setupPlan(steps);
+		this.progressEl = null;
+		const { run } = this.actions;
+		// While something is downloaded there is nothing more to begin: only its Cancel button can be pressed.
+		const plan = run.running ? [] : setupPlan(steps);
 		if (plan.length > 0) {
 			const size = downloadSize(plan.flatMap((f) => (f.kind === "pull" ? [f.model] : [])));
 			const all = this.listEl.createDiv({ cls: "lva-setup-all" });
 			// Of a download that broke off, a part is there already: the full size would be too much.
-			const begun = plan.some((f) => f.kind === "pull" && f.model === this.failed?.model);
+			const begun = plan.some((f) => f.kind === "pull" && f.model === run.failed?.model);
 			const btn = all.createEl("button", { cls: "mod-cta", text: size && !begun ? t("setup.all.size", { size }) : t("setup.all") });
-			const progress = all.createDiv({ cls: "lva-setup-detail" });
-			btn.addEventListener("click", () => void this.runFixes(plan, btn, progress));
+			btn.addEventListener("click", () => void this.runFixes(plan));
 		}
 		const names: Record<SetupStep["id"], string> = { server: t("setup.server"), chat: t("setup.chat"), embed: t("setup.embed"), index: t("setup.index"), speed: t("setup.speed") };
 		for (const step of steps) {
-			const row = this.listEl.createDiv({ cls: `lva-setup-step lva-setup-${step.state}`, attr: { role: "listitem" } });
-			const icon = step.state === "ok" ? "✓" : step.state === "warn" ? "!" : step.state === "unknown" ? "…" : "✗";
+			const download = run.download?.role === step.id ? run.download : null;
+			const state = download ? "unknown" : step.state;
+			const row = this.listEl.createDiv({ cls: `lva-setup-step lva-setup-${state}`, attr: { role: "listitem" } });
+			const icon = state === "ok" ? "✓" : state === "warn" ? "!" : state === "unknown" ? "…" : "✗";
 			row.createSpan({ cls: "lva-setup-icon", text: icon, attr: { "aria-hidden": "true" } });
 			const text = row.createDiv({ cls: "lva-setup-text" });
 			text.createDiv({ cls: "lva-setup-name", text: names[step.id] });
+			if (download) {
+				this.progressEl = text.createDiv({ cls: "lva-setup-detail", text: downloadText(download) });
+				text.createDiv({ cls: "lva-setup-detail", text: t("setup.leaveOpen") });
+				const cancel = row.createDiv({ cls: "lva-setup-buttons" }).createEl("button", { text: t("setup.cancel") });
+				cancel.addEventListener("click", () => run.cancel());
+				continue;
+			}
 			const failed = this.failedAt(step);
 			const said = failed ? failedText(failed) : step.detail;
-			const detail = text.createDiv({ cls: "lva-setup-detail", text: said });
+			text.createDiv({ cls: "lva-setup-detail", text: said });
 			row.setAttribute("aria-label", `${names[step.id]}: ${step.state}. ${said}`);
 			if (!step.fix) continue;
 			const buttons = row.createDiv({ cls: "lva-setup-buttons" });
@@ -256,7 +283,8 @@ export class SetupModal extends Modal {
 			for (const fix of fixes) {
 				// One prominent button at a time: with "Set everything up" above, the steps' own are the quiet ones.
 				const btn = buttons.createEl("button", { text: failed && !old && fix === step.fix ? t("setup.goOn") : fixLabel(fix), cls: step.state === "missing" && fix === fixes[0] && plan.length === 0 ? "mod-cta" : "" });
-				btn.addEventListener("click", () => void this.runFixes([fix], btn, detail));
+				btn.disabled = run.running;
+				btn.addEventListener("click", () => void this.runFixes([fix]));
 			}
 		}
 		if (steps[0]?.state === "missing") {
@@ -279,60 +307,38 @@ export class SetupModal extends Modal {
 
 	/** The download that broke off, when this is the step it was for and it is still the one to make (or the server is gone). */
 	private failedAt(step: SetupStep): FailedDownload | null {
-		const f = this.failed;
+		const f = this.actions.run.failed;
 		if (!f || f.role !== step.id || step.state === "ok") return null;
 		return !step.fix || (step.fix.kind === "pull" && step.fix.model === f.model) ? f : null;
 	}
 
-	/** Runs one fix, or all of them in order; `detail` is where their progress is written. The first that fails ends it. */
-	private async runFixes(fixes: SetupFix[], btn: HTMLButtonElement, detail: HTMLElement): Promise<void> {
-		if (this.busy) return;
-		this.busy = true;
-		window.clearTimeout(this.timer);
-		// The others would do nothing while this one runs.
-		for (const b of Array.from(this.listEl.querySelectorAll("button"))) b.disabled = true;
+	/** Does what a button stands for. The downloads and what follows them are the plugin's (`onRun` shows them here); the rest is done here at once. */
+	private async runFixes(fixes: SetupFix[]): Promise<void> {
+		const { run } = this.actions;
+		const long = fixes.filter(isLongFix);
+		if (this.busy || run.running) return;
 		try {
+			if (long.length > 0) return await run.run(long);
+			this.busy = true;
+			window.clearTimeout(this.timer);
+			// The others would do nothing while this one runs.
+			for (const b of Array.from(this.listEl.querySelectorAll("button"))) b.disabled = true;
 			for (const fix of fixes) {
-				if (!(await this.runFix(fix, btn, detail))) return;
+				if (!(await this.runFix(fix))) return;
 			}
 		} catch (err) {
-			if (this.closed && this.failed) this.actions.tell(`Local Vault Agent: ${failedText(this.failed)}`);
-			else new Notice((err as Error).message, 10000);
+			// (With this dialog closed, a download that broke off was told in a notice that stays, or stands in the one opened since.)
+			if (!this.closed || !run.failed) new Notice((err as Error).message, 10000);
+			if (long.length > 0) return;
 		} finally {
 			this.busy = false;
 		}
 		if (!this.closed) await this.render();
 	}
 
-	/** Runs one fix. False when the dialog has been left for another place. */
-	private async runFix(fix: SetupFix, btn: HTMLButtonElement, detail: HTMLElement): Promise<boolean> {
+	/** Does one of them. False when the dialog has been left for another place. */
+	private async runFix(fix: SetupFix): Promise<boolean> {
 		switch (fix.kind) {
-			case "pull": {
-				const download = new AbortController();
-				this.failed = null;
-				const cancel = btn.parentElement?.createEl("button", { text: t("setup.cancel") });
-				cancel?.addEventListener("click", () => download.abort());
-				try {
-					await this.actions.pull(fix.model, (f, status, bytes) => detail.setText(t("setup.pulling", { model: fix.model, pct: formatProgress(f, status, bytes) })), download.signal);
-				} catch (err) {
-					if (download.signal.aborted) throw new Error(t("setup.cancelled"));
-					this.failed = { model: fix.model, role: fix.role, error: (err as Error).message };
-					throw err;
-				} finally {
-					cancel?.remove();
-				}
-				// The role comes from the step that offered the download, never from the model's name (bge-m3 has no "embed" in it).
-				await this.actions.use(fix.model, fix.role);
-				// The download goes on when the dialog is closed; whoever closed it is told when it is there.
-				if (this.closed && fix.role === "chat") this.actions.tell(t("setup.ready", { model: fix.model }));
-				return true;
-			}
-			case "use":
-				await this.actions.use(fix.model, fix.role);
-				return true;
-			case "index":
-				await this.actions.buildIndex();
-				return true;
 			case "server":
 				await this.actions.useServer(fix.server);
 				return true;
@@ -348,12 +354,15 @@ export class SetupModal extends Modal {
 				this.actions.openSettings();
 				this.close();
 				return false;
+			default:
+				return true;
 		}
 	}
 
 	onClose(): void {
 		this.closed = true;
 		window.clearTimeout(this.timer);
+		this.stopListening?.();
 		this.contentEl.empty();
 	}
 }

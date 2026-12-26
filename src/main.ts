@@ -55,6 +55,7 @@ import { JOB_NAMES, OverlayVault, PendingQueue, afterRun, dailyNotes, dailyNotes
 import { ImageReader, readImage, type VisionData } from "./vision";
 import { ReportModal, SetupModal } from "./help-modals";
 import { setLocale, t } from "./i18n";
+import { SetupRun } from "./model-download";
 import { log } from "./log";
 import { buildReport, chatTranscript, reportTitle, surveyUrl, withoutModelText, type ReportInfo } from "./report";
 import { SAMPLE_FOLDER, sampleNotes } from "./sample";
@@ -663,6 +664,8 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		this.unloadAbort.abort();
 		if (!this.started) return;
 		this.busy.stop("job");
+		// Loaded again, the plugin would know nothing of a download that still ran, and begin a second one.
+		this.setupRun.cancel();
 		this.index.cancel();
 		void this.index.flush();
 		this.gists.cancel();
@@ -904,7 +907,8 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	 * the log only and does not use up the session's one notice.
 	 */
 	async checkOllamaOnce(quiet = false): Promise<void> {
-		if (this.ollamaChecked) return;
+		// (While the missing model is being downloaded, "open the checklist to download it" would be wrong.)
+		if (this.ollamaChecked || this.setupRun.download) return;
 		if (!quiet) this.ollamaChecked = true;
 		let models: ModelInfo[] | null = null;
 		let serverError: string | undefined;
@@ -1720,6 +1724,25 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		void this.saveSettings();
 	}
 
+	/** The downloads the setup checklist begins. They belong to the plugin, so they are still there when the checklist is opened again. */
+	readonly setupRun = new SetupRun({
+		pull: async (model, onProgress, signal) => {
+			log.info(`Pulling ${model}`);
+			await this.client.pull(model, onProgress, signal);
+			log.info(`Pulled ${model}`);
+		},
+		use: async (model, role) => {
+			if (role === "chat") this.settings.model = model;
+			else this.settings.embeddingModel = model;
+			await this.saveSettings();
+			void this.refreshVision();
+			if (role === "embed" && this.settings.semanticSearch) void this.index.syncAll();
+		},
+		// Not waited for: it can take an hour, the checklist shows how far it is, and a model can be downloaded meanwhile.
+		buildIndex: async () => void this.index.syncAll(),
+		tell: (text) => this.tellAboutSetup(text),
+	});
+
 	/** The setup checklist: server, models, index, each with a fix. */
 	openSetup(): void {
 		const local = !Platform.isMobile && isThisComputer(this.client.baseUrl);
@@ -1749,28 +1772,13 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			useServer: (server) => this.useServer(server),
 			checkVault: () => void this.suggestImprovements(),
 			findPassage: () => void this.activateView().then((view) => view?.runSlash("find")),
-			pull: async (model, onProgress, signal) => {
-				log.info(`Pulling ${model}`);
-				await this.client.pull(model, onProgress, signal);
-				log.info(`Pulled ${model}`);
-			},
-			use: async (model, role) => {
-				if (role === "chat") this.settings.model = model;
-				else this.settings.embeddingModel = model;
-				await this.saveSettings();
-				void this.refreshVision();
-				if (role === "embed" && this.settings.semanticSearch) void this.index.syncAll();
-			},
-			buildIndex: async () => {
-				await this.index.syncAll();
-			},
+			run: this.setupRun,
 			openSettings: () => {
 				const setting = (this.app as unknown as { setting?: { open(): void; openTabById(id: string): void } }).setting;
 				setting?.open();
 				setting?.openTabById(this.manifest.id);
 			},
 			trySample: () => this.trySample(),
-			tell: (text) => this.tellAboutSetup(text),
 		}).open();
 	}
 

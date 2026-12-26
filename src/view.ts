@@ -24,7 +24,8 @@ import { t, type I18nKey } from "./i18n";
 import { log } from "./log";
 import { SAMPLE_QUESTIONS } from "./sample";
 import { ScrollFollow } from "./scroll-follow";
-import { isSetupProblem } from "./setup";
+import { downloadText } from "./model-download";
+import { isModelMissing, isSetupProblem } from "./setup";
 import { StreamRenderer, nextRenderDelay } from "./stream-blocks";
 import { describeCall, describePassage, describeResult, iconFor } from "./tool-cards";
 import { copyAsWritten, copyBlockAsWritten, drawnApart } from "./drawn-page";
@@ -98,6 +99,7 @@ export class AgentView extends ItemView {
 	private pendingEl!: HTMLElement;
 	private unsubscribeStatus: (() => void) | null = null;
 	private unsubscribeGists: (() => void) | null = null;
+	private unsubscribeSetup: (() => void) | null = null;
 	private usage: UsageInfo | null = null;
 	/** Size of the prompt before any conversation (system prompt and tools), learned from the first call of a chat: the guess for "Reading about N tokens…" in a new chat. */
 	private prefixTokens: number | null = null;
@@ -354,6 +356,8 @@ export class AgentView extends ItemView {
 		}
 		this.unsubscribeStatus = this.plugin.onIndexStatus(() => this.updateStatus());
 		this.unsubscribeGists = this.plugin.onGistStatus(() => this.updateStatus());
+		// During a turn the line is written anew every second as it is; many times a second would leave no time to read how the turn goes.
+		this.unsubscribeSetup = this.plugin.setupRun.onChange(() => !this.running && !this.quizBusy && this.updateStatus());
 		this.updateStatus();
 	}
 
@@ -366,6 +370,8 @@ export class AgentView extends ItemView {
 		this.unsubscribeStatus = null;
 		this.unsubscribeGists?.();
 		this.unsubscribeGists = null;
+		this.unsubscribeSetup?.();
+		this.unsubscribeSetup = null;
 		this.unsubscribeBusy?.();
 		this.unsubscribeBusy = null;
 		this.resized?.disconnect();
@@ -854,6 +860,8 @@ export class AgentView extends ItemView {
 		const s = this.plugin.index.status();
 		const parts: string[] = [];
 		if (extra) parts.push(extra);
+		const { download } = this.plugin.setupRun;
+		if (download) parts.push(downloadText(download));
 		if (!s.enabled) parts.push(t("view.status.keyword"));
 		else if (s.building) parts.push(t("view.status.indexing", { done: s.indexedFiles, pending: s.pending }));
 		else if (s.lastError) parts.push(t("view.status.indexError", { error: s.lastError }));
@@ -1739,12 +1747,14 @@ export class AgentView extends ItemView {
 				const reported = withoutModelText(message);
 				log.error(`Chat turn failed: ${reported}`);
 				const errEl = this.messagesEl.createDiv({ cls: "lva-msg lva-error", attr: { role: "alert" } });
-				errEl.createDiv({ cls: "lva-bubble", text: message });
+				// The model that is missing is on its way: "try pulling it" would name another one, the one set until it is there.
+				const download = isModelMissing(message) ? this.plugin.setupRun.download : null;
+				const coming = download?.role === "chat" ? download : null;
+				errEl.createDiv({ cls: "lva-bubble", text: coming ? t("view.stillDownloading", { model: coming.model, pct: coming.progress }) : message });
 				const row = errEl.createDiv({ cls: "lva-fixes" });
 				// No server, or no such model: that is mended in the checklist, not by a bug report.
 				if (isSetupProblem(message)) row.createEl("button", { cls: "lva-chip mod-cta", text: t("view.welcome.setup") }).addEventListener("click", () => this.plugin.openSetup());
-				const report = row.createEl("button", { cls: "lva-chip", text: t("view.report") });
-				report.addEventListener("click", () => this.plugin.reportProblem(reported));
+				if (!coming) row.createEl("button", { cls: "lva-chip", text: t("view.report") }).addEventListener("click", () => this.plugin.reportProblem(reported));
 			}
 			this.offerPartialUndo(made);
 		} finally {

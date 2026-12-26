@@ -28,7 +28,8 @@ Things to try:
 your notes link to, the note you last worked on, and your open tasks. They come from names, dates
 and link counts Obsidian already has; no note is read and no model is asked to make them. Below
 them stands what needs no model at all: *Check my vault* and *Find a passage in my notes*. A
-message that fails because there is no server or no model leads to the setup checklist.
+message that fails because there is no server or no model leads to the setup checklist; while the
+model is still being downloaded, it says how far the download is.
 
 ### Commands
 

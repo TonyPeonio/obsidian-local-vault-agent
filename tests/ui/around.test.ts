@@ -131,6 +131,58 @@ describe("the setup checklist, with its actions", () => {
 		await p.dialogWith(t("setup.title"));
 	});
 
+	it("a download goes on when it is closed: the chat shows how far it is, says so to whoever asks meanwhile, and asks for no second one", async () => {
+		const p = await startPlugin({ notes: { [NOTE]: "alpha\n" }, server: { models: [] }, settings: { model: "qwen3.5:9b" } });
+		let go: () => void = () => undefined;
+		p.server.pulling = new Promise<void>((r) => (go = r));
+		await p.chat();
+		p.run("setup-checklist");
+		await p.dialogWith(t("setup.title"));
+		(await until("the button", () => Array.from(p.dialog!.modalEl.querySelectorAll<HTMLButtonElement>(".lva-setup-step button")).find((b) => b.textContent?.startsWith("Download")))).click();
+		p.dialog!.close();
+		const status = () => p.panel.querySelector(".lva-status")!.textContent ?? "";
+		await until("the status line", () => status().includes("Downloading qwen3.5:4b: 1.2 GB of 3.3 GB (36%)"));
+		const told = p.notices.length;
+		p.server.replies = [{ error: 'model "qwen3.5:9b" not found, try pulling it first', status: 404 }];
+		await p.ask("Hello?");
+		await p.answered();
+		expect(p.bubbles.at(-1)).toBe(t("view.stillDownloading", { model: "qwen3.5:4b", pct: "1.2 GB of 3.3 GB (36%)" }));
+		expect(p.buttons(p.panel.querySelector<HTMLElement>(".lva-error")!)).toEqual([t("view.welcome.setup")]);
+		expect(p.notices.slice(told).join()).not.toContain("not installed");
+		await p.click(t("view.welcome.setup"));
+		await p.dialogWith("(36%)");
+		expect(p.buttons()).toContain(t("setup.cancel"));
+		p.dialog!.close();
+		go();
+		await until("the model in use", () => p.saved.model === "qwen3.5:4b");
+		await until("the end in the status line", () => !status().includes("Downloading"));
+		expect(p.server.requests.filter((r) => r.includes("/api/pull"))).toHaveLength(1);
+		// Without a download on its way the server's words are shown as they are.
+		p.server.replies = [{ error: 'model "x" not found, try pulling it first', status: 404 }];
+		await p.ask("And now?");
+		await p.answered();
+		expect(p.bubbles.at(-1)).toContain('model "x" not found');
+	});
+
+	it("while the index is built, which can take an hour, a model can be downloaded", async () => {
+		const p = await startPlugin({ server: { models: [] }, settings: { semanticSearch: true } });
+		vi.spyOn(p.plugin.index, "syncAll").mockReturnValue(new Promise(() => undefined));
+		await p.plugin.setupRun.run([{ kind: "index" }]);
+		await p.plugin.setupRun.run([{ kind: "pull", model: "qwen3.5:4b", role: "chat" }]);
+		expect(p.saved.model).toBe("qwen3.5:4b");
+	});
+
+	it("a plugin that is switched off lets go of its download, so that the next start does not begin one beside it", async () => {
+		const p = await open({ server: { models: [] }, settings: { model: "qwen3.5:9b" } });
+		p.server.pulling = new Promise(() => undefined);
+		(await until("the button", () => Array.from(p.dialog!.modalEl.querySelectorAll<HTMLButtonElement>(".lva-setup-step button")).find((b) => b.textContent?.startsWith("Download")))).click();
+		await until("the download", () => p.plugin.setupRun.download?.progress.includes("36%"));
+		p.dialog!.close();
+		(p.plugin as unknown as { unload(): void }).unload();
+		await until("its end", () => !p.plugin.setupRun.running);
+		expect([p.saved.model, p.plugin.setupRun.failed]).toEqual(["qwen3.5:9b", null]);
+	});
+
 	it("goes to a chat without the model from there: the vault check, and /find", async () => {
 		const p = await open({ server: { down: true } });
 		await p.click(t("setup.noModel.garden"));

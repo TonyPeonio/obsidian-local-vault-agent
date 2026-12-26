@@ -378,6 +378,7 @@ const en = {
 	"view.stats.rateAbout": "about {rate} tokens/s",
 	"view.stats.prompt": "{tokens} prompt tokens",
 	"view.stats.load": "model loaded in {time}",
+	"view.stillDownloading": "{model} is still being downloaded ({pct}). Ask again when it is there. Meanwhile, /find and /garden work without it.",
 	"view.status.context": "Context {used} / {total} ({pct}%)",
 
 	// Scheduled jobs while they run
@@ -452,6 +453,7 @@ const en = {
 	"setup.pull": "Download {model}",
 	"setup.pull.size": "Download {model} ({size})",
 	"setup.pulling": "Downloading {model}: {pct}",
+	"setup.leaveOpen": "Leave Obsidian open until it is there. You can close this window.",
 	"setup.useModel": "Use {model}",
 	"setup.buildIndex": "Build the index",
 	"setup.openSettings": "Open settings",

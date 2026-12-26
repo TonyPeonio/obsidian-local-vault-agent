@@ -101,9 +101,14 @@ export function bestInstalled(models: ModelInfo[], tier: MachineTier): ModelInfo
 	return fits.reduce((a, b) => (measured(b) - measured(a) || b.size - a.size) > 0 ? b : a);
 }
 
+/** Whether a failed message says that the model is not installed. */
+export function isModelMissing(message: string): boolean {
+	return /\bmodel\b.*\bnot found\b|try pulling it first/i.test(message);
+}
+
 /** Whether a failed message is one the setup checklist can mend: no server, or a model that is not there or cannot call tools. */
 export function isSetupProblem(message: string): boolean {
-	return /^Cannot reach |\bmodel\b.*\bnot found\b|try pulling it first|does not support tools/i.test(message);
+	return isModelMissing(message) || /^Cannot reach |does not support tools/i.test(message);
 }
 
 /** What the plugin knows about the server when it checks it outside the setup checklist. */

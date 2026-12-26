@@ -379,6 +379,8 @@ export class FakeServer {
 	/** True: the server refuses requests from Obsidian's page (CORS), as Ollama does until it is told not to; `requestUrl` still gets through. */
 	blocked = false;
 	replies: Reply[] = [];
+	/** Holds every download back at its half until the promise is settled. */
+	pulling: Promise<unknown> | null = null;
 	/** The chat requests, as sent (warm-ups are counted apart). */
 	readonly chats: any[] = [];
 	warmUps = 0;
@@ -414,8 +416,10 @@ export class FakeServer {
 		const sent = JSON.parse(init.body ?? "{}");
 		const end = { message: { content: "" }, done: true, done_reason: "stop", prompt_eval_count: 100, eval_count: 10 };
 		if (new URL(url).pathname === "/api/pull") {
-			this.models.push({ name: sent.model, size: 5e9, capabilities: /embed/.test(sent.model) ? ["embedding"] : ["completion", "tools"] });
-			return stream([{ status: "pulling", completed: 50, total: 100 }, { status: "success" }]);
+			const arrived = () => void this.models.push({ name: sent.model, size: 5e9, capabilities: /embed/.test(sent.model) ? ["embedding"] : ["completion", "tools"] });
+			if (this.pulling) void this.pulling.then(arrived);
+			else arrived();
+			return stream([{ status: "pulling", completed: 1.2e9, total: 3.3e9 }, { status: "success" }], this.pulling ?? undefined, init.signal);
 		}
 		if (sent.options?.num_predict === 1) {
 			this.warmUps++;
