@@ -486,7 +486,7 @@ describe("the plugin's report with a check turned off", () => {
 			vault,
 			dailyFolder: "",
 			gardenMemory: emptyMemory(),
-			gardenMemoryPath: "plugin/garden-memory.json",
+			gardenFile: { write: async () => {} },
 			app: { vault: { getFileByPath: () => null, adapter: { write: async () => {} } } },
 			saveSettings: async () => {
 				saves++;

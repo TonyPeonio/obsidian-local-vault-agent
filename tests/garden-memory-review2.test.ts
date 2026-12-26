@@ -255,7 +255,7 @@ describe("an approved repoint that is undone", () => {
 			undo: new UndoStack(),
 			dailyFolder: "",
 			gardenMemory: emptyMemory(),
-			gardenMemoryPath: "plugin/garden-memory.json",
+			gardenFile: { write: async () => {} },
 			app: { vault: { getFileByPath: () => null, adapter: { write: async () => {} } } },
 		});
 		return { p, view, vault, shown };

@@ -80,7 +80,7 @@ describe("text that was typed and not sent", () => {
 		expect(p.input.value).toBe('About this selected text:\n"""\nalpha\n"""\n\nis the second step right?');
 	});
 
-	it("is kept with the messages that wait for the running reply, in their order", async () => {
+	it("is kept with the messages that wait for the running reply, in their order, after the question it answers", async () => {
 		const p = await asked();
 		p.server.replies = [{ content: "A long answer that does not end.", wait: new Promise(() => {}) }];
 		await p.ask("Tell me more");
@@ -91,7 +91,23 @@ describe("text that was typed and not sent", () => {
 		p.key("Enter");
 		p.type("And also");
 		await until("two to wait", () => p.panel.querySelectorAll(".lva-queued").length === 2);
-		expect((await restart(p)).input.value).toBe("First of all, why?\n\nThen how?\n\nAnd also");
+		expect((await restart(p)).input.value).toBe("Tell me more\n\nFirst of all, why?\n\nThen how?\n\nAnd also");
+	});
+
+	it("a question that was still being answered when Obsidian was quit comes first; one that was answered is in the chat, though Obsidian was quit at once", async () => {
+		const p = await asked();
+		p.server.replies = [{ content: "A long answer that does not end.", wait: new Promise(() => {}) }];
+		await p.ask("Tell me more");
+		await until("the turn", () => p.running);
+		p.type("And why?");
+		const again = await restart(p);
+		expect([again.input.value, again.bubbles]).toEqual(["Tell me more\n\nAnd why?", ["What is alpha?", "The first letter."]]);
+		again.type("");
+		again.server.replies = [{ content: "It is a letter." }];
+		await again.ask("Tell me more");
+		await again.answered();
+		const last = await restart(again);
+		expect([last.input.value, last.bubbles.at(-1)]).toEqual(["", "It is a letter."]);
 	});
 
 	it("a message that waited and was sent is not in the box again", async () => {

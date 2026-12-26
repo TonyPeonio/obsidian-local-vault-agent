@@ -421,7 +421,7 @@ describe("/garden in the plugin", () => {
 			vault,
 			dailyFolder: "",
 			gardenMemory: emptyMemory(),
-			gardenMemoryPath: "plugin/garden-memory.json",
+			gardenFile: { write: async (memory: unknown) => void saved.push(JSON.stringify(memory)) },
 			app: { vault: { getFileByPath: () => null, adapter: { write: async (_path: string, data: string) => void saved.push(data) } } },
 		});
 		return { p, view, vault, shownReports, saved };

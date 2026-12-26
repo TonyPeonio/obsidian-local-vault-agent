@@ -6,8 +6,8 @@ import { PLUGIN_DIR, change, control, settle, startPlugin, stopPlugin, until, ty
 /**
  * The files the plugin keeps in its folder. People update from any version, and a file can be cut
  * short by a crash or a sync: each file as older versions wrote it still works, and a broken one
- * costs what was in it, never the plugin. Of the settings, the change history and the changes that
- * wait for a review a copy is kept then. When a format changes, add the old form here.
+ * costs what was in it, never the plugin. Of the settings, the change history, the changes that wait
+ * for a review, the chat and what /garden learned a copy is kept then. When a format changes, add the old form here.
  */
 
 afterEach(stopPlugin);
@@ -427,6 +427,29 @@ describe("a file that is broken", () => {
 		expect([same.notices, same.app.hidden.has(second)]).toEqual([[], false]);
 		const other = await startPlugin({ files: { [path]: "{", [copy]: cut } });
 		expect([other.notices, other.app.hidden.get(copy), other.app.hidden.get(second)]).toEqual([[t(said, { file: second })], cut, "{"]);
+	});
+
+	it.each([
+		{ file: "chat.json", said: "notice.chatUnreadable" as const, change: async (p: Started) => {
+			p.server.replies = [{ content: "The first letter." }];
+			await p.ask("What is alpha?");
+			await p.answered();
+		} },
+		{ file: "garden-memory.json", said: "notice.gardenUnreadable" as const, change: (p: Started) => p.plugin.forgetGardenLearning() },
+	])("$file too", async ({ file, said, change }) => {
+		const [path, copy] = [f(file), f(file.replace(".", "-unreadable."))];
+		const cut = '{"messages":[{"role":"user","content":"what I asked';
+		const p = await startPlugin({ notes: { [NOTE]: "alpha\n" }, settings: { preSearch: false }, files: { [path]: cut } });
+		await p.chat();
+		await until("the copy", () => p.app.hidden.get(copy) === cut);
+		expect([p.notices, p.app.hidden.get(path)]).toEqual([[t(said, { file: copy })], cut]);
+		await change(p);
+		await until("the new file", () => p.app.hidden.get(path) !== cut);
+		expect([p.app.hidden.get(copy), Array.isArray(p.stored(file))]).toEqual([cut, false]);
+		const next = await startPlugin({ files: Object.fromEntries(p.app.hidden) });
+		await next.chat();
+		await settle();
+		expect(next.notices.filter((n) => /could not be read/.test(n))).toEqual([]);
 	});
 
 	it("a list that is missing, empty or nothing but zeros after a power cut has nothing to copy, and nothing is said", async () => {

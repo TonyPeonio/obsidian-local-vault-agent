@@ -355,7 +355,7 @@ function standIn(opts: { active?: string | null; learning?: boolean; autoApprove
 		undo: new UndoStack(),
 		dailyFolder: "Daily",
 		gardenMemory: emptyMemory(),
-		gardenMemoryPath: "plugin/garden-memory.json",
+		gardenFile: { write: async () => void saves++ },
 		app: {
 			workspace: { getActiveFile: () => (active ? { path: active, extension: active.split(".").pop() } : null) },
 			vault: {

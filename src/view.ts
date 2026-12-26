@@ -87,6 +87,8 @@ export class AgentView extends ItemView {
 	private approveAllShown: "chat" | "setting" | null = null;
 	/** The question being edited, and what stood in the message box before; null when none is. */
 	private editing: { message: ChatMessage; draft: string } | null = null;
+	/** The message the model is answering; null when it answers none. */
+	private asking: Asked | null = null;
 	/** The panel is gone: what still ends of its last turn no longer says what is typed in the message box. */
 	private closed = false;
 	private editBar!: HTMLElement;
@@ -729,12 +731,17 @@ export class AgentView extends ItemView {
 	 * the box holds that; what was typed there before is kept as well, and a question nothing was
 	 * changed in is not, because it is in the chat.
 	 */
-	private keepDraft(): void {
+	private keepDraft(waiting: readonly Pick<QueuedMessage, "text">[] = this.queue.list): void {
 		if (this.closed) return;
 		const { editing } = this;
 		const box = this.inputEl.value;
 		const typed = editing ? restoredDraft([{ text: editing.draft }], box === questionText(editing.message) ? "" : box) : box;
-		this.plugin.draft.typed(restoredDraft(this.queue.list, typed));
+		this.plugin.draft.typed(restoredDraft(waiting, typed));
+	}
+
+	/** Obsidian is about to quit: a question that is still being answered is in no file yet, and would be gone. It stands in the message box after the restart. */
+	keepAsked(): void {
+		if (this.asking) this.keepDraft([this.asking, ...this.queue.list]);
 	}
 
 	private setSendState(running: boolean): void {
@@ -1768,6 +1775,7 @@ export class AgentView extends ItemView {
 		try {
 			this.messagesEl.querySelector(".lva-welcome")?.remove();
 			this.setSendState(true);
+			this.asking = item;
 			asked = this.conversation;
 			before = new Set(asked.messages);
 			ticker = window.setInterval(progress, 1000);
@@ -1915,6 +1923,7 @@ export class AgentView extends ItemView {
 			// First of all: the lease still says whether it was stopped after it is released.
 			lease.release();
 			this.lease = null;
+			this.asking = null;
 			if (ticker !== null) window.clearInterval(ticker);
 			// "New chat" stopped it: what is on screen by now is another chat, which this says nothing about.
 			const left = asked !== null && asked !== this.conversation;

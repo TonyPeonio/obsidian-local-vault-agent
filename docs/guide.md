@@ -392,7 +392,8 @@ change, only the change is taken back and the later edits stay; if the later edi
 undo is refused rather than overwriting them. An undo is itself in the history and can be undone.
 Should `history.json` be damaged, by a crash or a sync, it starts empty again, but what was in it is
 kept beside it in `history-unreadable.json`, and a notice says so. The same holds for the changes
-waiting for your review (`pending.json`).
+waiting for your review (`pending.json`), for the chat (`chat.json`) and for what `/garden` learned
+(`garden-memory.json`).
 
 **Nothing half-written.** A write is one whole note or nothing. If you press Stop while a diff is
 open, approving it afterwards writes nothing. If the note changed while the diff was open (you
@@ -646,7 +647,8 @@ message still counts as the first question of the chat (see *Search before the f
 including tool calls and results, as markdown. The footer shows index and gist status and the
 context used by the last model call. The chat is saved and restored when you reopen the panel or
 restart Obsidian. So is what you typed and did not send yet: it stands in the message box again, with
-the messages that were still waiting for a reply to end. (Pictures you put there are in your vault,
+the messages that were still waiting for a reply to end, and with the question that was being answered
+when you quit. (Pictures you put there are in your vault,
 but have to be added to the message again.)
 
 **Past chats.** **New chat** puts the chat you leave into a list, which the button with the clock

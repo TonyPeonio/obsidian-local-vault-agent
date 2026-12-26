@@ -48,10 +48,10 @@ import { findMentions } from "./mentions";
 import { selectedText, type SelectionEdit } from "./edit-selection";
 import { DEFAULT_PROMPTS_FOLDER, examplePrompts, fillPrompt, ownPrompts, promptPieces, promptUses, replacesSelection, unknownResult, type Missing, type OwnPrompt } from "./own-prompts";
 import { queuePreview } from "./message-queue";
-import { PastChats, chatFile, parseChat, type SavedChat } from "./past-chats";
+import { PastChats, chatFile, savedChat, type SavedChat } from "./past-chats";
 import { PastChatsModal } from "./past-chats-modal";
 import { Draft } from "./draft";
-import { KeptList, copyAside } from "./kept-list";
+import { KeptFile, copyAside } from "./kept-list";
 import { answerNoteName, answerNoteText, freePath } from "./answer-note";
 import { cosine } from "./index";
 import { LECTURE_TOOLS, allowedLectures, lectureCompanionApi, type LectureCompanionApi, type LocalVaultAgentApi } from "./lecture-companion";
@@ -237,8 +237,6 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		this.chatPath = `${pluginDir}/chat.json`;
 		this.pastChats = new PastChats(this.app.vault.adapter, `${pluginDir}/chats`, () => this.settings.pastChats);
 		this.draft = new Draft(this.app.vault.adapter, `${pluginDir}/draft.txt`);
-		// (Quitting does not close the panels, so what was typed last is written here.)
-		this.registerEvent(this.app.workspace.on("quit", (tasks) => tasks.addPromise(this.draft.flush())));
 		const gistPath = `${pluginDir}/gists.json`;
 		this.gists = new GistCache(
 			this.client,
@@ -262,9 +260,11 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			},
 		);
 
-		const kept = (name: string, said: "notice.historyUnreadable" | "notice.pendingUnreadable") => new KeptList(this.app.vault.adapter, `${pluginDir}/${name}`, (file) => void new Notice(t(said, { file }), 0));
+		const kept = (name: string, said: "notice.historyUnreadable" | "notice.pendingUnreadable" | "notice.chatUnreadable" | "notice.gardenUnreadable", valid?: (data: unknown) => boolean) => new KeptFile(this.app.vault.adapter, `${pluginDir}/${name}`, (file) => void new Notice(t(said, { file }), 0), valid);
 		const historyFile = kept("history.json", "notice.historyUnreadable");
 		const pendingFile = kept("pending.json", "notice.pendingUnreadable");
+		this.chatFile = kept("chat.json", "notice.chatUnreadable", (data) => savedChat(data) !== null);
+		this.gardenFile = kept("garden-memory.json", "notice.gardenUnreadable", (data) => typeof data === "object" && data !== null && !Array.isArray(data));
 		const visionPath = `${pluginDir}/image-cache.json`;
 		const readJson = async (path: string): Promise<unknown> => {
 			try {
@@ -276,16 +276,24 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		};
 		this.undo.load(await historyFile.read());
 		this.pending.load(await pendingFile.read());
-		this.gardenMemoryPath = `${pluginDir}/garden-memory.json`;
-		this.gardenMemory = parseMemory(await readJson(this.gardenMemoryPath));
+		this.gardenMemory = parseMemory(await this.gardenFile.read());
 		let historyTimer: number | null = null;
+		const saveHistory = () => {
+			if (historyTimer !== null) window.clearTimeout(historyTimer);
+			historyTimer = null;
+			return historyFile.write(this.undo.toJSON());
+		};
+		// Quitting closes no panel, and what waits a moment before it is written would wait in vain.
+		this.registerEvent(
+			this.app.workspace.on("quit", (tasks) => {
+				for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) if (leaf.view instanceof AgentView) leaf.view.keepAsked();
+				tasks.addPromise(Promise.all([this.draft.flush(), this.writeChatNow?.(), historyTimer === null ? null : saveHistory()]));
+			}),
+		);
 		this.register(
 			this.undo.onChange(() => {
 				if (historyTimer !== null) window.clearTimeout(historyTimer);
-				historyTimer = window.setTimeout(() => {
-					historyTimer = null;
-					void historyFile.write(this.undo.toJSON());
-				}, 1000);
+				historyTimer = window.setTimeout(() => void saveHistory(), 1000);
 			}),
 		);
 		this.register(
@@ -688,13 +696,15 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	}
 
 	private chatPath = "";
+	private chatFile!: KeptFile;
+	/** Writes the chat that waits to be written; null when none does. */
+	private writeChatNow: (() => Promise<void>) | null = null;
 	private chatSaveTimer: number | null = null;
 
 	/** The last conversation, so a chat survives closing the panel or restarting Obsidian. */
 	async loadChat(): Promise<ChatMessage[] | null> {
 		try {
-			if (!this.chatPath || !(await this.app.vault.adapter.exists(this.chatPath))) return null;
-			const chat = parseChat(await this.app.vault.adapter.read(this.chatPath));
+			const chat = this.chatPath ? savedChat(await this.chatFile.read()) : null;
 			if (!chat) return null;
 			if (chat.id) this.lastChatId = chat.id;
 			this.lastChatUsage = chat.usage ?? null;
@@ -721,28 +731,35 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	private chatWrites: Promise<void> = Promise.resolve();
 	private pastChats!: PastChats;
 
-	private writeChat(chat: SavedChat): void {
+	private writeChat(chat: SavedChat): Promise<void> {
 		const data = chatFile(chat);
-		this.chatWrites = this.chatWrites.then(() => this.app.vault.adapter.write(this.chatPath, data)).catch((err: unknown) => log.warn(`The chat could not be saved: ${err instanceof Error ? err.message : String(err)}`));
+		this.chatWrites = this.chatWrites.then(() => this.chatFile.writeText(data));
+		return this.chatWrites;
 	}
 
 	/** `earlier` is what the model no longer gets of it. Both lists are read when the file is written, a moment later. */
 	saveChat(messages: ChatMessage[], id?: string, usage?: UsageInfo | null, earlier?: ChatMessage[]): void {
 		if (!this.chatPath) return;
 		this.chatTime = Date.now();
+		this.forgetChatSave();
+		this.writeChatNow = () => {
+			this.forgetChatSave();
+			return this.writeChat({ id: id ?? "", messages, earlier, usage, time: this.chatTime });
+		};
+		this.chatSaveTimer = window.setTimeout(() => void this.writeChatNow?.(), 500);
+	}
+
+	private forgetChatSave(): void {
 		if (this.chatSaveTimer !== null) window.clearTimeout(this.chatSaveTimer);
-		this.chatSaveTimer = window.setTimeout(() => {
-			this.chatSaveTimer = null;
-			this.writeChat({ id: id ?? "", messages, earlier, usage, time: this.chatTime });
-		}, 500);
+		this.chatSaveTimer = null;
+		this.writeChatNow = null;
 	}
 
 	/** The chat on screen is left for a new one or a past one: it goes into the list of past chats. */
 	leaveChat(messages: ChatMessage[], id: string, usage: UsageInfo | null, earlier?: ChatMessage[]): void {
 		if (!this.chatPath) return;
 		// What was about to be saved is being put away; saved later, it would be back after a restart.
-		if (this.chatSaveTimer !== null) window.clearTimeout(this.chatSaveTimer);
-		this.chatSaveTimer = null;
+		this.forgetChatSave();
 		const kept = this.pastChats.keep({ id, messages, earlier, usage }, this.chatTime || Date.now());
 		// Its failure is told below, when its turn comes.
 		kept.catch(() => undefined);
@@ -755,11 +772,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 				new Notice(t("past.notKept", { error }), 10000);
 				return;
 			}
-			try {
-				if (await this.app.vault.adapter.exists(this.chatPath)) await this.app.vault.adapter.remove(this.chatPath);
-			} catch {
-				// nothing to clear
-			}
+			await this.chatFile.remove();
 		});
 	}
 
@@ -771,7 +784,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	/** A past chat is the current one now, as old as it was: opening it is not adding to it. */
 	takeUpChat(chat: SavedChat): void {
 		this.chatTime = chat.time ?? Date.now();
-		this.writeChat({ ...chat, time: this.chatTime });
+		void this.writeChat({ ...chat, time: this.chatTime });
 	}
 
 	/** The notes of the prompts folder, each a command. */
@@ -1326,15 +1339,10 @@ export default class LocalVaultAgentPlugin extends Plugin {
 
 	/** What /garden has learned (garden-memory.json in the plugin folder; never sent anywhere). */
 	gardenMemory: GardenMemory = emptyMemory();
-	private gardenMemoryPath = "";
+	private gardenFile: KeptFile | null = null;
 
 	private async saveGardenMemory(): Promise<void> {
-		if (!this.gardenMemoryPath) return;
-		try {
-			await this.app.vault.adapter.write(this.gardenMemoryPath, JSON.stringify(this.gardenMemory));
-		} catch (err) {
-			log.warn(`could not save what /garden learned: ${(err as Error).message}`);
-		}
+		await this.gardenFile?.write(this.gardenMemory);
 	}
 
 	/**

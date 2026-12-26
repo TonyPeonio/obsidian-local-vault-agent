@@ -93,17 +93,22 @@ export function chatFile(chat: SavedChat): string {
 /** Reads a stored chat; null for anything that is none. */
 export function parseChat(raw: string): SavedChat | null {
 	try {
-		const data = JSON.parse(raw) as { id?: unknown; messages?: unknown; earlier?: unknown; usage?: Partial<UsageInfo> | null; time?: unknown } | null;
-		if (!data || !Array.isArray(data.messages)) return null;
-		const u = data.usage;
-		const usage = u && typeof u.promptTokens === "number" && typeof u.completionTokens === "number" && typeof u.numCtx === "number" && u.numCtx > 0 ? { promptTokens: u.promptTokens, completionTokens: u.completionTokens, numCtx: u.numCtx } : null;
-		// A message that is none is left out: everything that reads a chat counts on a role and a text.
-		const valid = (list: unknown[]) => (list as (Partial<ChatMessage> | null)[]).filter((m): m is ChatMessage => typeof m?.role === "string" && typeof m.content === "string");
-		const earlier = Array.isArray(data.earlier) ? valid(data.earlier) : [];
-		return { id: typeof data.id === "string" ? data.id : "", messages: valid(data.messages), ...(earlier.length > 0 ? { earlier } : {}), usage, ...(typeof data.time === "number" ? { time: data.time } : {}) };
+		return savedChat(JSON.parse(raw));
 	} catch {
 		return null;
 	}
+}
+
+/** The chat in what a file held; null when that is no chat. */
+export function savedChat(held: unknown): SavedChat | null {
+	const data = held as { id?: unknown; messages?: unknown; earlier?: unknown; usage?: Partial<UsageInfo> | null; time?: unknown } | null;
+	if (!data || !Array.isArray(data.messages)) return null;
+	const u = data.usage;
+	const usage = u && typeof u.promptTokens === "number" && typeof u.completionTokens === "number" && typeof u.numCtx === "number" && u.numCtx > 0 ? { promptTokens: u.promptTokens, completionTokens: u.completionTokens, numCtx: u.numCtx } : null;
+	// A message that is none is left out: everything that reads a chat counts on a role and a text.
+	const valid = (list: unknown[]) => (list as (Partial<ChatMessage> | null)[]).filter((m): m is ChatMessage => typeof m?.role === "string" && typeof m.content === "string");
+	const earlier = Array.isArray(data.earlier) ? valid(data.earlier) : [];
+	return { id: typeof data.id === "string" ? data.id : "", messages: valid(data.messages), ...(earlier.length > 0 ? { earlier } : {}), usage, ...(typeof data.time === "number" ? { time: data.time } : {}) };
 }
 
 /** The chats whose title or questions have every word of the filter. */

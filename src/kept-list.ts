@@ -2,13 +2,13 @@ import { log } from "./log";
 import type { ChatStorage } from "./past-chats";
 
 /**
- * A list the plugin keeps in a file of its own and the user would miss: the change history and the
- * changes waiting for a review. A file that cannot be read (cut short by a crash or by a sync)
- * counts as an empty list, and the next change would be written over it; what is in it is copied
- * aside first. No Obsidian imports.
+ * What the plugin keeps in a file of its own and the user would miss: the change history, the
+ * changes waiting for a review, the chat, and what /garden learned. A file that cannot be read (cut
+ * short by a crash or by a sync) counts as an empty one, and the next change would be written over
+ * it; what is in it is copied aside first. No Obsidian imports.
  */
 
-type Storage = Pick<ChatStorage, "exists" | "read" | "write">;
+type Storage = Pick<ChatStorage, "exists" | "read" | "write" | "remove">;
 
 /**
  * Copies a file that cannot be made sense of to "<name>-unreadable.json" beside it, for the user to
@@ -28,28 +28,29 @@ export async function copyAside(storage: Storage, path: string): Promise<{ copy:
 	}
 }
 
-export class KeptList {
-	/** The file held something that is no list, or could not be read at all: it is not written over before that is copied aside. */
+export class KeptFile {
+	/** The file held something else, or could not be read at all: it is not written over before that is copied aside. */
 	private unread = false;
 	/** One write at a time, so that an older list never ends up over a newer one. */
 	private last: Promise<void> = Promise.resolve();
 
-	/** `onCopied` is told the name of a copy that was made. */
+	/** `onCopied` is told the name of a copy that was made. `valid` says whether what is in the file is what the plugin wrote there; without it that is a list. */
 	constructor(
 		private storage: Storage,
 		private path: string,
 		private onCopied: (copy: string) => void,
+		private valid: (data: unknown) => boolean = Array.isArray,
 	) {}
 
-	/** The list in the file; null when there is none. */
-	async read(): Promise<unknown[] | null> {
+	/** What is in the file; null when there is nothing. */
+	async read(): Promise<unknown> {
 		const text = await this.text();
 		if (text !== null) {
 			try {
-				const list: unknown = JSON.parse(text);
-				if (Array.isArray(list)) return list as unknown[];
+				const data: unknown = JSON.parse(text);
+				if (this.valid(data)) return data;
 			} catch {
-				// No list, as below.
+				// Something else, as below.
 			}
 			// Nothing is in it, or, after a power cut, nothing but zeros: there is nothing to keep.
 			if (!text.split("\0").join("").trim()) return null;
@@ -80,16 +81,29 @@ export class KeptList {
 		if (made) this.onCopied(copy);
 	}
 
-	write(list: readonly unknown[]): Promise<void> {
-		const text = JSON.stringify(list);
+	write(data: unknown): Promise<void> {
+		return this.writeText(JSON.stringify(data));
+	}
+
+	writeText(text: string): Promise<void> {
+		return this.next(() => this.storage.write(this.path, text));
+	}
+
+	remove(): Promise<void> {
+		return this.next(async () => {
+			if (await this.storage.exists(this.path)) await this.storage.remove(this.path);
+		});
+	}
+
+	private next(change: () => Promise<void>): Promise<void> {
 		this.last = this.last
 			.then(async () => {
 				// The file as it is now: a sync may have put another one there since the start.
 				if (this.unread) await this.setAside();
-				await this.storage.write(this.path, text);
+				await change();
 				this.unread = false;
 			})
-			.catch((err: unknown) => log.warn(`A list of changes could not be saved: ${err instanceof Error ? err.message : String(err)}`));
+			.catch((err: unknown) => log.warn(`${this.path.slice(this.path.lastIndexOf("/") + 1)} could not be saved: ${err instanceof Error ? err.message : String(err)}`));
 		return this.last;
 	}
 }

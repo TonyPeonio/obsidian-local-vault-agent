@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AUTO_CONTINUE_TEXT } from "../src/agent";
 import LocalVaultAgentPlugin from "../src/main";
 import { ATTACHED_OPENING } from "../src/mentions";
-import { DEFAULT_PAST_CHATS, PastChats, describeChat, matchPastChats, normalizePastChats, parseChat, type ChatStorage, type SavedChat } from "../src/past-chats";
+import { DEFAULT_PAST_CHATS, PastChats, describeChat, matchPastChats, normalizePastChats, parseChat, savedChat, type ChatStorage, type SavedChat } from "../src/past-chats";
+import { KeptFile } from "../src/kept-list";
 import { DEFAULT_SETTINGS, migrateSettings } from "../src/settings";
 import type { ChatMessage } from "../src/types";
 import { Notice } from "./obsidian-mock";
@@ -245,6 +246,7 @@ describe("leaving a chat", () => {
 			app: { vault: { adapter: storage } },
 			settings: { ...DEFAULT_SETTINGS },
 			chatPath: "plugin/chat.json",
+			chatFile: new KeptFile(storage, "plugin/chat.json", () => {}, (data) => savedChat(data) !== null),
 			chatSaveTimer: null,
 			chatTime: 0,
 			chatWrites: Promise.resolve(),

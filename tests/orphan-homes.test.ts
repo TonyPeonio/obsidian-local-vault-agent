@@ -546,7 +546,7 @@ function standIn(opts: { learning?: boolean; autoApprove?: boolean; notes?: Reco
 		undo: new UndoStack(),
 		dailyFolder: "",
 		gardenMemory: emptyMemory(),
-		gardenMemoryPath: "plugin/garden-memory.json",
+		gardenFile: { write: async () => {} },
 		app: { vault: { getFileByPath: () => null, adapter: { write: async () => {} } } },
 		agent: untouchable("agent"),
 		client: untouchable("client"),

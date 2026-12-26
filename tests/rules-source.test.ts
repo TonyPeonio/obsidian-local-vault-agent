@@ -135,12 +135,12 @@ describe("a note is changed only where a diff was approved first", () => {
 	});
 
 	it("the plugin's own files are written only from main.ts, and the number of places is known: a note never is", () => {
-		expect(counted(ADAPTER)).toEqual({ "src/main.ts": 9 });
+		expect(counted(ADAPTER)).toEqual({ "src/main.ts": 6 });
 	});
 
 	it("...and from three files that main.ts gives the file system to, each for a path in the plugin's folder", () => {
-		expect(counted(STORAGE)).toEqual({ "src/draft.ts": 2, "src/kept-list.ts": 2, "src/past-chats.ts": 5 });
-		const given = SRC.flatMap((f) => [...f.text.matchAll(/new (?:PastChats|Draft|KeptList)\(this\.app\.vault\.adapter, (`[^`]*)/g)].map((m) => `${f.path} ${m[1]}`));
+		expect(counted(STORAGE)).toEqual({ "src/draft.ts": 2, "src/kept-list.ts": 3, "src/past-chats.ts": 5 });
+		const given = SRC.flatMap((f) => [...f.text.matchAll(/new (?:PastChats|Draft|KeptFile)\(this\.app\.vault\.adapter, (`[^`]*)/g)].map((m) => `${f.path} ${m[1]}`));
 		expect(given).toEqual(["src/main.ts `${pluginDir}/chats", "src/main.ts `${pluginDir}/draft.txt", "src/main.ts `${pluginDir}/${name}"]);
 	});
 });

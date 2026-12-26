@@ -563,6 +563,8 @@ const en = {
 	"notice.settingsHeld": "Local Vault Agent has not started yet: another program is holding its settings file ({file}), so it cannot tell which folders you excluded. It starts by itself as soon as the file can be read.",
 	"notice.settingsUnreadable": "This plugin's settings file could not be read, so it starts with the default settings and these excluded folders: {folders}. A copy of the file is in {file}. Check Settings → Local Vault Agent → Excluded folders before you ask anything.",
 	"notice.historyUnreadable": "The change history could not be read, so it starts empty: earlier changes can no longer be undone from here. A copy of the file is in {file}.",
+	"notice.chatUnreadable": "Your last chat could not be read, so the panel starts with an empty one. A copy of the file is in {file}.",
+	"notice.gardenUnreadable": "What /garden had learned (the suggestions you turned down, the notes you renamed) could not be read, so it starts anew. A copy of the file is in {file}.",
 	"notice.pendingUnreadable": "The changes waiting for your review could not be read, so the list starts empty. A copy of the file is in {file}.",
 	"notice.embedMissing": "{model} is not on the server. Until it is, or another embedding model is set, notes are found by their words only.",
 	"notice.excludedUnreadable": "The excluded folders in this plugin's settings file could not be read. The ones it starts with count now ({folders}): check them under Settings → Local Vault Agent → Excluded folders.",

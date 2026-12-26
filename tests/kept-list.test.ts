@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { KeptList } from "../src/kept-list";
+import { KeptFile } from "../src/kept-list";
 
 /** The change history and the changes waiting for a review, when their file cannot be read (what a user sees of it: ui/saved-files.test.ts). */
 
@@ -23,14 +23,15 @@ class Disk {
 		if (this.full) throw new Error("ENOSPC");
 		this.files.set(p, data);
 	};
+	remove = async (p: string) => void this.files.delete(p);
 }
 const over = (text: string) => {
 	const disk = new Disk();
 	disk.files.set(PATH, text);
 	const said: string[] = [];
-	return { disk, said, list: new KeptList(disk, PATH, (copy) => said.push(copy)) };
+	return { disk, said, list: new KeptFile(disk, PATH, (copy) => said.push(copy)) };
 };
-async function read(list: KeptList): Promise<unknown[] | null> {
+async function read(list: KeptFile): Promise<unknown> {
 	const got = list.read();
 	await vi.runAllTimersAsync();
 	return got;
@@ -82,5 +83,24 @@ describe("a list that is broken", () => {
 		await list.write([2]);
 		expect(said).toEqual([COPY, "plugin/history-unreadable-2.json"]);
 		expect([...disk.files.values()]).toEqual(["[2]", '[{"id":', '[{"id":1}]']);
+	});
+
+	it("and is no longer needed: it is copied before it is removed", async () => {
+		const { disk, said, list } = over('[{"id":');
+		disk.full = true;
+		await read(list);
+		await list.remove();
+		expect([...disk.files]).toEqual([[PATH, '[{"id":']]);
+		disk.full = false;
+		await list.remove();
+		expect([said, [...disk.files]]).toEqual([[COPY], [[COPY, '[{"id":']]]);
+	});
+
+	it("is what the caller says is none", async () => {
+		const { disk } = over('{"messages":[]}');
+		const said: string[] = [];
+		const file = (valid: (data: unknown) => boolean) => read(new KeptFile(disk, PATH, (copy) => said.push(copy), valid));
+		expect([await file((d) => typeof d === "object"), said]).toEqual([{ messages: [] }, []]);
+		expect([await file(() => false), said]).toEqual([null, [COPY]]);
 	});
 });
