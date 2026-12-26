@@ -338,7 +338,9 @@ speed test, and so the offer, is for Ollama only.
 the same arguments in the turn (it shows the model the earlier result instead), and ends the turn
 with a wrap-up answer at the third repeat. A path that does not exist comes back with the notes
 that do exist in that folder, `list_notes` shows every note's size, and a regex sent as literal
-text is recognised and searched as a regex.
+text is recognised and searched as a regex. A regex cannot hold up Obsidian for long: one that is slow
+on a very long line is tried on the first part of that line, a search stops after three seconds, and
+the result tells the model what was not searched.
 
 **Undo and the change history.** Every approved write is recorded with what it replaced, the
 time, and the chat and message it came from, in `history.json` in the plugin's folder (the last 300

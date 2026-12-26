@@ -13,6 +13,7 @@ import { CodeFences, headingIn, localDate } from "../note-lines";
 import { hasFrontmatter } from "../prompts";
 import { weakMatch } from "../retrieval";
 import { isExcluded, isOutside } from "../excluded";
+import { MAX_REGEX_LINE, lineFinder, quantifierAt, type LineFinder } from "./line-finder";
 
 /**
  * The tools the model can call. Each tool returns plain text for the model; the
@@ -716,13 +717,13 @@ export const grepVault: ToolDefinition = {
 		notes.sort((a, b) => a.path.localeCompare(b.path));
 
 		/**
-		 * `find` returns where in the line the match starts, or -1. Notes are read a batch at a
+		 * `find` says where in the line the match starts, or -1. Notes are read a batch at a
 		 * time, never the whole vault at once. With `timed` (a regular expression) the search
 		 * stops once the matching itself has taken REGEX_BUDGET_MS: this runs on the UI thread.
 		 */
 		/** Notes that could not be read (locked by a sync, not on this disk): the others are still searched. */
 		const unread = new Set<string>();
-		const scan = async (find: (line: string) => number, timed: boolean) => {
+		const scan = async (find: LineFinder, timed: boolean) => {
 			/** One matching line with its context lines, for the first `limit` matches. */
 			const hits: { path: string; rows: string[] }[] = [];
 			let total = 0;
@@ -730,8 +731,7 @@ export const grepVault: ToolDefinition = {
 			const perNote: { path: string; count: number }[] = [];
 			let searched = 0;
 			let spent = 0;
-			/** Lines too long for a regular expression to be tried on all of. */
-			let capped = 0;
+			const parts = new LinesInPart();
 			batches: for (let from = 0; from < notes.length; from += READ_BATCH) {
 				if (ctx.signal?.aborted) throw new ToolError("Stopped.");
 				const batch = notes.slice(from, from + READ_BATCH);
@@ -753,8 +753,13 @@ export const grepVault: ToolDefinition = {
 					for (let i = 0; i < lines.length; i++) {
 						const h = !fences.take(lines[i]) && headingIn(lines[i]);
 						if (h && h.text) heading = `${"#".repeat(h.level)} ${h.text}`;
-						if (timed && lines[i].length > MAX_REGEX_LINE) capped++;
-						const at = find(lines[i]);
+						if (timed && looksAtClock(lines, i) && spent + performance.now() - started > REGEX_BUDGET_MS) {
+							// Of this note only a part was searched.
+							searched--;
+							break;
+						}
+						const { at, seen } = find(lines[i]);
+						parts.count(lines[i], seen);
 						if (at < 0) continue;
 						total++;
 						inNote++;
@@ -767,11 +772,11 @@ export const grepVault: ToolDefinition = {
 					spent += performance.now() - started;
 				}
 			}
-			return { hits, total, perNote, searched, capped };
+			return { hits, total, perNote, searched, parts };
 		};
 		const literal = (p: string) => {
 			const lower = p.toLowerCase();
-			return (line: string) => line.toLowerCase().indexOf(lower);
+			return (line: string) => ({ at: line.toLowerCase().indexOf(lower), seen: line.length });
 		};
 
 		let note = "";
@@ -781,7 +786,7 @@ export const grepVault: ToolDefinition = {
 			pattern = tidyAlternation(rawPattern);
 			const re = compileRegex(pattern);
 			if (re) {
-				result = await scan(regexFinder(re), true);
+				result = await scan(re, true);
 			} else {
 				note = `(The pattern is not a valid regular expression: ${tryRegexError(pattern)}. Searched for it as literal text instead.)\n`;
 				result = await scan(literal(rawPattern), false);
@@ -795,7 +800,7 @@ export const grepVault: ToolDefinition = {
 				pattern = tidyAlternation(rawPattern);
 				const re = unsafeRegex(pattern) ? null : compileRegex(pattern);
 				if (re) {
-					const asRegex = await scan(regexFinder(re), true);
+					const asRegex = await scan(re, true);
 					if (asRegex.total > 0 || asRegex.searched < notes.length) {
 						note = `(No line contains that text literally; it looks like a regular expression, so it was searched as one${pattern !== rawPattern ? `, as ${JSON.stringify(pattern)}` : ""}.)\n`;
 						result = asRegex;
@@ -812,7 +817,7 @@ export const grepVault: ToolDefinition = {
 				: "";
 		note = partial + note;
 		if (unread.size) note += unreadRemark(Array.from(unread));
-		if (result.capped) note += `(${result.capped} line${result.capped === 1 ? "" : "s"} longer than ${MAX_REGEX_LINE} characters ${result.capped === 1 ? "was" : "were"} only searched up to there.)\n`;
+		note += result.parts.remark();
 		if (result.total === 0) return partial ? `${note}No match in the notes searched so far.` : `${note}No note contains "${rawPattern}"${folder ? ` under ${folder}/` : ""}${among}.`;
 		const { hits, total, perNote } = result;
 		const counts = `${note}${total} matching line${total === 1 ? "" : "s"} in ${perNote.length} note${perNote.length === 1 ? "" : "s"}`;
@@ -863,18 +868,37 @@ function tryRegexError(pattern: string): string {
 
 /*
  * Regular expressions come from the model and run on the UI thread, where nothing can
- * interrupt one. Three bounds keep a bad pattern from freezing Obsidian: patterns that can
- * backtrack exponentially are refused before they run (unsafeRegex), a line is only matched
- * up to MAX_REGEX_LINE characters, and a vault-wide search stops after REGEX_BUDGET_MS of
- * matching and returns what it has.
+ * interrupt one. Four things keep a bad pattern from freezing Obsidian: patterns that can
+ * backtrack exponentially are refused before they run (unsafeRegex), words with ".*" between
+ * them are looked for without backtracking, a long line is only matched as far as that is quick
+ * (both in line-finder.ts), and a search stops after REGEX_BUDGET_MS of matching and returns
+ * what it has.
  */
 
 /** No search of notes needs a longer pattern, and compiling is not free either. */
 const MAX_REGEX_CHARS = 300;
-/** A regular expression only sees this much of one line (a polynomial pattern on a 100,000-character line is a freeze too). */
-const MAX_REGEX_LINE = 10_000;
-/** Matching time after which a vault-wide regular expression search returns what it has. */
+/** Matching time after which a regular expression search returns what it has. */
 export const REGEX_BUDGET_MS = 3000;
+/** Whether it is time to look at the clock before line `i`: after a long line, which can take a while by itself, and after every 200. */
+const looksAtClock = (lines: string[], i: number): boolean => i % 200 === 199 || (i > 0 && lines[i - 1].length > 500);
+
+/** The lines a regular expression was tried on only the beginning of, and what a search says about them. */
+class LinesInPart {
+	private tooLong = 0;
+	private tooSlow = 0;
+
+	count(line: string, seen: number): void {
+		if (seen >= line.length) return;
+		if (seen < MAX_REGEX_LINE) this.tooSlow++;
+		else this.tooLong++;
+	}
+
+	remark(): string {
+		const were = (n: number) => (n === 1 ? "was" : "were");
+		const long = this.tooLong ? `(${this.tooLong} line${this.tooLong === 1 ? "" : "s"} longer than ${MAX_REGEX_LINE} characters ${were(this.tooLong)} only searched up to there.)\n` : "";
+		return long + (this.tooSlow ? `(${this.tooSlow} long line${this.tooSlow === 1 ? "" : "s"} ${were(this.tooSlow)} only searched in the first part, because this pattern is slow. Use a simpler pattern.)\n` : "");
+	}
+}
 /** Notes read at a time by grep_vault. */
 const READ_BATCH = 32;
 
@@ -883,18 +907,6 @@ const readable = (vault: VaultAccess, path: string): Promise<string | null> => v
 
 /** What a search says about notes it could not read, so "no note contains it" is not taken for more than it is. */
 const unreadRemark = (paths: string[]): string => `(${paths.length === 1 ? "One note" : `${paths.length} notes`} could not be read and ${paths.length === 1 ? "was" : "were"} not searched: ${paths.slice(0, 5).join(", ")}${paths.length > 5 ? ", …" : ""}.)\n`;
-
-/** The quantifier at `i` (`*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}`): its length in the pattern and how many rounds it allows. */
-function quantifierAt(pattern: string, i: number): { length: number; min: number; max: number } | null {
-	const c = pattern[i];
-	if (c === "*") return { length: 1, min: 0, max: Infinity };
-	if (c === "+") return { length: 1, min: 1, max: Infinity };
-	if (c === "?") return { length: 1, min: 0, max: 1 };
-	const m = /^\{(\d+)(?:(,)(\d*))?\}/.exec(pattern.slice(i, i + 24));
-	if (!m) return null;
-	const min = Number(m[1]);
-	return { length: m[0].length, min, max: m[2] ? (m[3] ? Number(m[3]) : Infinity) : min };
-}
 
 /** Signs to try two parts of an expression with: Latin letters, digits, all kinds of space, and some others. */
 const SAMPLE = [...Array.from({ length: 0x250 }, (_, i) => String.fromCharCode(i)), ..."\u03b1\u0436\u2013\u2014\u2026\u201c\u201d\u2022\u2003\u3000\u4e2d\u3042"];
@@ -948,8 +960,8 @@ interface RegexGroup {
  * that ends in a literal character none of its variable parts can match (`(\d+\.)+`,
  * `([^,]*,)+`), since each round then ends at exactly one place. Repeated alternatives where one
  * begins another (`(a|ab)+`, `(.|\s)+`) are refused as well, and three `.*` side by side. This is a guard
- * against accidents, not a proof: nothing can interrupt a match once it runs, and the line cap
- * and the time budget only bound patterns that are slow rather than explosive. An invalid
+ * against accidents, not a proof: nothing can interrupt a match once it runs, and what
+ * line-finder.ts does and the time budget only bound patterns that are slow rather than explosive. An invalid
  * pattern is not this function's business: null.
  */
 export function unsafeRegex(pattern: string): string | null {
@@ -1039,22 +1051,16 @@ export function unsafeRegex(pattern: string): string | null {
 	return null;
 }
 
-/** The pattern compiled case-insensitively; null when it is not a valid regular expression. Throws for one that is not safe to run. */
-function compileRegex(pattern: string): RegExp | null {
-	let re: RegExp;
+/** What finds the pattern in a line; null when it is not a valid regular expression. Throws for one that is not safe to run. */
+function compileRegex(pattern: string): LineFinder | null {
 	try {
-		re = new RegExp(pattern, "i");
+		new RegExp(pattern, "i");
 	} catch {
 		return null;
 	}
 	const why = unsafeRegex(pattern);
 	if (why) throw new ToolError(`This regular expression was not run: ${why}. Or search for a literal word.`);
-	return re;
-}
-
-/** Where in a line the expression first matches, or -1; only the first MAX_REGEX_LINE characters of a line are looked at. */
-function regexFinder(re: RegExp): (line: string) => number {
-	return (line) => re.exec(line.length > MAX_REGEX_LINE ? line.slice(0, MAX_REGEX_LINE) : line)?.index ?? -1;
+	return lineFinder(pattern);
 }
 
 /** True when a pattern sent as literal text is almost certainly meant as a regular expression. */
@@ -1870,21 +1876,21 @@ export const findInNote: ToolDefinition = {
 		const limit = int(args, "limit", 20, 1, 100);
 		const content = await ctx.vault.read(path);
 		const lines = content.split("\n");
-		/** Where in the line the match starts, or -1. */
-		let find: (line: string) => number;
+		let find: LineFinder;
 		let note = "";
 		// Refused when it could freeze the app (see unsafeRegex); null when it is not a regular expression at all.
 		const re = useRegex ? compileRegex(pattern) : null;
-		if (re) find = regexFinder(re);
+		if (re) find = re;
 		else {
 			// Small models mangle escapes in regexes; a literal search is more useful than an error.
 			if (useRegex) note = `(The pattern is not a valid regular expression: ${tryRegexError(pattern)}. Searched for it as literal text instead.)\n`;
 			const lower = pattern.toLowerCase();
-			find = (line) => line.toLowerCase().indexOf(lower);
+			find = (line) => ({ at: line.toLowerCase().indexOf(lower), seen: line.length });
 		}
 		const hits: { line: number; at: number; under: string }[] = [];
 		const started = performance.now();
 		let searched = lines.length;
+		const parts = new LinesInPart();
 		// The headings each line sits under, so a match in a long log says which entry it is in:
 		// "the decision about the belts" was found at once, and then the meeting it was made in was
 		// guessed at, section by section.
@@ -1892,7 +1898,7 @@ export const findInNote: ToolDefinition = {
 		const fences = new CodeFences();
 		for (let i = 0; i < lines.length; i++) {
 			// A slow expression on a very long note: stop and say so, as grep_vault does.
-			if (re && i % 200 === 199 && performance.now() - started > REGEX_BUDGET_MS) {
+			if (re && looksAtClock(lines, i) && performance.now() - started > REGEX_BUDGET_MS) {
 				searched = i;
 				break;
 			}
@@ -1901,10 +1907,12 @@ export const findInNote: ToolDefinition = {
 				while (stack.length && stack[stack.length - 1].level >= h.level) stack.pop();
 				stack.push(h);
 			}
-			const at = find(lines[i]);
+			const { at, seen } = find(lines[i]);
+			parts.count(lines[i], seen);
 			// A lone top-level title is the note's name again; the path starts below it.
 			if (at >= 0) hits.push({ line: i, at, under: (stack.length > 1 && stack[0].level === 1 ? stack.slice(1) : stack).map((x) => x.text).join(" › ") });
 		}
+		note += parts.remark();
 		if (searched < lines.length) note = `(This pattern is slow: the search was stopped after ${REGEX_BUDGET_MS / 1000} s at line ${searched} of ${lines.length}, so the result is incomplete. Use a simpler pattern.)\n${note}`;
 		if (hits.length === 0) {
 			return searched < lines.length ? `${note}No match in the lines searched so far.` : `${note}No lines in ${path} contain "${pattern}". The note has ${lines.length} lines (${content.length} characters).`;
