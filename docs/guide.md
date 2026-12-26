@@ -162,9 +162,10 @@ read that line later. A few things to know:
 - *Approve all in this chat* does not cover these edits: each one shows its diff, unless the setting
   that writes changes without asking is on.
 
-**Vault suggestions.** *Suggest vault improvements* (`/garden`) reads the whole vault in under a
-second, without the model, and reports in the chat: broken links, daily inboxes that filled up,
-notes whose names appear in other notes without a wikilink, duplicate notes, orphans and stubs. It
+**Vault suggestions.** *Suggest vault improvements* (`/garden`) reads the whole vault, without the
+model, and reports in the chat: broken links, daily inboxes that filled up, notes whose names appear
+in other notes without a wikilink, duplicate notes, orphans and stubs. In a small vault that takes
+under a second; with many thousands of notes it takes longer, and you can go on writing meanwhile. It
 writes nothing to the vault and never creates tasks or checkboxes, so task queries over the vault
 stay clean. Under the report is one button per section, and each acts on the findings listed:
 
@@ -376,7 +377,9 @@ speed test, and so the offer, is for Ollama only.
 the same arguments in the turn (it shows the model the earlier result instead), and ends the turn
 with a wrap-up answer at the third repeat. A path that does not exist comes back with the notes
 that do exist in that folder, `list_notes` shows every note's size, and a regex sent as literal
-text is recognised and searched as a regex.
+text is recognised and searched as a regex. A regex cannot hold up Obsidian for long: one that is slow
+on a very long line is tried on the first part of that line, a search stops after three seconds, and
+the result tells the model what was not searched.
 
 **Undo and the change history.** Every approved write is recorded with what it replaced, the
 time, and the chat and message it came from, in `history.json` in the plugin's folder (the last 300
@@ -725,7 +728,9 @@ stores the vectors in the plugin's folder (`index-shards/`, see [Large vaults](b
 The index updates incrementally when you change notes. A passage is ranked by meaning and by
 the question's words together. A word is found in the singular and the plural (*box*, *boxes*), and
 one with a hyphen by its parts too (*robot* finds *chess-robot*); where a note has the whole word, those
-with only a part of it are left out. With another embedding model the
+with only a part of it are left out. Chinese, Japanese, Korean and Thai do not show by spaces where a
+word begins and ends, so there the search goes by characters that stand side by side: *锂电池* finds
+every sentence that has it, and *猫* alone finds *黒猫*. With another embedding model the
 stored vectors say nothing: until the index is built again (`/index`, or the button in the settings)
 the search goes by words alone, and the settings say so.
 
@@ -753,7 +758,10 @@ notice says so. When a scheduled job last ran is taken from the computer where i
 ## Languages
 
 The agent answers in the language you write in; *Settings → Answer language* fixes one instead
-(`Deutsch`, `Español`, `日本語`, …). Notes are quoted as written. The interface is in English.
+(`Deutsch`, `Español`, `日本語`, …). Notes are quoted as written, and can be
+in any language, also in one that writes no spaces between words. A question is recognised by its
+question mark in every script (`?`, `？`, `؟`, the Greek `;`); without one, only by an English
+question word at its start. The interface is in English.
 The chat, the settings, the command names and the approval, report and setup dialogs read their
 strings from one dictionary ([`src/i18n.ts`](../src/i18n.ts)) with English as the fallback, so a
 translation is one more dictionary of the same keys: pull requests welcome. Not yet moved there:

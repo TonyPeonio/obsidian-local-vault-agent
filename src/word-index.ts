@@ -1,6 +1,8 @@
+import { breather } from "./breathe";
 import { chunkMarkdown, unchunkedText, type Chunk } from "./chunker";
 import type { NearNote } from "./index";
 import { LexicalIndex, lexTokens, wordForms, wordPassages } from "./retrieval";
+import { hasSigns, signsOf } from "./search";
 import type { Passage, VaultAccess } from "./types";
 
 /**
@@ -25,9 +27,6 @@ interface WordFile {
 	size: number;
 	chunks: Chunk[];
 }
-
-/** Notes read between two pauses that let the window breathe. */
-const READ_SLICE = 200;
 
 export class WordIndex {
 	private lex = new LexicalIndex();
@@ -68,7 +67,7 @@ export class WordIndex {
 	/** One pass over the vault's list of notes: reads the new and the changed, drops the gone and the excluded. */
 	private async compare(): Promise<void> {
 		const live = new Set<string>();
-		let read = 0;
+		const breathe = breather();
 		for (const note of this.vault.listNotes()) {
 			if (!this.opts.shouldIndex(note.path)) continue;
 			live.add(note.path);
@@ -85,7 +84,7 @@ export class WordIndex {
 			const chunks = chunkMarkdown(content);
 			this.files.set(note.path, { mtime: note.mtime, size: note.size, chunks });
 			this.lex.setFile(note.path, chunks.map((c) => ({ heading: c.crumb, text: c.text })), noteTitle(note.path), unchunkedText(content));
-			if (++read % READ_SLICE === 0) await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+			await breathe();
 		}
 		for (const path of Array.from(this.files.keys())) {
 			if (live.has(path)) continue;
@@ -130,11 +129,25 @@ export class WordIndex {
 			if (!chunk) continue;
 			// As the passage shown writes them, so that they are found in it.
 			const there = wordForms(chunk.text);
-			const shared = h.shared.map((form) => there.get(form) ?? written.get(form) ?? form);
+			const shared = joinSigns(h.shared.map((form) => there.get(form) ?? written.get(form) ?? form), chunk.text);
 			out.push({ path: h.path, score: h.score, heading: chunk.heading, crumb: chunk.crumb, text: chunk.text, shared });
 		}
 		return out;
 	}
+}
+
+/** Pairs of signs that run into each other in the passage as the one word they are of: "锂电" and "电池" as "锂电池". */
+function joinSigns(words: string[], text: string): string[] {
+	for (const [i, first] of words.entries()) {
+		for (const [k, second] of words.entries()) {
+			if (i === k || !hasSigns(first) || !hasSigns(second)) continue;
+			const [shared, ...rest] = signsOf(second);
+			const both = first + rest.join("");
+			if (rest.length === 0 || !first.endsWith(shared) || !text.includes(both)) continue;
+			return joinSigns(words.flatMap((w, n) => (n === Math.min(i, k) ? [both] : n === Math.max(i, k) ? [] : [w])), text);
+		}
+	}
+	return words;
 }
 
 function noteTitle(path: string): string {

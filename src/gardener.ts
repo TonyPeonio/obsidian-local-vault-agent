@@ -1,3 +1,4 @@
+import { breather } from "./breathe";
 import { allChecksOn, checkedList, checkedNoteList, notCheckedLine, type GardenCheck } from "./garden-checks";
 import { copyKey, mentionKey, repointKey, type Finding } from "./garden-memory";
 import type { GardenScope } from "./garden-scope";
@@ -444,9 +445,11 @@ export function dailyNoteTest(dailyFolder?: string): (path: string) => boolean {
 
 export async function gardenVault(vault: VaultAccess, opts: GardenOptions = {}): Promise<GardenReport> {
 	const isDaily = dailyNoteTest(opts.dailyFolder);
+	const breathe = breather();
 	const notes: NoteInfo[] = [];
 	const texts = new Map<string, string>();
 	for (const n of vault.listNotes()) {
+		await breathe();
 		if ((opts.exclude?.(n.path) ?? false) || n.path === LEGACY_SUGGESTIONS_NOTE) continue;
 		try {
 			texts.set(n.path, await vault.read(n.path));
@@ -477,6 +480,7 @@ export async function gardenVault(vault: VaultAccess, opts: GardenOptions = {}):
 	// Broken links and orphans from the metadata.
 	const linked = new Map<string, Set<string>>();
 	for (const n of notes) {
+		await breathe();
 		const meta = vault.getMetadata(n.path);
 		const seen = new Set<string>();
 		const resolvedLinks = new Set<string>();
@@ -496,7 +500,8 @@ export async function gardenVault(vault: VaultAccess, opts: GardenOptions = {}):
 			const candidates = byName.get(noMd(target.split("/").pop() ?? target).toLowerCase()) ?? byName.get((target.split("/").pop() ?? target).toLowerCase()) ?? [];
 			report.broken.push(candidates.length === 1 && !unlinkable(candidates[0]) ? { path: n.path, target, suggestion: candidates[0] } : { path: n.path, target });
 		}
-		if (!isDaily(n.path) && meta.links.every((l) => l.startsWith("#")) && meta.backlinks.filter((b) => paths.has(b)).length === 0) report.orphans.push(n.path);
+		// (Of a note that was deleted since it was read no links are known; that does not make it an orphan.)
+		if (!isDaily(n.path) && meta.links.every((l) => l.startsWith("#")) && meta.backlinks.filter((b) => paths.has(b)).length === 0 && vault.fileAt(n.path) !== null) report.orphans.push(n.path);
 	}
 	// The ones that can be repaired first, so they are the ones shown.
 	report.broken.sort((x, y) => Number(!x.suggestion) - Number(!y.suggestion));
@@ -514,12 +519,14 @@ export async function gardenVault(vault: VaultAccess, opts: GardenOptions = {}):
 	const nameWords = new Map<string, string[]>();
 	const wordUse = new Map<string, number>();
 	for (const x of names) {
+		await breathe();
 		const ws = Array.from(new Set(small(x.m.name).match(/[\p{L}\p{N}_]+/gu) ?? []));
 		nameWords.set(x.path, ws);
 		for (const w of ws) wordUse.set(w, (wordUse.get(w) ?? 0) + 1);
 	}
 	const namesByWord = new Map<string, typeof names>();
 	for (const x of names) {
+		await breathe();
 		const ws = nameWords.get(x.path) ?? [];
 		if (ws.length === 0) continue;
 		const key = ws.reduce((best, w) => ((wordUse.get(w) ?? 0) < (wordUse.get(best) ?? 0) ? w : best), ws[0]);
@@ -528,6 +535,7 @@ export async function gardenVault(vault: VaultAccess, opts: GardenOptions = {}):
 		else namesByWord.set(key, [x]);
 	}
 	for (const n of notes) {
+		await breathe();
 		const prose = new Prose(texts.get(n.path) ?? "");
 		if (prose.empty) continue;
 		const words = prose.words();
@@ -557,6 +565,7 @@ export async function gardenVault(vault: VaultAccess, opts: GardenOptions = {}):
 	// Stubs: notes with almost no body. A note with a code block or an embed is never one: a note
 	// that is a single query (a task list, a dataview table) or one embedded file is complete as it is.
 	for (const n of notes) {
+		await breathe();
 		if (isDaily(n.path)) continue;
 		if (/^(```|~~~)|!\[\[|!\[[^\]\n]*\]\(/m.test(texts.get(n.path) ?? "")) continue;
 		const body = stripFrontmatter(texts.get(n.path) ?? "")
@@ -569,6 +578,7 @@ export async function gardenVault(vault: VaultAccess, opts: GardenOptions = {}):
 	// Daily inboxes that filled up.
 	const heading = (opts.inboxHeading ?? "Capture").replace(/^#+\s*/, "").trim();
 	for (const n of notes) {
+		await breathe();
 		if (!isDaily(n.path)) continue;
 		const section = extractSection(texts.get(n.path) ?? "", heading);
 		if (!section) continue;
@@ -584,6 +594,7 @@ export async function gardenVault(vault: VaultAccess, opts: GardenOptions = {}):
 	const compared = new Compared(vault, async (path) => texts.get(path) ?? (await vault.read(path).catch(() => "")));
 	const groups = new Map<string, string[]>();
 	for (const n of notes) {
+		await breathe();
 		const text = await compared.text(n.path);
 		if (text.length < 80) continue;
 		groups.set(text, [...(groups.get(text) ?? []), n.path]);
@@ -592,6 +603,7 @@ export async function gardenVault(vault: VaultAccess, opts: GardenOptions = {}):
 	const sameText: DuplicatePair[] = [];
 	for (const group of groups.values()) {
 		if (group.length < 2) continue;
+		await breathe();
 		// Keep the copy the vault points at: most links to it from outside the group, then the
 		// fuller folder, then the shorter (un-suffixed) path.
 		const rank = (p: string) => vault.getMetadata(p).backlinks.filter((b) => !group.includes(b)).length;
@@ -648,21 +660,24 @@ export async function gardenVault(vault: VaultAccess, opts: GardenOptions = {}):
 			};
 		} else {
 			const byLine = new Map<string, number[]>();
-			candidates.forEach((c, i) => {
-				for (const l of linesOf(c.path)) {
+			for (let i = 0; i < candidates.length; i++) {
+				await breathe();
+				for (const l of linesOf(candidates[i].path)) {
 					const list = byLine.get(l);
 					if (list) list.push(i);
 					else byLine.set(l, [i]);
 				}
-			});
+			}
 			const partners = candidates.map(() => new Set<number>());
 			for (const list of byLine.values()) {
 				if (list.length < 2 || list.length > 50) continue;
+				await breathe();
 				for (let a = 0; a < list.length; a++) for (let b = a + 1; b < list.length; b++) partners[list[a]].add(list[b]);
 			}
 			pairsOf = (i) => partners[i];
 		}
 		for (let i = 0; i < candidates.length; i++) {
+			await breathe();
 			for (const j of pairsOf(i)) {
 				if (cosine(opts.noteVectors.get(candidates[i].path)!, opts.noteVectors.get(candidates[j].path)!) < threshold) continue;
 				const [x, y] = [linesOf(candidates[i].path), linesOf(candidates[j].path)];

@@ -2,6 +2,7 @@ import { chunkMarkdown } from "./chunker";
 import { linkedNotes } from "./linked-notes";
 import { EMPTY_PAGE, hasNoText, hasReadableText } from "./readable";
 import { hasTerm, lexQueryTerms, lexTokens } from "./retrieval";
+import { hasSigns, signsOf } from "./search";
 import type { NoteInfo, VaultAccess } from "./types";
 
 /**
@@ -163,7 +164,8 @@ const LINKED_NOTES = 20;
  */
 export async function linkedPassages(question: string, attached: string[], vault: VaultAccess, budget: number): Promise<{ path: string; crumb: string; text: string }[]> {
 	if (attached.length === 0 || budget < 300) return [];
-	const asked = lexQueryTerms(question.replace(LINK, " ")).filter((t) => t.length >= 3);
+	// (Of a language without spaces a word is a pair of signs.)
+	const asked = lexQueryTerms(question.replace(LINK, " ")).filter((t) => t.length >= 3 || signsOf(t).length > 1);
 	if (asked.length === 0) return [];
 	const have = new Set<string>();
 	const targets: string[] = [];
@@ -183,7 +185,9 @@ export async function linkedPassages(question: string, attached: string[], vault
 		}
 		for (const chunk of chunkMarkdown(content)) {
 			const words = new Set(lexTokens(`${chunk.crumb} ${chunk.text}`));
-			const hit = missing.filter((t) => hasTerm(words, t)).length;
+			const there = missing.filter((t) => hasTerm(words, t));
+			// One pair of signs is less than a word: "的电" says nothing about what was asked.
+			const hit = there.length === 1 && hasSigns(there[0]) ? 0 : there.length;
 			// The words the question shares with the attached note break ties: the passage is about the same thing.
 			if (hit > 0) found.push({ path, crumb: chunk.crumb, text: chunk.text, score: hit * 10 + asked.filter((t) => hasTerm(words, t)).length });
 		}

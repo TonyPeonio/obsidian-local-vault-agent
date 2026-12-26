@@ -66,7 +66,8 @@
   semantic index they are ranked by meaning and words; with *Semantic search* off, or while
   the index is still being built, they are found by the words of the question alone, over the
   whole vault (until 0.11.0 the model started without passages then), and the model is told so.
-  A question asked right after `/help` or after the answer to a mistyped command is still the
+  A question is recognised by its question mark, also `？` and `؟`, or by an English question word at
+  its start. A question asked right after `/help` or after the answer to a mistyped command is still the
   first question. Requests to change notes, questions about the vault's structure,
   messages with a `[[note]]` attached, questions about the note that is open (*this note*; it is
   attached instead), messages of more than one line, follow-ups that lean
