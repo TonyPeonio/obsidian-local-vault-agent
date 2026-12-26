@@ -1,3 +1,4 @@
+import { breather } from "./breathe";
 import { chunkMarkdown, unchunkedText, type Chunk } from "./chunker";
 import type { NearNote } from "./index";
 import { LexicalIndex, lexTokens, wordForms, wordPassages } from "./retrieval";
@@ -26,9 +27,6 @@ interface WordFile {
 	size: number;
 	chunks: Chunk[];
 }
-
-/** Notes read between two pauses that let the window breathe. */
-const READ_SLICE = 200;
 
 export class WordIndex {
 	private lex = new LexicalIndex();
@@ -69,7 +67,7 @@ export class WordIndex {
 	/** One pass over the vault's list of notes: reads the new and the changed, drops the gone and the excluded. */
 	private async compare(): Promise<void> {
 		const live = new Set<string>();
-		let read = 0;
+		const breathe = breather();
 		for (const note of this.vault.listNotes()) {
 			if (!this.opts.shouldIndex(note.path)) continue;
 			live.add(note.path);
@@ -86,7 +84,7 @@ export class WordIndex {
 			const chunks = chunkMarkdown(content);
 			this.files.set(note.path, { mtime: note.mtime, size: note.size, chunks });
 			this.lex.setFile(note.path, chunks.map((c) => ({ heading: c.crumb, text: c.text })), noteTitle(note.path), unchunkedText(content));
-			if (++read % READ_SLICE === 0) await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+			await breathe();
 		}
 		for (const path of Array.from(this.files.keys())) {
 			if (live.has(path)) continue;

@@ -131,9 +131,10 @@ untouched. Every write is a diff you approve.
 **Edit the selected text.** Select a passage, run the command (or `/edit`), type what should
 change. The agent edits exactly that passage; you see a diff of it and nothing else.
 
-**Vault suggestions.** *Suggest vault improvements* (`/garden`) reads the whole vault in under a
-second, without the model, and reports in the chat: broken links, daily inboxes that filled up,
-notes whose names appear in other notes without a wikilink, duplicate notes, orphans and stubs. It
+**Vault suggestions.** *Suggest vault improvements* (`/garden`) reads the whole vault, without the
+model, and reports in the chat: broken links, daily inboxes that filled up, notes whose names appear
+in other notes without a wikilink, duplicate notes, orphans and stubs. In a small vault that takes
+under a second; with many thousands of notes it takes longer, and you can go on writing meanwhile. It
 writes nothing to the vault and never creates tasks or checkboxes, so task queries over the vault
 stay clean. Under the report is one button per section, and each acts on the findings listed:
 

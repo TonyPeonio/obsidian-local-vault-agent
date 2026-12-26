@@ -1,8 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { breather } from "../src/breathe";
 import { EXHAUSTIVE_PAIRS, gardenVault } from "../src/gardener";
 import { SHARDS, SemanticIndex, shardOf, type IndexData, type IndexManifest, type IndexStore, type StoredFile } from "../src/index";
 import { buildOutline } from "../src/outline";
 import { keywordSearch } from "../src/search";
+import { WordIndex } from "../src/word-index";
 import { FakeOllama, FakeVault } from "./fakes";
 
 class ShardStore implements IndexStore {
@@ -228,5 +230,104 @@ describe("whole-vault passes stay cheap", () => {
 		const report = await gardenVault(vault, { dailyFolder: "Daily", noteVectors: vectors });
 		expect(report.mentions.map((m) => `${m.path}>${m.target}`)).toEqual(expect.arrayContaining(["Daily/2026-01-05.md>Projects/Chess Robot.md", "Daily/2026-01-05.md>Lectures/Lecture 7.md"]));
 		expect(report.duplicates.some((d) => [d.a, d.b].sort().join("|") === "Zettel/Idea draft.md|Zettel/Original idea.md")).toBe(true);
+	});
+});
+
+describe("the window can breathe while the vault is gone through", () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+		vi.unstubAllGlobals();
+	});
+
+	/** Notes with something for each check of /garden: names of other notes, links that lead nowhere, copies, orphans, stubs and full daily notes. */
+	function gardenOf(notes: number): FakeVault {
+		const vault = new FakeVault();
+		const words = "meeting budget gradient lithium battery garden robot chess lecture energy market history science".split(" ");
+		const prose = (from: number) => Array.from({ length: 90 }, (_, k) => words[(from * 7 + k * k + k) % words.length]).join(" ");
+		for (let i = 0; i < notes; i++) {
+			const other = (i * 37 + 11) % notes;
+			const text = `# Topic ${i}\n\n${prose(i)}.\n\n${i % 5 ? `Compare Topic ${other} with [[Topic ${(other + 1) % notes}]] and [[Gone ${i}]].` : "Nothing else."}\n\n${prose(i + 1)}.\n${prose(i + 2)} ${i}.\n`;
+			vault.seed(`Topics/Topic ${i}.md`, i % 90 === 4 ? "Little." : text);
+			if (i % 20 === 6) vault.seed(`Copies/Topic ${i} 1.md`, text);
+			if (i % 20 === 9) vault.seed(`Drafts/Outline ${i}.md`, `${text}\nOne more line, which only the draft has.\n`);
+		}
+		for (let day = 10; day < 20; day++) vault.seed(`Daily/2026-01-${day}.md`, "## Capture\n- one\n- two\n- three\n");
+		return vault;
+	}
+	/** A copy and a draft have the vector of their note, and every twelfth note has the same one. */
+	function vectorOf(path: string): Float32Array {
+		const angle = (Number(/\d+/.exec(path)?.[0]) % 12) * (Math.PI / 6);
+		return new Float32Array([Math.cos(angle), Math.sin(angle)]);
+	}
+	const checked = (vault: FakeVault) =>
+		gardenVault(vault, { dailyFolder: "Daily", now: new Date(2026, 0, 28), uncapped: true, noteVectors: new Map(vault.listNotes().map((n) => [n.path, vectorOf(n.path)])) });
+	/** How often something else had its turn while `work` ran. */
+	async function turnsDuring(work: () => Promise<unknown>): Promise<number> {
+		let turns = 0;
+		let timer = setTimeout(function turn() {
+			turns++;
+			timer = setTimeout(turn, 0);
+		}, 0);
+		await work();
+		clearTimeout(timer);
+		return turns;
+	}
+	/** A clock that is so much later at every look: with 0 no work ever takes long, with 1000 every piece of it does. */
+	function clockGoesBy(ms: number): void {
+		let clock = 0;
+		vi.spyOn(performance, "now").mockImplementation(() => (clock += ms));
+	}
+
+	it("other things have their turn while 1,000 notes are checked", async () => {
+		const vault = gardenOf(1000);
+		expect(await turnsDuring(() => checked(vault))).toBeGreaterThan(3);
+	});
+
+	it.each([20, EXHAUSTIVE_PAIRS + 20])("the report on %i notes is the same with pauses and without", async (notes) => {
+		const vault = gardenOf(notes);
+		clockGoesBy(0);
+		let whole: Awaited<ReturnType<typeof checked>> | undefined;
+		expect(await turnsDuring(async () => (whole = await checked(vault)))).toBe(0);
+		for (const found of [whole?.broken, whole?.orphans, whole?.mentions, whole?.stubs, whole?.inboxes, whole?.duplicates]) expect(found?.length).toBeGreaterThan(0);
+		// So that a small vault pauses at every note, and a large one now and then.
+		vi.restoreAllMocks();
+		clockGoesBy(notes === 20 ? 1000 : 0.15);
+		let paused: typeof whole;
+		expect(await turnsDuring(async () => (paused = await checked(vault)))).toBeGreaterThan(notes === 20 ? 100 : 20);
+		expect(paused).toEqual(whole);
+	});
+
+	it("a note deleted in a pause is not called an orphan", async () => {
+		const vault = new FakeVault({ "A.md": "Alone here.", "B.md": "Alone as well." });
+		const real = vault.getMetadata.bind(vault);
+		vault.getMetadata = (path: string) => {
+			if (vault.exists("B.md")) void vault.trash("B.md");
+			return path === "B.md" ? { tags: [], links: [], backlinks: [], headings: [], frontmatter: {} } : real(path);
+		};
+		expect((await gardenVault(vault)).orphans).toEqual(["A.md"]);
+	});
+
+	it("so do the word searches when they read the notes for the first time", async () => {
+		const vault = gardenOf(20);
+		clockGoesBy(1000);
+		const index = new WordIndex(vault, { shouldIndex: () => true });
+		expect(await turnsDuring(() => index.search("lithium battery", 5))).toBeGreaterThan(20);
+		const semantic = new SemanticIndex(new FakeOllama([]).asClient(), vault, new ShardStore(), opts);
+		await semantic.syncAll();
+		expect(await turnsDuring(() => semantic.searchWords("lithium battery", 5))).toBeGreaterThan(20);
+	});
+
+	it("does not pause for work that is done at once, nor in a window nobody sees", async () => {
+		const soon = vi.spyOn(globalThis, "setTimeout");
+		clockGoesBy(10);
+		const quick = breather();
+		await quick();
+		await quick();
+		expect(soon).toHaveBeenCalledTimes(0);
+		await quick();
+		expect(soon).toHaveBeenCalledTimes(1);
+		vi.stubGlobal("document", { hidden: true });
+		for (let i = 0; i < 9; i++) await quick();
+		expect(soon).toHaveBeenCalledTimes(1);
 	});
 });

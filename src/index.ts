@@ -1,3 +1,4 @@
+import { breather } from "./breathe";
 import { chunkMarkdown, unchunkedText } from "./chunker";
 import type { OllamaClient } from "./ollama";
 import { LexicalIndex, absentFrom, dateTerms, fuseKeyed, wordPassages } from "./retrieval";
@@ -352,10 +353,10 @@ export class SemanticIndex {
 			await Promise.resolve();
 			this.lex.clear();
 			this.lexStale.clear();
-			let n = 0;
+			const breathe = breather();
 			for (const [path, file] of Array.from(this.files)) {
 				this.lex.setFile(path, file.chunks.map((c) => ({ heading: c.crumb, text: c.text })), noteTitle(path), file.rest);
-				if (++n % 400 === 0) await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+				await breathe();
 			}
 			this.lexBuilt = true;
 			this.lexBuilding = null;
