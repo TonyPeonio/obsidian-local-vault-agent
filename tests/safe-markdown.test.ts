@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { codeAsText, forDrawing, isLocal, safeMarkdown } from "../src/safe-markdown";
 import { ATTACKS } from "./attacks";
 import { whatWouldLoad } from "./drawn";
+import { stopwatch } from "./spent";
 
 describe("safeMarkdown", () => {
 	it("turns a remote image into a link, so drawing the reply fetches nothing", () => {
@@ -841,10 +842,13 @@ describe("what is copied or kept in a note loads nothing in another program eith
 	it("an address without an end in reach is one from the internet, and a long row of names takes no time", () => {
 		const long = "a".repeat(2500);
 		for (const text of [`![a][b]\n\n[b]: https://evil.invalid/${long}`, `![a][b]\n\n[b]: <https://evil.invalid/${long}>`, `![a][^b]\n\n[^b]: https://evil.invalid/${long} t`]) expect(whatWouldLoad(safeMarkdown(text)), text.slice(0, 60)).toEqual([]);
+		// (A picture that is in the text itself is long as well, and stays.)
+		const inside = `![a][b]\n\n[b]: data:image/png;base64,${long}`;
+		expect(forDrawing(inside)).toBe(inside);
 		for (const piece of ["[^1]:", "[^1]:<", '[^1]:"', "[a]:"]) {
-			const from = performance.now();
+			const spent = stopwatch();
 			safeMarkdown(`![a](https://x.invalid/z) ${piece.repeat(10_000)}`);
-			expect(performance.now() - from, piece).toBeLessThan(4000);
+			expect(spent(), piece).toBeLessThan(4000);
 		}
 	});
 

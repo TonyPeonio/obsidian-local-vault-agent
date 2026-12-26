@@ -386,8 +386,14 @@ export class OverlayVault implements VaultAccess {
 			// Only what this run took out: what an earlier one did is in the notes that one wrote.
 			const s = this.start.get(c.path);
 			const own = { before: s && standing.includes(s) ? s.text : c.before, after: c.after };
-			const items = takenOut(own);
-			const trace = tracer([...itemsOf(own.before).map((item) => item.says), ...inboxes], cleaned, c.path.slice(c.path.lastIndexOf("/") + 1).replace(/\.md$/i, ""));
+			// ("5. Januar dentist" and "6. Januar dentist" are two items, though a number there is mostly the sign of a list.)
+			const listed = Array.from(new Set(own.before.split("\n").map((l) => l.trim()).filter((l) => /^\d+\.\s+\p{L}/u.test(l))));
+			const withNumber = (says: string) => {
+				const twins = listed.filter((l) => plainItem(l) === says);
+				return twins.length > 1 ? twins : [says];
+			};
+			const items = Array.from(new Set(takenOut(own).flatMap(withNumber)));
+			const trace = tracer([...itemsOf(own.before).flatMap((item) => withNumber(item.says)), ...inboxes], cleaned, c.path.slice(c.path.lastIndexOf("/") + 1).replace(/\.md$/i, ""), datedIn(own.before));
 			// A note that only waits from an earlier night got nothing from this one, unless the items stand in it already.
 			const had = topics(Array.from(this.start.keys())).filter((path) => {
 				const w = this.start.get(path);
@@ -401,7 +407,7 @@ export class OverlayVault implements VaultAccess {
 			const isStill = (item: string, l: string) => trace([item], l).length === 0 && withoutTrace([noNumbers(l)], noNumbers(item)).length === 0 && !saysWhere(l, item, places);
 			const gone = items.filter((item) => !inPlace.some((l) => isStill(item, l)));
 			const absent = missing(gone, all, trace, own.before);
-			const after = withLinesBack(own, absent);
+			const after = withLinesBack(own, absent.map((i) => (listed.includes(i) ? plainItem(i) : i)));
 			// (All of them are back, but for an empty line.)
 			const lines = (text: string) => text.split("\n").map((l) => l.trim()).filter(Boolean).join("\n");
 			if (lines(after) === lines(own.before)) return [];
@@ -543,6 +549,14 @@ const isDone = (line: string) => /^\s*(?:[-*+]|\d+[.)])\s+\[[xX]\]\s/.test(line)
 
 /** A line without the days on which the Tasks plugin noted that it was added, done or given up. */
 const unstamped = (line: string) => line.replace(/\s?[➕✅❌]\uFE0F?\s*\d{4}-\d\d-\d\d/gu, "");
+
+/** The items of a note of which such a day says something: another one there differs only in it ("water the plants ✅ 2027-01-04" and the same of the day after), or it is no task. */
+function datedIn(text: string): Set<string> {
+	const lines = text.split("\n").map((l) => l.trim()).filter((l) => unstamped(l) !== l);
+	const seen = new Map<string, Set<string>>();
+	for (const l of lines) seen.set(unstamped(l), (seen.get(unstamped(l)) ?? new Set()).add(l));
+	return new Set(lines.filter((l) => !/^(?:[-*+]|\d+[.)])\s+\[.\]\s/.test(l) || seen.get(unstamped(l))!.size > 1).map((l) => unstamped(plainItem(l))));
+}
 
 /** What a line says, however it is marked: "* call Anna" and "1. **call** Anna" are the same one. */
 const unmarked = (line: string) => plainItem(line).replace(/[*_~`]+/g, "").replace(/\s+/g, " ").trim();
@@ -694,8 +708,8 @@ export function withoutTrace(items: readonly string[], text: string, single: rea
 	return tracer(beside)(items, text, single);
 }
 
-/** `withoutTrace` for one set of items: what is asked for with each item and each line is worked out once. `cleaned`: a text without what says nothing of an item. */
-function tracer(beside: readonly string[], cleaned = (text: string) => text, today = ""): (items: readonly string[], text: string, single?: readonly string[], sources?: ReadonlySet<string>) => string[] {
+/** `withoutTrace` for one set of items: what is asked for with each item and each line is worked out once. `cleaned`: a text without what says nothing of an item; `dated`: from `datedIn`. */
+function tracer(beside: readonly string[], cleaned = (text: string) => text, today = "", dated: ReadonlySet<string> = new Set()): (items: readonly string[], text: string, single?: readonly string[], sources?: ReadonlySet<string>) => string[] {
 	const once = <T>(make: (line: string) => T) => {
 		const known = new Map<string, T>();
 		return (line: string): T => {
@@ -706,13 +720,9 @@ function tracer(beside: readonly string[], cleaned = (text: string) => text, tod
 	const known = new Set(beside.flatMap((item) => addressesIn(item).addresses.map(placeOnWeb)));
 	// (The "1." of a list is no number of the line, but the "5." of "5. Januar" is when an item begins like that.)
 	const begins = (line: string) => /^\d+\.\s+\p{L}+/u.exec(line)?.[0] ?? "";
-	const dated = new Set(beside.map(begins));
-	/** Lines of which another one differs only in such a day: "water the plants ✅ 2027-01-04" and the same of the day after. */
-	const sameButDay = new Set<string>();
-	const undated = new Set<string>();
-	for (const line of new Set(beside)) (undated.has(unstamped(line)) ? sameButDay : undated).add(unstamped(line));
-	const bare = (line: string) => (sameButDay.has(unstamped(line)) ? line : unstamped(line));
-	const placeOf = once((line) => Place.of(cleaned(begins(line) && dated.has(begins(line)) ? line : bare(plainItem(line))), known));
+	const numbered = new Set(beside.map(begins));
+	const bare = (line: string) => (dated.has(unstamped(line)) ? line : unstamped(line));
+	const placeOf = once((line) => Place.of(cleaned(begins(line) && numbered.has(begins(line)) ? line : bare(plainItem(line))), known));
 	const itemOf = once((line) => ({ ...traced(cleaned(bare(line))), line }));
 	/** The numbers of a line outside of links, those of the days it names too. */
 	const numbersOf = once((line) => numbersIn(addressesIn(withoutLinks(line, [])).rest.normalize("NFKC")));
@@ -821,7 +831,7 @@ function withEarlierItems(change: QueuedChange, start: { base: string; text: str
 	const doneBefore = new Set(before.filter((l) => isDone(l) && was.has(key(l))).map(unmarked));
 	const dropped = takenOut(own).filter((item) => linesOf(item).some((l) => wrote.has(unmarked(l))));
 	const { added, old } = addedLines(own, unmarked);
-	const trace = tracer([...itemsOf(start.text).map((item) => item.says), ...inboxes], cleaned);
+	const trace = tracer([...itemsOf(start.text).map((item) => item.says), ...inboxes], cleaned, "", datedIn(start.text));
 	const lost = trace(dropped, added.join("\n"), old.filter((l) => !(isDone(l) && doneBefore.has(unmarked(l)))), new Set(sourceLines(change.after)));
 	const titled = [start.text, change.after].every((text) => sectionsOf(text).filter((p) => /^#\s/.test(p.heading)).length < 2);
 	/** Where one of several equal lines stood that is gone. */
@@ -861,11 +871,13 @@ function withEarlierItems(change: QueuedChange, start: { base: string; text: str
 			});
 			const says = all.map((item) => unmarked(item.says));
 			const said = now.map(unmarked);
+			/** How far those were indented beside which a line is put back, and are now: with two signs in place of four it would belong to another one. */
+			let [inWas, inNow] = ["", ""];
 			const put = (i: number, at: number) => {
 				const from = part.from + all[i].from;
 				// (A table begins below an empty line: right below another one it would be more rows of that.)
 				const gap = isRow(all[i].says) && from > 0 && !before[from - 1].trim() && now[at - 1]?.trim() ? 1 : 0;
-				const own = before.slice(from - gap, part.from + all[i].to);
+				const own = before.slice(from - gap, part.from + all[i].to).map((l) => (l.trim() && l.startsWith(inWas) ? inNow + l.slice(inWas.length) : l));
 				now.splice(at, 0, ...own);
 				said.splice(at, 0, ...own.map(unmarked));
 				return at + gap;
@@ -895,10 +907,15 @@ function withEarlierItems(change: QueuedChange, start: { base: string; text: str
 			/** Below the nearest of those before it that belong to the same line. */
 			const placeIn = (i: number, top: number) => {
 				const end = endOf(top);
+				const beside = (j: number, at: number) => ([inWas, inNow] = [before[part.from + all[j].from], now[at]].map((l) => /^\s*/.exec(l)![0]));
+				const child = now.findIndex((l, at) => at > top && at < end && l.trim());
+				if (child < 0) beside(over[i], top);
+				else beside(i, child);
 				for (let j = i - 1; j > over[i]; j--) {
 					// (The line below the head of a table is the same in each.)
 					let at = over[j] === over[i] && !RULE.test(all[j].says) ? find(j, top + 1, end) : -1;
 					if (at < 0) continue;
+					beside(j, at);
 					// Below a table, not between its rows.
 					if (!isRow(all[i].says)) while (isRow(now[at]) && isRow(now[at + 1] ?? "")) at++;
 					const to = endOf(at);
@@ -915,6 +932,7 @@ function withEarlierItems(change: QueuedChange, start: { base: string; text: str
 				if (over[i] < 0) {
 					let end = now.length;
 					while (end > 1 && !now[end - 1].trim()) end--;
+					[inWas, inNow] = ["", ""];
 					return put(i, end);
 				}
 				const top = lineOf(over[i]);
@@ -938,7 +956,10 @@ function withEarlierItems(change: QueuedChange, start: { base: string; text: str
 		const inside = part.above.filter((h) => parts.some((p) => p.path === h)).pop();
 		const missing = [...part.above.slice(part.above.indexOf(inside ?? "") + 1), part.path].filter((h) => !headings.has(h));
 		missing.forEach((h) => headings.add(h));
-		const text = [...missing.map((h) => h.slice(h.lastIndexOf("\n") + 1)), withLinesBack({ before: was, after: "" }, back).replace(/^\s*\n|\s+$/g, "")].join(nl + nl);
+		// (Without the item it stood below, an indented one would be a block of code.)
+		let inset = Infinity;
+		const own = withLinesBack({ before: was, after: "" }, back).split("\n").map((l) => (l.trim() ? l.slice((inset = Math.min(inset, deep(l)))) : l)).join("\n");
+		const text = [...missing.map((h) => h.slice(h.lastIndexOf("\n") + 1)), own.replace(/^\s*\n|\s+$/g, "")].join(nl + nl);
 		if (inside === undefined) {
 			rest.push(text);
 			continue;

@@ -30,8 +30,17 @@ describe("the same task done on two days", () => {
 		expect(await back(one + two, one)).toBe(two);
 		expect(await back(one + two, two)).toBe(one);
 		expect(await back(one + two, one + two)).toBe("");
-		// One that is there once may lose its day.
+		// One that is there once may lose its day, but not one that is no task: there the day is what it says.
 		expect(await back(one, "- [x] Blumen gießen\n")).toBe("");
+		expect(await back("- Kita zu ❌ 2027-03-05\n", "- Kita zu\n")).toBe("- Kita zu ❌ 2027-03-05\n");
+	});
+});
+
+describe("two lines that differ only in the day they begin with", () => {
+	it("are two items, though a number and a point are mostly the sign of a list", async () => {
+		const [five, six] = ["5. Januar Zahnarzt\n", "6. Januar Zahnarzt\n"];
+		expect(await back(five + six, `- ${five}`)).toContain(six);
+		expect(await back(five + six, `- ${five}- ${six}`)).toBe("");
 	});
 });
 
@@ -437,6 +446,16 @@ describe("two nights in a row, both reviewed in the morning after", () => {
 		const table = (...rows: string[]) => `# Haus\n\n- Gäste\n  | Wer | Wann |\n  | --- | --- |\n${rows.map((r) => `  | ${r} |\n`).join("")}`;
 		const [anna, bernd] = ["Anna | Montag", "Bernd | Freitag"];
 		expect((await nights("# Haus\n", table(anna, bernd), `${table(bernd)}- fix the gate\n`))[2]).toBe(`${table(anna, bernd)}- fix the gate\n`);
+	});
+
+	it("a line goes back below its own item, also when the second night indents less", async () => {
+		const after = (await nights("# Haus\n", "# Haus\n\n- Auto\n    - Reifen\n    - Öl\n", "# Haus\n\n- Auto\n  - Reifen\n- fix the gate\n"))[2];
+		expect(after).toBe("# Haus\n\n- Auto\n  - Reifen\n  - Öl\n- fix the gate\n");
+	});
+
+	it("a line whose item and section are gone is no block of code", async () => {
+		const after = (await nights("# Haus\n", "# Haus\n\n## Küche\n\n- Lampe\n\t- Ersatzteil bestellen\n", "# Haus\n\n## Essen\n\n- Lampe\n- fix the gate\n"))[2];
+		expect(after).toMatch(/^- Ersatzteil bestellen$/m);
 	});
 
 	it("a note with the line ends of Windows has no others afterwards", async () => {

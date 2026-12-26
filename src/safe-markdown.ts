@@ -105,22 +105,17 @@ const sameLabel = (s: string) => s.replace(/[\s>]+/g, " ").trim().toLowerCase().
 const FOOTNOTE = /^\^[^\s\]]+$/;
 
 /** "[name]: address", with no more of the address than one can have: a long row of these is read once then, and not from each of them to its end. */
-const ADDRESS_OF_NAME = new RegExp(`\\[((?:[^\\]\\\\[]|\\\\[^])+)\\]:(?=[\\s>]*(<[^>\\n]{0,${LONG}}>\\S{0,${LONG}}|\\S{1,${LONG}}))`, "g");
+const ADDRESS_OF_NAME = new RegExp(`\\[((?:[^\\]\\\\[]|\\\\[^])+)\\]:(?=[\\s>]*(<[^>\\n]{0,${LONG}}>\\S{0,${LONG}}|\\S{1,${LONG + 1}}))`, "g");
 
 /** The names of the link definitions ("[name]: address") whose address is not certainly `harmless`. */
 function remoteNames(text: string, harmless: (address: string) => boolean): Set<string> {
 	const out = new Set<string>();
 	for (const m of text.matchAll(ADDRESS_OF_NAME)) {
-		// One without an end in reach is not looked at further.
-		if (m[2].length >= LONG || (m[2].startsWith("<") && !m[2].includes(">"))) {
-			out.add(sameLabel(m[1]));
-			continue;
-		}
 		// "<>https://…" is that address to Obsidian.
 		const after = m[2].replace(/^<[^>\n]*>/, "");
 		// "[^1]: See the plan" is a footnote, and "[^1]: https://…" with at most a title behind it an address where footnotes are not known.
 		const isNote = FOOTNOTE.test(m[1]);
-		if (isNote) {
+		if (isNote && m[2].length <= LONG) {
 			const end = text.indexOf(m[2], m.index + m[0].length) + m[2].length;
 			if (!/^[ \t]*(?:[\r\n"'(]|$)/.test(text.slice(end, end + LONG))) continue;
 		}

@@ -329,8 +329,9 @@ const ASIDE = /,(?!\s*(?:and\s+)?(?:(?:only|still|also|\w{2,20}ly)\s+)?(?:but|ye
 const PART_OF_THE_MATTER = /\b(?:incomplete|part(?:ial(?:ly)?|ly)) +(?!(?:answer|response|explanation|credit|match(?:es|ing)?|correct|right|true|accurate|valid|acceptable|complete|incorrect|wrong|supported|aligned|consistent|answered|cover(?:s|ed|ing)|address(?:es|ed|ing)|there|here|because|as|since|and|but|without|in|at|on|by|for|if|when|though|with|due|regarding|compared)\b)\w+/gi;
 function ofTheAnswer(text: string): Verdict | null {
 	const said = Array.from(text.matchAll(OF_THE_ANSWER), (m, i) => {
-		// Further on, a "that" is something in the matter ("Many think so, but that is wrong"), unless it is what "you" or "the answer" said.
-		if (i > 0 && /^that$/i.test(m[1]) && !/\byou|\b(?:the|this)\s+(?:answer|response)\b/i.test(text.slice(Math.max(0, m.index - 80), m.index))) return null;
+		// Further on, a "that" is something in the matter ("Many think so, but that is wrong"), unless it is what "you" said, or "the answer" in the sentence right before.
+		const [near, before] = [80, 300].map((far) => text.slice(Math.max(0, m.index - far), m.index));
+		if (i > 0 && /^that$/i.test(m[1]) && !/\byou/i.test(near) && !/\b(?:the|this)\s+(?:answer|response)\b[^.!?\n]*$/i.test(before)) return null;
 		if (/^(?:your|the\s+\w+['’])/i.test(m[1]) && /^(?:(?:only|still|also|\w{2,20}ly)\s+){0,2}(?:incomplete|part(?:ial|ly))/i.test(m[2])) return "partial";
 		const words = m[2].replace(/\b(?:however,|except\s+that\b|which\s+is(?=\s+(?:not|wrong|incorrect)\b))/gi, "but");
 		return verdictIn(words.replace(CLAUSE, " ").replace(ASIDE, " ").replace(PART_OF_THE_MATTER, " "));

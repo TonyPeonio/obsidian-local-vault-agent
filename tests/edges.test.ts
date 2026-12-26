@@ -12,6 +12,7 @@ import type { ChangeRecord, ToolCall, ToolContext } from "../src/types";
 import { RevertError, UndoStack, describeChange, planRevert } from "../src/undo";
 import { ImageReader } from "../src/vision";
 import { FakeOllama, FakeVault, type Scripted } from "./fakes";
+import { stopwatch } from "./spent";
 
 /**
  * Cases found by breaking the code on purpose and seeing which breaks no other test noticed
@@ -76,9 +77,9 @@ describe("excluded folders, however they are written in the settings", () => {
 	it("is quick enough to ask for every note of a large vault", () => {
 		const folders = ["Templates", "Private", "Tagebücher", "Archive/Old", "./x", "Work/Clients", "a", "b", "c", "d"];
 		const paths = Array.from({ length: 50_000 }, (_, i) => `Folder ${i % 200}/Sub/${i % 5 ? "Note" : "Größe"} ${i}.md`);
-		const start = performance.now();
+		const spent = stopwatch();
 		expect(paths.filter((p) => isExcluded(p, folders))).toEqual([]);
-		expect(performance.now() - start).toBeLessThan(3000);
+		expect(spent()).toBeLessThan(3000);
 	});
 });
 

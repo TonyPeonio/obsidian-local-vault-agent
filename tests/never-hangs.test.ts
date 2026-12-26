@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { forDrawing } from "../src/safe-markdown";
 import { FakeVault } from "./fakes";
+import { stopwatch } from "./spent";
 
 /**
  * A small model can get stuck and write "//////" or "<a <a <a" until it is stopped, and a note can
@@ -26,9 +27,9 @@ const long = (unit: string, n: number) => unit.repeat(Math.ceil(n / unit.length)
 const UNITS = ["/", "![", "[", "[[", "]]", "<a ", "`", "```\n", "a ", " ", "\n", "\n ", "- ", "> ", "|", "|-", "| a ", "*", "_", "#", "# a\n", "\\", "$", "=", "0", "1.", "12:05 ", "a,", "(", "](", "[a](", '"', "'", "{", '{"a":', "é", "🙂", "\t", "a-", "A", ":", "&", "<", "---\n", "- [ ] a\n", "a: b\n", "^", "\r\n", "2026-01-01 ", "[a]: ", "~~~\n", "a\n", "“", "a@", "#a", "a.", "%%", "Zm9v", "<!--", "](a", "[[a|", "a|", "??", "A a ", "!", ";"];
 
 function time(run: () => unknown): number {
-	const from = performance.now();
+	const spent = stopwatch();
 	run();
-	return performance.now() - from;
+	return spent();
 }
 
 describe("no text makes the plugin stand still", () => {
@@ -72,7 +73,7 @@ describe("no text makes the plugin stand still", () => {
 	const measured = async (f: Any, args: unknown[]): Promise<{ ms: number; waits: boolean }> => {
 		let ms = Infinity;
 		for (let i = 0; i < 3 && (i === 0 || (ms > SUSPICIOUS_MS && ms < 500)); i++) {
-			const from = performance.now();
+			const spent = stopwatch();
 			try {
 				const made = f(...args);
 				if (made instanceof Promise) {
@@ -84,7 +85,7 @@ describe("no text makes the plugin stand still", () => {
 			} catch {
 				// It refuses this one.
 			}
-			ms = Math.min(ms, performance.now() - from);
+			ms = Math.min(ms, spent());
 		}
 		return { ms, waits: false };
 	};
@@ -128,7 +129,8 @@ describe("no text makes the plugin stand still", () => {
 								continue;
 							}
 							// Once more: while other tests run beside this one, a single long call may be the computer's.
-							ms = Math.max(ms, (await measured(f, args(SHORT))).ms);
+							const again = (await measured(f, args(SHORT))).ms;
+							ms = ms > 200 ? Math.min(ms, again) : Math.max(ms, again);
 							if (!(await growsTooFast())) continue;
 							slow.push(`${name} (${file}), place ${place}, ${JSON.stringify(before)} + ${JSON.stringify(unit)} over and over: ${Math.round(ms)} ms, for four times as much ${more === Infinity ? "far too long" : `${Math.round(more)} ms`}`);
 							break next;

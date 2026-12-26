@@ -3,6 +3,7 @@ import { chunkMarkdown } from "../src/chunker";
 import { EMBED_FORMAT, SemanticIndex, UNREAD_CHECK_CHARS, UNREAD_CHECK_NOTES, type IndexData } from "../src/index";
 import { dateTerms } from "../src/retrieval";
 import { FakeOllama, FakeVault } from "./fakes";
+import { stopwatch } from "./spent";
 
 describe("chunk heading paths", () => {
 	it("gives a repeated heading the path of the headings above it", () => {
@@ -470,9 +471,9 @@ describe("a word is called absent only when the vault as it is now does not have
 		expect(index.status().indexedFiles).toBe(45_000);
 		await index.searchPassages("subject777", 4);
 		const timed = async <T>(run: () => Promise<T>): Promise<[T, number]> => {
-			const start = performance.now();
+			const spent = stopwatch();
 			const result = await run();
-			return [result, performance.now() - start];
+			return [result, spent()];
 		};
 		const ASK = "What did we decide about the zeppelins?";
 		const [, baseMs] = await timed(() => index.absentWords(ASK));

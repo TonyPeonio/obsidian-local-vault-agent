@@ -963,12 +963,8 @@ export function unsafeRegex(pattern: string): string | null {
 			return true;
 		}
 	};
-	const risky = (g: RegexGroup, end: number): boolean => {
-		if (g.repeats.length === 0) {
-			// Alternatives where one begins another, (a|ab)+ or (.|\s)+, split the same text in many ways too.
-			if (!g.alt) return false;
-			return alternativesOverlap([...g.bars, end].map((bar, k) => pattern.slice(k === 0 ? g.body : g.bars[k - 1] + 1, bar)));
-		}
+	const risky = (g: RegexGroup): boolean => {
+		if (g.repeats.length === 0) return false;
 		if (g.deep || g.alt || !g.last || g.last.quantified || g.last.literal === null) return true;
 		const last = g.last.literal;
 		return g.repeats.some((r) => matches(r, last));
@@ -1003,6 +999,10 @@ export function unsafeRegex(pattern: string): string | null {
 			if (stack.length === 1) continue;
 			const group = stack.pop() as RegexGroup;
 			const parent = stack[stack.length - 1];
+			// Alternatives where one begins another, (a|ab)+ or (.|\s)+, split the same text in many ways too, also in a group within the repeated one.
+			// (Nothing goes back into a look ahead or behind.)
+			const ends = [...group.bars, i - 1];
+			if (group.alt && !/^\(\?<?[=!]/.test(pattern.slice(group.start, group.body)) && alternativesOverlap(ends.map((bar, k) => pattern.slice(k === 0 ? group.body : ends[k - 1] + 1, bar)))) group.repeats.push(pattern.slice(group.body, i - 1));
 			parent.repeats.push(...group.repeats);
 			if (group.deep || (group.alt && group.repeats.length > 0)) parent.deep = true;
 			atom = { src: pattern.slice(group.start, i), literal: null, group };
@@ -1026,7 +1026,7 @@ export function unsafeRegex(pattern: string): string | null {
 		if (!q) continue;
 		// Three or more rounds of a group that can be split up in more than one way is the danger.
 		if (q.max >= 3 && atom.group) {
-			if (risky(atom.group, i - 1)) return nested;
+			if (risky(atom.group)) return nested;
 			if (atom.group.repeats.length) parent.deep = true;
 		}
 		if (q.max > q.min) {

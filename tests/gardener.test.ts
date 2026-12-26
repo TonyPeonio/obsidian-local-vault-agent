@@ -19,6 +19,7 @@ import {
 import { orphanModelPrompt } from "../src/orphan-homes";
 import { FakeVault } from "./fakes";
 import { each } from "./random";
+import { stopwatch } from "./spent";
 
 function vaultWithProblems(): FakeVault {
 	const v = new FakeVault({
@@ -392,10 +393,10 @@ describe("duplicates", () => {
 
 	it("a long row of notes that lead to one another is compared in a moment, also when only the last ones differ", async () => {
 		const row = (folder: string, last: string) => Object.fromEntries(Array.from({ length: 250 }, (_, i) => [`${folder}/L${i}.md`, `# Lecture\n\nWhat was said in lecture ${i} of this course, with the questions that came at the end of the hour.\nNext: [[${folder}/L${i + 1}]]\n`]).concat([[`${folder}/L250.md`, last]]));
-		const started = performance.now();
+		const spent = stopwatch();
 		const report = await gardenVault(new FakeVault({ ...row("A", "The exam is on Monday, bring a pencil, and something to eat for the break after the first ninety minutes."), ...row("B", "The exam is on Friday, bring a pencil, and something to eat for the break after the first ninety minutes.") }));
 		expect(report.duplicates.filter((d) => d.identical)).toEqual([]);
-		expect(performance.now() - started).toBeLessThan(5000);
+		expect(spent()).toBeLessThan(5000);
 	});
 
 	it("a copied journal whose days lead to the day before and after is gone through once, whichever day was changed since", async () => {
@@ -466,9 +467,9 @@ describe("duplicates", () => {
 		const time = async (back: string) => {
 			const vault = folder(back);
 			vault.linkTarget = (l) => `${l}.md`;
-			const start = performance.now();
+			const spent = stopwatch();
 			const found = (await gardenVault(vault)).duplicates.filter((d) => d.identical).length;
-			return { found, ms: performance.now() - start };
+			return { found, ms: spent() };
 		};
 		const [short, long] = [await time("Short"), await time("Index")];
 		// (The report lists the first 20.)

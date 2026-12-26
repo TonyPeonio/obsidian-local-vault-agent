@@ -231,6 +231,7 @@ describe("text the user only quotes", () => {
 			"Tell me if Obsidian has a feature that lets me select several notes and do the following:",
 			"Tell me if there's a setting that lets me select notes and do the following:",
 			"Tell me if this app has buttons that open a note and do the following:",
+			"Tell me if the plan has steps where I close the app and do the following:",
 			"Tell me if there are scripts which read the inbox and do the following:",
 			"Tell me if there are commands that close all tabs and do the following:",
 			"Tell me if there's a plugin that opens a note and do the following:",

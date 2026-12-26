@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { REGEX_BUDGET_MS, findInNote, grepVault, unsafeRegex } from "../src/tools";
 import type { ToolContext } from "../src/types";
 import { FakeVault } from "./fakes";
+import { stopwatch } from "./spent";
 
 /**
  * Regular expressions come from the model and run on the UI thread. These tests pin the three
@@ -46,6 +47,10 @@ const SAFE = [
 	"(\\w|-)+@",
 	"(\\d\\.|\\d,)+x",
 	"([a-f]|[0-9]|:)+$",
+	"((foo|bar) )+x",
+	"(\\.png|\\.jpg)+",
+	"(?:(?!foo|foobar).)+",
+	"(\\[(x| )\\] )+",
 	".*alpha.*beta.*gamma",
 	"\\.*x",
 ];
@@ -68,6 +73,9 @@ const UNSAFE = [
 	"(ab|a|)+",
 	"((\\d+\\.)+x)+",
 	"(.|\\s)+;",
+	"((a|[a]))+b",
+	"(\\w(a|aa))+!",
+	"((.|\\s)-)+;",
 	"(a|[a])+b",
 	"(\\w|\\d)*!",
 	"(\\d\\d|\\w)+-",
@@ -92,13 +100,13 @@ describe("unsafeRegex", () => {
 	});
 	it("is right about the ones it lets through: none of them is slow on lines built to make it backtrack", () => {
 		const probes = ["a".repeat(60) + "!", "1.".repeat(750) + "x", "a,".repeat(750) + "!", "word ".repeat(300) + "!", "ab".repeat(750) + "!", "- 1,".repeat(400) + "!", "x".repeat(1600)];
-		const started = performance.now();
+		const spent = stopwatch();
 		for (const p of SAFE) {
 			const re = new RegExp(p, "i");
 			for (const line of probes) re.exec(line);
 		}
 		// Together they take some 60 ms (the time of some grows with the square of the line); an explosive pattern would not finish at all.
-		expect(performance.now() - started).toBeLessThan(2000);
+		expect(spent()).toBeLessThan(2000);
 	});
 });
 

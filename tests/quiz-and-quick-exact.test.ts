@@ -9,6 +9,7 @@ import { splitStable, StreamRenderer } from "../src/stream-blocks";
 import type { ChatMessage, LectureInfo, NoteInfo } from "../src/types";
 import { FakeOllama, FakeVault, type Scripted } from "./fakes";
 import { each, edited, markdown } from "./random";
+import { stopwatch } from "./spent";
 
 /**
  * Quizzes, quick answers, the notes near the open one and a reply while it is written, to the letter
@@ -183,10 +184,10 @@ describe("what a quiz was asked for", () => {
 	});
 
 	it("a page that was pasted behind the words is no work", () => {
-		const start = performance.now();
+		const spent = stopwatch();
 		for (const s of ["in the last since over ", ", ", " ", "! ", "since 2 ", "please ", "notes "]) for (const end of ["", "x", "please", "since monday"]) parseQuizRequest(`Quiz me on ${s.repeat(40_000)}${end}`, NOW);
 		// (Seconds each, when every word looks at all the words behind it.)
-		expect(performance.now() - start).toBeLessThan(4000);
+		expect(spent()).toBeLessThan(4000);
 		expect(parseQuizRequest(`Quiz me on ${"belts and pulleys, ".repeat(5000)}since monday`, NOW)?.since).toBe("2026-11-16");
 	});
 
@@ -648,6 +649,7 @@ describe("grading an answer", () => {
 	it("a common mistake, a theory or a circuit in the feedback does not make a right answer half right or wrong", () => {
 		for (const text of [
 			"That's a great answer. Many people think the lens creates the image, but that is wrong.",
+			"The answer is the lens. Many say the prism, but that is wrong.",
 			"That is the key idea. Some say heavier objects fall faster, but that is incorrect.",
 			"That's the right idea. A common belief is that glass is a liquid, but that's wrong.",
 			"Correct, but the notes add a detail. Newton's theory is nearly correct at low speed.",
