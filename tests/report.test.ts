@@ -248,8 +248,8 @@ describe("issueUrl and surveyUrl", () => {
 		expect(issueUrl("t\uDE00", "\uD83D" + "x".repeat(MAX_URL_CHARS)).url).toContain("title=t&body=");
 	});
 
-	it("opens a prefilled discussion", () => {
-		expect(surveyUrl("It works well", "0.8.0")).toMatch(/^https:\/\/github\.com\/TonyPeonio\/obsidian-local-vault-agent\/discussions\/new\?category=general&title=Feedback%3A%20It%20works%20well&body=/);
+	it("opens a prefilled issue for the answer to the one question: discussions are switched off there", () => {
+		expect(surveyUrl("It works well", "0.8.0")).toMatch(/^https:\/\/github\.com\/TonyPeonio\/obsidian-local-vault-agent\/issues\/new\?title=Feedback%3A%20It%20works%20well&body=/);
 	});
 });
 

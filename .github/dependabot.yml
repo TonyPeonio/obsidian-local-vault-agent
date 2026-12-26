@@ -1,0 +1,18 @@
+# Once a month one pull request for the workflows' actions and one for the packages. None of the packages is part of the
+# plugin: they build and test it. Major versions are left out, because eslint-plugin-obsidianmd, vitest and esbuild belong
+# together and are raised by hand (docs/development.md says how).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories: ["/", "/.github/actions/models"]
+    schedule: { interval: monthly }
+    groups:
+      actions: { patterns: ["*"] }
+  - package-ecosystem: npm
+    directory: "/"
+    schedule: { interval: monthly }
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+    groups:
+      packages: { patterns: ["*"] }

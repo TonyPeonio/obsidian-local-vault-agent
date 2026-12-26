@@ -1885,7 +1885,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		return ask;
 	}
 
-	/** The survey was answered or dismissed: never asked again. `answer` opens a prefilled discussion. */
+	/** The survey was answered or dismissed: never asked again. `answer` opens a prefilled issue. */
 	async finishSurvey(answer: string | null): Promise<void> {
 		this.settings.survey = "done";
 		await this.saveSettings();

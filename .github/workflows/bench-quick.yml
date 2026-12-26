@@ -30,7 +30,7 @@ jobs:
         shard: [1/6, 2/6, 3/6, 4/6, 5/6, 6/6]
     env: { SET: new, SHARD: "${{ matrix.shard }}", RUNS: "2", COLD: "1" }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/models
         with:
           model: ${{ env.MODEL }}
@@ -40,7 +40,7 @@ jobs:
       - name: The whole assistant
         env: { MODE: full }
         run: npm run bench:quick
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: unseen-${{ strategy.job-index }}
@@ -50,11 +50,11 @@ jobs:
     needs: unseen
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "24"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: unseen-*
           path: results

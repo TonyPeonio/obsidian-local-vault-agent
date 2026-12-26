@@ -247,9 +247,12 @@ export function issueUrl(title: string, body: string, repo = REPO): { url: strin
 	return { url: `${base}?title=${encodeURIComponent(title)}&body=${encodeURIComponent(short)}`, copyFirst: true };
 }
 
-/** The GitHub Discussions URL for the one-question survey (opens a new discussion with the answer filled in). */
+/**
+ * The address for the one-question survey: a new issue with the answer filled in. (Until 0.17.1 it led to the repository's
+ * discussions, which were switched off, so whoever answered saw "404".)
+ */
 export function surveyUrl(answer: string, version: string, repo = REPO): string {
 	const title = `Feedback: ${answer}`;
 	const body = `How is Local Vault Agent working for me? **${answer}**\n\n(Version ${version}.) <!-- Anything to add: what you use it for, what is missing, what went wrong. -->`;
-	return `https://github.com/${repo}/discussions/new?category=general&title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`;
+	return `https://github.com/${repo}/issues/new?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`;
 }

@@ -17,7 +17,7 @@ const en: Record<string, string> = Object.fromEntries(englishKeys().map((k) => [
 const read = (p: string) => readFileSync(p, "utf8").replace(/\r\n/g, "\n");
 const json = (p: string) => JSON.parse(read(p));
 const flat = (p: string) => read(p).replace(/\s+/g, " ");
-const DOCS = ["README.md", ...readdirSync("docs").filter((f) => f.endsWith(".md")).map((f) => `docs/${f}`)];
+const DOCS = ["README.md", "SECURITY.md", "CONTRIBUTING.md", ...readdirSync("docs").filter((f) => f.endsWith(".md")).map((f) => `docs/${f}`)];
 
 interface Versions {
 	manifest: { version: string; minAppVersion: string };
@@ -184,6 +184,28 @@ describe("the tests in a real Obsidian", () => {
  */
 const NOT_SCANNED = /^(?:node_modules|dist|build|pkg|test-vault|\.pnpm-store|\.obsidian|esbuild\.config\.mjs|version-bump\.mjs|automation|.*\.(?:tests?|specs?)\..*|tests?|__tests__|testUtils|e2e-tests|mocks|__mocks__|.*\.[cm][jt]s|vite|scripts|docs)$/;
 
+describe("what a visitor reads first", () => {
+	it("the store's short text is the one of the manifest, and keeps Obsidian's rules", () => {
+		const short = /## Short description\n\n> (.+)\n/.exec(read("docs/store-listing.md"))?.[1] ?? "";
+		expect(short).toBe(json("manifest.json").description);
+		expect(short.length).toBeLessThanOrEqual(250);
+		expect(short).toMatch(/\.$/);
+	});
+
+	it("the README's waiting times without a graphics card are the measured ones", () => {
+		const [readme, measured] = [flat("README.md"), flat("docs/benchmarks.md")];
+		expect(measured).toContain("| 21.0–33.9 s | 226.7–441.1 s |");
+		expect(readme).toContain("its first words took 21 to 34 seconds");
+		expect(readme).toContain("took 4 to 7 minutes to begin the first time");
+	});
+
+	it("whoever finds a hole learns where to tell it, and nothing leads to pages that are switched off", () => {
+		expect(read("README.md")).toContain("/blob/main/SECURITY.md");
+		expect(read("CONTRIBUTING.md")).toContain("(SECURITY.md)");
+		expect(DOCS.filter((f) => read(f).includes("obsidian-local-vault-agent/discussions"))).toEqual([]);
+	});
+});
+
 describe("what Obsidian's store scans", () => {
 	it("is the plugin itself: every other script lies in a folder with a name it leaves out", () => {
 		const left = new Set([".git", ".github", ".claude", ".e2e", "src"]);
@@ -201,6 +223,19 @@ describe("what Obsidian's store scans", () => {
 });
 
 describe("the workflows", () => {
+	const files = [...readdirSync(".github/workflows").map((f) => `.github/workflows/${f}`), ".github/actions/models/action.yml"];
+
+	it("use one version of each action, and say what they may do", () => {
+		const uses = files.flatMap((f) => Array.from(read(f).matchAll(/uses: (?!\.\/)([\w/-]+)@(\S+)(?: # (v\d+)\S*)?/g), (m) => ({ f, action: m[1], version: m[3] ?? m[2] })));
+		expect(uses.length).toBeGreaterThan(10);
+		for (const { action, version, f } of uses) expect(new Set(uses.filter((u) => u.action === action).map((u) => u.version)), `${action} in ${f}`).toEqual(new Set([version]));
+		expect(files.filter((f) => f.includes("/workflows/") && !/^permissions:\n/m.test(read(f)))).toEqual([]);
+	});
+
+	it("the one that may write and sign runs only what is named by its exact commit", () => {
+		expect(Array.from(read(".github/workflows/release.yml").matchAll(/uses: (\S+)/g), (m) => m[1]).filter((u) => !/@[0-9a-f]{40}$/.test(u))).toEqual([]);
+	});
+
 	it("test and build before anything is published", () => {
 		const release = read(".github/workflows/release.yml");
 		const at = (s: string) => release.indexOf(s);

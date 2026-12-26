@@ -15,7 +15,8 @@ an RTX 5070 in the plugin's benchmark and is replayed at the speed it was writte
 1. In Obsidian, open *Settings → Community plugins*, search for **Local Vault Agent**, install and
    enable it.
 2. Install [Ollama](https://ollama.com), a free program that runs AI models on your computer, and
-   start it. Already using LM Studio, Jan or llama.cpp? Start its server; the plugin finds it.
+   start it. Already using LM Studio, Jan or llama.cpp? Start its server; the plugin finds it. (Ollama
+   and llama.cpp were tried; LM Studio and Jan follow their documentation.)
 3. Click the robot icon. The setup checklist picks the model that fits your graphics card, and one
    button does the rest. *Try it on sample notes* makes a small folder to play with first, if you
    would rather not start with your own notes.
@@ -29,9 +30,10 @@ an RTX 5070 in the plugin's benchmark and is replayed at the speed it was writte
 | 8 GB | `qwen3.5:4b` | 3.3 GB |
 | Laptop without a graphics card of its own | `qwen3.5:4b` | 3.3 GB |
 
-Search by meaning needs another 274 MB. On a laptop without a graphics card it works but takes
-patience: with the 9B model, one such laptop took close to a minute before the first answer began,
-about a second for the ones after it, and wrote 6.5 tokens (some five words) a second. More, also about Macs:
+Search by meaning needs another 274 MB. Without a graphics card it works but takes patience: a
+question about your notes is answered from the passages found, and its first words took 21 to 34
+seconds on GitHub's machines, which have none; a summary, a list or a change took 4 to 7 minutes to begin the first
+time. On a phone or tablet the plugin needs a model server on a computer in your network. More, also about Macs:
 [Models and servers](https://github.com/TonyPeonio/obsidian-local-vault-agent/blob/main/docs/models.md).
 
 ## What you can do with it
@@ -54,8 +56,8 @@ about a second for the ones after it, and wrote 6.5 tokens (some five words) a s
 - **Read pictures and PDFs** in your notes, and work through your daily notes at night, for you to
   review in the morning.
 
-Every change is shown first, stays in a history, and can be undone later, even after you have
-edited the note further:
+Every change is shown first unless you turn that off, stays in a history, and can be undone later,
+even after you have edited the note further:
 
 ![A diff that waits for approval: one line of a daily note gets a link](https://raw.githubusercontent.com/TonyPeonio/obsidian-local-vault-agent/main/docs/images/diff.png)
 
@@ -85,27 +87,31 @@ by GitHub Actions with provenance attestations. Folders you exclude are never re
 
 Measured, with the result files in the repository: version 0.9.0 passed 189 of 190 checks (median
 of repeated runs) with `qwen3.5:9b`, and as many with `qwen3.5:4b`, in 30 tasks on a generated vault
-of 336 notes. Later versions were not run through it again. A small local model still gets things
+of 336 notes. Later versions were not run through it again, only through smaller checks
+with the same model (0.17.1 passed 25 of 25) and more than 4,500 tests, some of them in a real
+Obsidian. A small local model still gets things
 wrong, which is why answers link their sources and every change waits for you. What failed, and
 what the benchmark does not show:
 [Benchmarks](https://github.com/TonyPeonio/obsidian-local-vault-agent/blob/main/docs/benchmarks.md).
 
 ## Is it the right plugin for you?
 
-As fairly as I can put it (November 2026; these plugins move fast, so check their own pages):
+As fairly as I can put it (their own pages, read in December 2026; these plugins move fast):
 
 | | Local Vault Agent | [Copilot](https://github.com/logancyang/obsidian-copilot) | [Smart Connections](https://github.com/brianpetro/obsidian-smart-connections) | [Text Generator](https://github.com/nhaouari/obsidian-textgenerator-plugin) |
 |---|---|---|---|---|
-| Main idea | An agent that searches, reads and edits the vault | Chat with your vault and with many model providers | Related notes by meaning, plus a chat | Text from prompts and templates |
-| Models | Local servers | Cloud providers and local ones | Local embeddings by default; chat through providers you configure | Many providers, cloud and local |
-| Edits to notes | Any note, always through a diff you approve, with history and undo | Mostly inserts into the open note; agentic features are part of its paid tier | Not its focus | Writes generated text where you ask |
+| Main idea | An agent that searches, reads and edits the vault | Runs agents (OpenCode, Claude Code, Codex) in Obsidian, plus a simpler chat | Related notes by meaning, without a model server | Text from prompts and templates |
+| Models | Local servers | Cloud providers, your account with one, or local ones | A built-in one for finding related notes | Many providers, cloud and local |
+| Edits to notes | Any note, by default through a diff you approve first, with history and undo | Its agent changes notes with the permissions you set and lists what it changed, so you can take it back; on a computer only | Not its focus; the chat is a plugin of its own | Writes generated text where you ask |
 | Community | One author, a small user base | Large, with far more integrations | Large | Mature template ecosystem |
 
 If you want the strongest models and do not mind your notes going to a cloud service, Copilot with a
 frontier model will answer harder questions than a 9B model on your graphics card. Related notes
 beside you while you write are what Smart Connections is made for, down to single paragraphs; here
-they are one panel among other things. This one is for people who want an assistant that *works on*
-the vault without anything leaving the machine.
+they are one panel among other things. What is different here: no second program for the agent to
+install besides the model server, a diff *before* each change and not only a way back afterwards, a
+check of the vault and a search that need no model at all, and everything made for, and measured
+with, small models on your own computer.
 
 ## Documentation
 
@@ -123,9 +129,10 @@ the vault without anything leaving the machine.
 ## Help and feedback
 
 Something does not work? Run the command **Report a problem**: it writes the GitHub issue for you,
-leaves out note text and keys, and sends nothing until you do. Questions and ideas are welcome in
-the [discussions](https://github.com/TonyPeonio/obsidian-local-vault-agent/discussions). If it is
-useful to you, a star on GitHub helps others find it.
+leaves out note text and keys, and sends nothing until you do. Questions and ideas are welcome as an
+[issue](https://github.com/TonyPeonio/obsidian-local-vault-agent/issues/new) too; for a security hole
+there is a [private way](https://github.com/TonyPeonio/obsidian-local-vault-agent/blob/main/SECURITY.md).
+If the plugin is useful to you, a star on GitHub helps others find it.
 
 Local Vault Agent is one of the local-first Companion plugins by
 [Tony Peonio](https://github.com/TonyPeonio). With Lecture Companion installed it also answers from

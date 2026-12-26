@@ -715,8 +715,7 @@ when Obsidian closes.
 ## Feedback
 
 After the fifth answered message the chat asks one question, once: how is it working for you.
-The buttons open a prefilled [GitHub Discussions](https://github.com/TonyPeonio/obsidian-local-vault-agent/discussions)
-post (or the problem report, for *It has problems*); *Don't ask again* dismisses it for good.
+The buttons open a prefilled issue on GitHub in your browser (or the problem report, for *It has problems*); *Don't ask again* dismisses it for good.
 Like the report, it makes no request of its own.
 
 ## Beta channel
