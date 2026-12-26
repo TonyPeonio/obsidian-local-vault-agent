@@ -204,7 +204,7 @@ describe("a reply is drawn without loading anything", () => {
 	}, 60_000);
 
 	// When this fails after a change of yours, the text it names is a way in that your change has opened. When it fails
-	// because there are other numbers now (another seed, more texts), see what Obsidian draws (e2e-obsidian/specs/drawn.e2e.ts):
+	// because there are other numbers now (another seed, more texts), see what Obsidian draws (e2e-tests/specs/drawn.e2e.ts):
 	// the judge here is another program, and about one text in 16,000 is code for Obsidian and a picture for that one alone.
 	it("nor when something known to be harmful is changed a little", () => {
 		const PARTS = ["`", "```", "~~~", "\n", "\n\n", " ", "    ", "\t", "> ", "- ", "1. ", "|", "\n|-|-|\n", "$", "$$", "%%", "*", "**", "_", "[", "]", "](", ")", "[[", "]]", "<b>", "<div>", "</div>", "<pre>", "<!--", "-->", "\"", "'", ">", "<", "\\", "[a]: b\n", "[^1]: ", "http://a.example/", "#t ", "="];

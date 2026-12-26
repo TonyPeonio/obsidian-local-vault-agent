@@ -1,7 +1,7 @@
 /**
  * What Obsidian takes for code. Not worked out by hand: these are the answers of the reader of
  * Obsidian 1.16.2. "chance" are texts thrown together at random. tests/code-in-markdown.test.ts holds
- * src/code-in-markdown.ts to them, and e2e-obsidian/specs/drawn.e2e.ts asks the Obsidian of the day
+ * src/code-in-markdown.ts to them, and e2e-tests/specs/drawn.e2e.ts asks the Obsidian of the day
  * the same. When that one fails, Obsidian reads something in a new way: correct the answer here,
  * and then the code until the other passes as well. Never change an answer only to make a test pass.
  */

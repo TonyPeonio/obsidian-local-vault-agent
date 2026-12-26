@@ -5,7 +5,7 @@ import { parseFragment } from "parse5";
  * What a reply would load when it is drawn, judged by programs that know nothing of the plugin: a
  * markdown reader makes HTML of it, a parser that follows the browsers' rules reads that, and
  * every address in it that leaves the page is named. Obsidian's own reader is asked the same in
- * e2e-obsidian/specs/drawn.e2e.ts.
+ * e2e-tests/specs/drawn.e2e.ts.
  */
 export interface Node {
 	tagName?: string;

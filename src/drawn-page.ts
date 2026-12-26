@@ -29,7 +29,7 @@ export function markReply(el: HTMLElement): void {
 
 /**
  * The one thing that cannot be taken out of a finished page: up to Chrome 142 (Obsidian 1.12.7 and before) the picture
- * before a video is asked for while the element is being made (measured in e2e-obsidian/specs/drawn.e2e.ts). So its name
+ * before a video is asked for while the element is being made (measured in e2e-tests/specs/drawn.e2e.ts). So its name
  * is made another one before Obsidian reads the text. How the text is to be read does not matter: the attribute has to
  * be written with this word and a "=" after it, between which only blanks and the ">" of a quote can stand.
  */

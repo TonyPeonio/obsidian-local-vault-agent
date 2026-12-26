@@ -9,7 +9,7 @@ name: E2E in Obsidian
 on:
   push:
     branches: [main, "e2e/**"]
-    paths: ["src/**", "styles.css", "manifest.json", "e2e-obsidian/**", "tests/attacks.ts", "tests/obsidian-reads.ts", "tests/obsidian-answers.ts", "tests/random.ts", ".github/workflows/e2e-obsidian.yml"]
+    paths: ["src/**", "styles.css", "manifest.json", "e2e-tests/**", "tests/attacks.ts", "tests/obsidian-reads.ts", "tests/obsidian-answers.ts", "tests/random.ts", ".github/workflows/e2e-obsidian.yml"]
   workflow_dispatch:
 
 permissions:
@@ -28,14 +28,14 @@ jobs:
       - run: npm ci
       - run: npm run build
       - name: Install the test runner
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: npm install --no-audit --no-fund
       - uses: actions/cache@v4
         with:
-          path: e2e-obsidian/.obsidian-cache
+          path: e2e-tests/.obsidian-cache
           key: obsidian-cache-${{ runner.os }}
       - name: Run the tests in Obsidian
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         shell: bash
         # The verdict comes from the per-spec steps below, so the log is always complete.
         # Only a download that failed is tried again: then no spec has run. A spec that failed stays failed.
@@ -50,151 +50,151 @@ jobs:
       # A spec counts only if the report marks it as passed: a run that found no specs fails them all.
       - name: "Spec: loads and exposes its API"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ loads and exposes its API" wdio.log
       - name: "Spec: chat, diff, approve"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ chat → diff → approve changes the note" wdio.log
       - name: "Spec: reject"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ rejecting a diff leaves the note alone" wdio.log
       - name: "Spec: undo"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ undo shows the reverse diff and restores the note" wdio.log
       - name: "Spec: change history"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ the change history lists the change and its undo" wdio.log
       - name: "Spec: report a problem"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ report a problem shows a redacted report and sends nothing" wdio.log
       - name: "Spec: setup checklist"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ the setup checklist shows the four steps with live status" wdio.log
       - name: "Spec: set-up for a slow machine"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ the setup checklist offers the set-up for a slow machine and puts it back, without the model" wdio.log
       - name: "Spec: sample notes"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ try it on sample notes creates the notes and offers three questions" wdio.log
       - name: "Spec: vault suggestions learn"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ vault suggestions learn a folder rename from an approved fix" wdio.log
       - name: "Spec: vault suggestion checks"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ a check of vault suggestions is turned off and on in the chat, without the model" wdio.log
       - name: "Spec: links for orphans"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ links for orphans are proposed and added without the model" wdio.log
       - name: "Spec: mistyped command and help"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ a mistyped command and /help are answered in the chat, without the model" wdio.log
       - name: "Spec: find without the model"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ /find shows the passages as cards and opens the note, without the model" wdio.log
       - name: "Spec: said without Lecture Companion"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ /said says in the chat that Lecture Companion is needed, without the model" wdio.log
       - name: "Spec: check this note"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ check this note reports the open note only and repairs its link without the model" wdio.log
       - name: "Spec: right-click menus"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ the right-click menus offer the plugin's entries, and Check this folder reports that folder" wdio.log
       - name: "Spec: related notes"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ related notes are listed and added without the model" wdio.log
       - name: "Spec: checklist without a server"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ without a server the checklist says how to get one, and notices by itself when it is there" wdio.log
       - name: "Spec: first screen"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ the first screen checks the vault with one click, without the model" wdio.log
       - name: "Spec: quick answer"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ a slow computer gets a quick answer, and Look further asks the whole assistant" wdio.log
       - name: "Spec: related notes beside the note"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ the related notes stand beside the open note, follow it, and one click links them, without the model" wdio.log
       - name: "Spec: your own prompts"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ a note in the prompts folder is a command of the chat and of the palette, and goes with its note" wdio.log
       - name: "Spec: edit a question"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ the last question is edited and asked again, and the first attempt is gone" wdio.log
       - name: "Spec: save an answer"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ an answer is saved as a new note after its diff is approved, and opens" wdio.log
       - name: "Spec: past chats"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ a chat left with New chat is in the list of past chats and opens again, without the model" wdio.log
       - name: "Spec: settings page"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ the settings page renders, with the provider and the report button" wdio.log
       - name: "Spec: blocks render on their own as in the whole"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ renders every settled block on its own as it renders inside the whole text" wdio.log
       - name: "Spec: a streamed reply is drawn block by block"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ draws a streamed reply block by block, and ends with exactly one render of the finished text" wdio.log
       - name: "Spec: a reply loads nothing"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ nothing that was ever found to load or run something does so" wdio.log
       - name: "Spec: a tangled reply loads nothing"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ nor do code marks, quotes, lists, HTML and pictures thrown together" wdio.log
       - name: "Spec: nothing is loaded before the page is looked at"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ nor does what a browser loads at once, before the page can be looked at" wdio.log
       - name: "Spec: code is read as Obsidian reads it"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ Obsidian still reads code as the plugin thinks it does" wdio.log
       - name: "Spec: formulas and drawings are still drawn"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ an ordinary formula and drawing are still drawn" wdio.log
       - name: "Spec: files that are off limits are not read"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ a file outside the vault, of Obsidian itself or in an excluded folder is not read, however its path is written" wdio.log
       - name: "Spec: a reply runs nothing"
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: grep -F "✓ runs no code block of another plugin" wdio.log
       - name: No spec failed
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: |
           grep -E "passing|failing" wdio.log || true
           # What failed, as annotations on the run (readable without opening the log).
@@ -222,14 +222,14 @@ jobs:
       - run: npm ci
       - run: npm run build
       - name: Install the test runner
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: npm install --no-audit --no-fund
       - uses: actions/cache@v4
         with:
-          path: e2e-obsidian/.obsidian-cache
+          path: e2e-tests/.obsidian-cache
           key: obsidian-cache-${{ runner.os }}-${{ matrix.obsidian }}
       - name: Draw every known attack in this Obsidian
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         shell: bash
         run: |
           for attempt in 1 2 3; do
@@ -240,7 +240,7 @@ jobs:
           done
       - name: No spec failed
         if: always()
-        working-directory: e2e-obsidian
+        working-directory: e2e-tests
         run: |
           grep -E "passing|failing" wdio.log || true
           grep -E "(ASKED|HARM|SLOW)[ ,]|without the plugin's check|✖|Error:|timeout" wdio.log | sed -E 's/\x1b\[[0-9;]*m//g' | cut -c1-9000 | head -10 | while IFS= read -r line; do echo "::notice::${line}"; done

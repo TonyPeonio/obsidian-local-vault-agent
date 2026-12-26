@@ -4,7 +4,7 @@
  *
  * Each was given to the reader, the formulas (MathJax) and the drawings (Mermaid) of Obsidian 1.16.2:
  * the first text is harmful there, the second is not (a few at the end do harm only in an older one).
- * e2e-obsidian/specs/drawn.e2e.ts does that again in a real Obsidian, of today and of before. So when a change of yours makes another second text, do not just write it here:
+ * e2e-tests/specs/drawn.e2e.ts does that again in a real Obsidian, of today and of before. So when a change of yours makes another second text, do not just write it here:
  * see that that check passes as well. Whoever finds a new way in adds it.
  */
 

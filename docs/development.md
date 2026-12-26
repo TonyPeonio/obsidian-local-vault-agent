@@ -184,7 +184,7 @@ benchmark (`qa-decision` in `bench/0.9.0-fin3-1.json`, `qwen3.5:9b` on an RTX 50
 plugin's agent as fast as that model wrote it. The window around it, colours and icons are close to
 Obsidian's, not Obsidian's own.
 
-**End-to-end tests in Obsidian.** `e2e-obsidian/` drives the built plugin inside a real, sandboxed
+**End-to-end tests in Obsidian.** `e2e-tests/` drives the built plugin inside a real, sandboxed
 Obsidian with [wdio-obsidian-service](https://github.com/jesse-r-s-hines/wdio-obsidian-service),
 against a scripted stand-in for Ollama: ask in the chat → the diff dialog (nothing written yet) →
 approve → the note is changed; reject → unchanged; undo → restored; the change history; the

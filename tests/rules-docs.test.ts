@@ -162,7 +162,7 @@ describe("the numbers the documents give are the defaults", () => {
 describe("the tests in a real Obsidian", () => {
 	const workflow = read(".github/workflows/e2e-obsidian.yml");
 	const steps = Array.from(workflow.matchAll(/grep -F "✓ ([^"]+)" wdio\.log/g), (m) => m[1]);
-	const files = readdirSync("e2e-obsidian/specs").map((f) => ({ f, specs: Array.from(read(`e2e-obsidian/specs/${f}`).matchAll(/\bit\((["'`])(.+?)\1,/g), (m) => m[2]) })).filter((x) => x.specs.length);
+	const files = readdirSync("e2e-tests/specs").map((f) => ({ f, specs: Array.from(read(`e2e-tests/specs/${f}`).matchAll(/\bit\((["'`])(.+?)\1,/g), (m) => m[2]) })).filter((x) => x.specs.length);
 	const specs = files.flatMap((x) => x.specs);
 
 	it("every step of the workflow looks for a test that exists: a renamed one would fail for no reason", () => {
@@ -173,6 +173,30 @@ describe("the tests in a real Obsidian", () => {
 		expect(specs.length).toBeGreaterThan(30);
 		expect(workflow).toContain('! grep -Eq "[0-9]+ failing" wdio.log');
 		expect(files.filter((x) => !x.specs.some((s) => steps.some((step) => s.includes(step)))).map((x) => x.f)).toEqual([]);
+	});
+});
+
+/**
+ * The page of the plugin in Obsidian's store says in red "Review: Risks" when its scan finds much. It reads every script and
+ * style of the repository except in folders and files with these names, letter by letter
+ * (https://docs.obsidian.md/community-directory/faq, December 2026). Until 0.17.1 the tests in a real Obsidian lay in a folder
+ * with another name, and 1,939 warnings about them stood beside the install button.
+ */
+const NOT_SCANNED = /^(?:node_modules|dist|build|pkg|test-vault|\.pnpm-store|\.obsidian|esbuild\.config\.mjs|version-bump\.mjs|automation|.*\.(?:tests?|specs?)\..*|tests?|__tests__|testUtils|e2e-tests|mocks|__mocks__|.*\.[cm][jt]s|vite|scripts|docs)$/;
+
+describe("what Obsidian's store scans", () => {
+	it("is the plugin itself: every other script lies in a folder with a name it leaves out", () => {
+		const left = new Set([".git", ".github", ".claude", ".e2e", "src"]);
+		const scripts = (dir: string): string[] =>
+			readdirSync(dir || ".", { withFileTypes: true }).flatMap((e) => {
+				if (NOT_SCANNED.test(e.name) || (dir === "" && left.has(e.name))) return [];
+				return e.isDirectory() ? scripts(`${dir}${e.name}/`) : /\.(?:[jt]sx?|css)$/.test(e.name) ? [dir + e.name] : [];
+			});
+		expect(scripts("").filter((f) => f !== "main.js" && f !== "styles.css")).toEqual([]);
+	});
+
+	it("the styles use nothing it has a warning for", () => {
+		expect(read("styles.css").match(/clip-path|text-decoration:[^;]*\s(?:dotted|wavy|dashed|double)/g)).toBeNull();
 	});
 });
 

@@ -1,5 +1,5 @@
 {
-  "name": "local-vault-agent-e2e-obsidian",
+  "name": "local-vault-agent-e2e-tests",
   "private": true,
   "description": "End-to-end tests that drive the built plugin inside a real, sandboxed Obsidian (wdio-obsidian-service). Kept apart from the plugin's own package so its lockfile and release build stay small.",
   "type": "module",
