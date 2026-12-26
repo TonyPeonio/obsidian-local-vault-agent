@@ -52,12 +52,12 @@ const DRAWS_MORE = /!\s{0,3}\[|\]\(|<\/?(?:img|image|i?frame|video|audio|source|
 const drawsMore = (query: string) => DRAWS_MORE.test(query);
 
 /** The words of a drawing without the lines that say where a click leads: nothing is loaded for those. */
-const drawnOnly = (drawing: string) => drawing.replace(/^[\s>]*(?:click|links?)\b.*$/gim, "");
+const drawnOnly = (drawing: string) => drawing.replace(/^[ \t>]*(?:click|links?)\b.*$/gim, "");
 /** Ways to write an address so that it cannot be read here. */
 const WRITTEN_ODDLY = /\\u[0-9a-f]{4}|%[0-9a-f]{2}|[^\s>][^\S\n]*%%\{|\b(?:properties|details)\b/i;
 
-/** What a block of code in this language does. `depth`: a block in a block that is drawn like a note. */
-function ofBlock(info: string, words: string, at: number, depth: number): Risk[] {
+/** What a block of code in this language does. `look`: how deep in blocks that are drawn like a note it stands, and how much more is read of all of them. */
+function ofBlock(info: string, words: string, at: number, look: Look): Risk[] {
 	if (isPlainLanguage(info)) return [];
 	const language = /^\{?\.?([^\s{}:,(=[]+)/.exec(info)?.[1] ?? info;
 	const what = language.slice(0, 40);
@@ -69,7 +69,7 @@ function ofBlock(info: string, words: string, at: number, depth: number): Risk[]
 		const address = addressIn(drawing);
 		return address || WRITTEN_ODDLY.test(drawing) ? [{ kind: "loads", what: hostOf(address), key: address || key, at }] : [];
 	}
-	if (NOTE_IN_A_BLOCK.test(language)) return depth > 2 ? [] : allIn(words, depth + 1).map((r) => ({ ...r, at }));
+	if (NOTE_IN_A_BLOCK.test(language)) return look.depth > 2 ? [] : allIn(words, { depth: look.depth + 1, budget: look.budget }).map((r) => ({ ...r, at }));
 	// "filter by function …" of Tasks is a program.
 	if (QUIET_BLOCKS.test(language) && !(/^tasks$/i.test(language) && /\bby\s+function\b/i.test(words))) return drawsMore(words) ? [{ kind: "asks", what, key, at }] : [];
 	return [{ kind: "runs", what, key, at }];
@@ -91,7 +91,7 @@ function commandsIn(text: string, code: Code): Risk[] {
 		const command = text.slice(at, end);
 		// Never Templater's: "<%= x %>" and "<%# x %>" of other templates; in code "<% if (x) { %>" and "<% } %>", which a web
 		// developer keeps there; and what lies between two marks that are only spoken of ("`<%` and `%>`").
-		const others = /^<%[=#@%]/.test(command) || (code.kind(at) === "code" && (/^<%[-_]?\s*(?:\}|(?:if|for|while|else|switch)\b)/.test(command) || /^<%["'`\s]*(?:[\p{L}…,.&+-]+)?["'`\s]*$/u.test(command)));
+		const others = /^<%[=#@%]/.test(command) || (code.kind(at) === "code" && (/^<%[-_]?\s*(?:\}|(?:if|for|while|else|switch)\b)/.test(command) || (command.length < 60 && /^<%["'`\s]*(?:[\p{L}…,.&+-]+)?["'`\s]*$/u.test(command))));
 		if (!others) out.push({ kind: "runs", what: "<%", key: squeezed(command), at });
 		at = text.indexOf("<%", end);
 	}
@@ -100,24 +100,40 @@ function commandsIn(text: string, code: Code): Risk[] {
 	return out;
 }
 
-function allIn(text: string, depth: number): Risk[] {
+/** Where a block ends is in doubt in some texts, and each one then goes on to the end. So the signs of all blocks together are counted. */
+interface Look {
+	depth: number;
+	budget: { left: number };
+}
+const budgetFor = (text: string) => ({ left: 4 * text.length + 20_000 });
+
+function allIn(text: string, look: Look): Risk[] {
 	const out: Risk[] = whatLoads(text).map(({ at, address }) => ({ kind: "loads", what: hostOf(address), key: address, at }));
-	const blocks = /```|~~~|`[\s>]*\$?=|<code\b|(?: {4}|\t)\s*\$?=/i.test(text);
+	const blocks = /`|~~~|<code\b|\$=/i.test(text);
 	if (!blocks && !/%|&percnt;/i.test(text)) return out;
 	const code = new Code(text);
 	if (blocks) {
-		for (const { line, at, info } of namedBlocks(code)) out.push(...ofBlock(info, code.blockText(line).split("\n").slice(1).join("\n"), at, depth));
+		for (const { line, at, info } of namedBlocks(code)) {
+			const words = code.blockText(line).split("\n").slice(1).join("\n");
+			look.budget.left -= words.length + 50;
+			if (look.budget.left < 0) {
+				// No note that a person can read is like that.
+				out.push({ kind: "runs", what: info.slice(0, 40), key: info, at });
+				break;
+			}
+			out.push(...ofBlock(info, words, at, look));
+		}
 		for (const [s, e] of code.allInline()) out.push(...ofInline(text.slice(s, e).replace(/^`+|`+$/g, "").replace(/^\s*\n[\s>]*/, ""), s));
 		// A block that only begins with "$=" is one for Dataview too, whatever its language.
 		for (const at of code.wordsOfBlocks()) if (/^[\s>]*\$=/.test(text.slice(at, at + 200))) out.push(...ofInline(text.slice(at, at + 200).split("\n")[0], at));
 		// In a comment with a footnote, which Obsidian shows, code goes on over the beginning of a block.
-		for (const m of text.matchAll(/`(?=\s*(?:\n[\s>]*)?\$=)/g)) if (code.kind(m.index + 1) === "doubt" || code.inNotedComment(m.index)) out.push({ kind: "runs", what: "$=", key: squeezed(text.slice(m.index + 1, m.index + 200)), at: m.index });
+		for (const m of text.matchAll(/`(?=[\s>]{0,200}\$=)/g)) if (code.kind(m.index + 1) === "doubt" || code.inNotedComment(m.index)) out.push({ kind: "runs", what: "$=", key: squeezed(text.slice(m.index + 1, m.index + 200)), at: m.index });
 		// Plugins look at the page, where code written as HTML is code.
 		for (const m of text.matchAll(/<code\b([^>]{0,200})>/gi)) {
 			if (code.kind(m.index) === "code") continue;
 			const words = decoded(text.slice(m.index + m[0].length, m.index + m[0].length + FAR).split(/<\/code/i)[0]);
 			const language = /\blanguage-([^\s"']+)/i.exec(decoded(m[1]))?.[1];
-			out.push(...(language ? ofBlock(language, words, m.index, depth) : ofInline(words, m.index)));
+			out.push(...(language ? ofBlock(language, words, m.index, look) : ofInline(words, m.index)));
 		}
 	}
 	out.push(...commandsIn(text, code));
@@ -126,7 +142,7 @@ function allIn(text: string, depth: number): Risk[] {
 
 /** Everything in a note that would load something or be run, in the order of the text. */
 export function risksIn(text: string): Risk[] {
-	return allIn(text, 0);
+	return allIn(text, { depth: 0, budget: budgetFor(text) });
 }
 
 /** What of it `after` has and `before` has not, each thing once. */
