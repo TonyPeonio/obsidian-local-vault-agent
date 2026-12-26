@@ -2219,7 +2219,7 @@ export class AgentView extends ItemView {
 
 	/** The page Obsidian makes of a text, looked at once more (see drawn-page.ts). `renderMarkdown` is what to call: here nothing is taken out of the text before. */
 	private drawPage(text: string, el: HTMLElement): Promise<void> {
-		return drawnApart(el, () => MarkdownRenderer.render(this.app, text, el, this.plugin.vault.getActiveNotePath() ?? "", this));
+		return drawnApart(text, el, (toDraw) => MarkdownRenderer.render(this.app, toDraw, el, this.plugin.vault.getActiveNotePath() ?? "", this));
 	}
 
 	/** An answer as a new note, with the question it answers. */

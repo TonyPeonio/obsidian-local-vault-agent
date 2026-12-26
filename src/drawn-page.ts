@@ -28,15 +28,25 @@ export function markReply(el: HTMLElement): void {
 }
 
 /**
- * Lets `draw` make a page in `el` while that stands in no window, and puts it back when the page was looked at.
+ * The one thing that cannot be taken out of a finished page: up to Chrome 142 (Obsidian 1.12.7 and before) the picture
+ * before a video is asked for while the element is being made (measured in e2e-obsidian/specs/drawn.e2e.ts). So its name
+ * is made another one before Obsidian reads the text. How the text is to be read does not matter: the attribute has to
+ * be written with this word and a "=" after it, between which only blanks and the ">" of a quote can stand.
+ */
+function withoutStills(text: string): string {
+	return /<video/i.test(text) ? text.replace(/(^|[^\w-])(poster)(?=[\s>]*=)/gi, "$1$2\u200b") : text;
+}
+
+/**
+ * Lets `draw` make the page of `text` in `el` while that stands in no window, and puts it back when the page was looked at.
  * A picture is only loaded when the program that is running has ended, but a frame at once where it stands in a window.
  */
-export async function drawnApart(el: HTMLElement, draw: () => Promise<void>): Promise<void> {
+export async function drawnApart(text: string, el: HTMLElement, draw: (text: string) => Promise<void>): Promise<void> {
 	markReply(el);
 	const place = el.ownerDocument.createComment("");
 	el.replaceWith(place);
 	try {
-		const drawn = draw();
+		const drawn = draw(withoutStills(text));
 		// Obsidian draws and has it looked at in one go, and only what comes later (a picture, a drawing) has to be waited for.
 		// So nobody sees that it was away. An Obsidian that takes a break in between is waited for here.
 		if (!lookedAt.has(el)) await drawn;
@@ -56,8 +66,6 @@ const LOADS = ["src", "srcset", "poster", "data", "background", "xlink:href"];
  */
 function silence(el: Element): void {
 	for (const e of [el, ...Array.from(el.querySelectorAll("*"))]) {
-		// (For the picture before a video the browser of an older Obsidian, 1.12 and before, does not look again when the address is only taken away: another one it does.)
-		if (e.hasAttribute("poster")) e.setAttribute("poster", "data:,");
 		for (const name of LOADS) e.removeAttribute(name);
 		if (!/^(?:a|area)$/i.test(e.tagName)) e.removeAttribute("href");
 	}

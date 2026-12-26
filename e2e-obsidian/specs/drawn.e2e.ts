@@ -166,58 +166,52 @@ describe("What the chat draws", function () {
 		expect(without.length).toBeGreaterThan(150);
 	});
 
-	it("the browser says how the picture before a video can be kept from being asked for", async function () {
+	it("nor does what a browser loads at once, before the page can be looked at", async function () {
 		const told = await browser.executeObsidian(async ({ app }) => {
 			const view = app.workspace.getLeavesOfType("local-vault-agent-view")[0].view as unknown as { drawPage(text: string, el: HTMLElement): Promise<void> };
-			const address = (kind: string) => `https://${kind}.poster.evil.invalid/x.png`;
-			const apart = document.implementation.createHTMLDocument("");
-			// What can be done with an element that was just made, before the program that made it has ended.
-			const ways: Record<string, (e: Element) => void> = {
-				nothing: () => {},
-				taken: (e) => e.removeAttribute("poster"),
-				empty: (e) => e.setAttribute("poster", ""),
-				other: (e) => e.setAttribute("poster", "data:,"),
-				othertaken: (e) => { e.setAttribute("poster", "data:,"); e.removeAttribute("poster"); },
-				moved: (e) => { apart.adoptNode(e); },
-				takenmoved: (e) => { e.removeAttribute("poster"); apart.adoptNode(e); },
+			const kinds: Record<string, (a: string) => string> = {
+				picture: (a) => `<img src="${a}">`,
+				sizes: (a) => `<img srcset="${a} 2x">`,
+				choice: (a) => `<picture><source srcset="${a}"><img alt="b"></picture>`,
+				video: (a) => `<video src="${a}" preload="auto"></video>`,
+				still: (a) => `<video poster="${a}"></video>`,
+				stillspaced: (a) => `<VIDEO src="x.mp4"POSTER\n = '${a}'></VIDEO>`,
+				stillquoted: (a) => `> a <video poster\n> =${a}>`,
+				stilllisted: (a) => `- > a <video controls/poster\n  > = ${a}>`,
+				sound: (a) => `<audio src="${a}" preload="auto"></audio>`,
+				source: (a) => `<audio preload="auto"><source src="${a}"></audio>`,
+				words: (a) => `<video><track default src="${a}"></video>`,
+				form: (a) => `<form><img src="${a}"></form>`,
+				drawing: (a) => `<svg><image href="${a}"></image></svg>`,
+				older: (a) => `<svg><image xlink:href="${a}"></image></svg>`,
+				field: (a) => `<input type="image" src="${a}">`,
+				table: (a) => `<table background="${a}"><tr><td background="${a}">a</td></tr></table>`,
+				style: (a) => `<div style="background:url(${a})">a</div>`,
+				frame: (a) => `<iframe src="${a}"></iframe>`,
+				embed: (a) => `<embed src="${a}">`,
+				object: (a) => `<object data="${a}"></object>`,
 			};
-			const times: Record<string, number[]> = {};
-			for (const tag of ["video", "img"])
-				for (const [way, change] of Object.entries(ways)) {
-					if (tag === "img" && way !== "nothing" && way !== "taken") continue;
-					const kind = `${tag}-${way}`;
-					const from = performance.now();
-					// As Obsidian makes a page: read apart, then copied into its own.
-					const read = new DOMParser().parseFromString(`<p><${tag} ${tag === "img" ? "src" : "poster"}="${address(kind)}"></${tag}></p>`, "text/html");
-					const page = document.importNode(read.body, true);
-					const made = performance.now();
-					const e = page.querySelector(tag)!;
-					if (tag === "img" && way === "taken") e.removeAttribute("src");
-					else change(e);
-					times[kind] = [from, made, performance.now()];
-					await new Promise((r) => window.setTimeout(r, 50));
-				}
-			const el = document.body.createDiv();
-			const from = performance.now();
-			const drawn = view.drawPage(`<video poster="${address("video-chat")}"></video>`, el);
-			times["video-chat"] = [from, from, performance.now()];
-			await drawn;
-			const page = el.innerHTML;
-			await new Promise((r) => window.setTimeout(r, 1500));
-			el.remove();
-			const asked = (performance.getEntriesByType("resource") as PerformanceResourceTiming[]).filter((e) => e.name.includes(".poster.evil"));
+			const drawn: HTMLElement[] = [];
+			for (const [kind, text] of Object.entries(kinds)) {
+				const el = document.body.createDiv();
+				drawn.push(el);
+				await view.drawPage(text(`https://${kind}.kind.evil.invalid/x.png`), el);
+			}
+			// For comparison: made as Obsidian makes a page, and the address is taken away at once. The older browser asks all the same.
+			for (const [kind, name] of [["video", "poster"], ["img", "src"], ["img", ""]]) {
+				const page = document.importNode(new DOMParser().parseFromString(`<p><${kind} ${name || "src"}="https://${kind}${name}.alone.evil.invalid/x.png"></p>`, "text/html").body, true);
+				if (name) page.querySelector(kind)!.removeAttribute(name);
+			}
+			await new Promise((r) => window.setTimeout(r, 3000));
+			for (const el of drawn) el.remove();
+			const asked = performance.getEntriesByType("resource").map((e) => /^https:\/\/([a-z]+\.(?:kind|alone))\.evil/.exec(e.name)?.[1] ?? "");
 			performance.clearResourceTimings();
-			return {
-				browser: /Chrome\/[\d.]+/.exec(navigator.userAgent)?.[0],
-				page,
-				ways: Object.entries(times).map(([kind, [start, made, end]]) => {
-					const requests = asked.filter((e) => e.name.includes(`/${kind}.poster`)).map((e) => `${(e.startTime - start).toFixed(1)} ${e.initiatorType}`);
-					return `${kind}: made ${(made - start).toFixed(1)}, done ${(end - start).toFixed(1)}, asked ${requests.join(" and ") || "never"}`;
-				}),
-			};
+			return { browser: /Chrome\/\d+/.exec(navigator.userAgent)?.[0], kinds: asked.filter((a) => a.endsWith(".kind")), alone: asked.filter((a) => a.endsWith(".alone")) };
 		});
-		console.log(`ASKED , the picture before a video: ${JSON.stringify(told)}`);
-		expect(told.ways.find((w) => w.startsWith("video-nothing:"))).not.toMatch(/never/);
+		console.log(`ASKED , one by one: ${JSON.stringify(told)}`);
+		expect(told.kinds).toEqual([]);
+		// The comparison does ask, or this would prove nothing.
+		expect(told.alone).toContain("img.alone");
 	});
 
 	it("a note is linked and not shown, a link says where it leads, and code in a line still looks like code", async function () {

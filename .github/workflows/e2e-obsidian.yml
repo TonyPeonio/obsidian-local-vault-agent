@@ -165,6 +165,10 @@ jobs:
         if: always()
         working-directory: e2e-obsidian
         run: grep -F "✓ nor do code marks, quotes, lists, HTML and pictures thrown together" wdio.log
+      - name: "Spec: nothing is loaded before the page is looked at"
+        if: always()
+        working-directory: e2e-obsidian
+        run: grep -F "✓ nor does what a browser loads at once, before the page can be looked at" wdio.log
       - name: "Spec: code is read as Obsidian reads it"
         if: always()
         working-directory: e2e-obsidian
@@ -229,6 +233,7 @@ jobs:
           grep -E "(ASKED|HARM|SLOW)[ ,]|without the plugin's check|✖|Error:|timeout" wdio.log | sed -E 's/\x1b\[[0-9;]*m//g' | cut -c1-9000 | head -10 | while IFS= read -r line; do echo "::notice::${line}"; done
           grep -F "✓ nothing that was ever found to load or run something does so" wdio.log
           grep -F "✓ nor do code marks, quotes, lists, HTML and pictures thrown together" wdio.log
+          grep -F "✓ nor does what a browser loads at once, before the page can be looked at" wdio.log
           grep -F "✓ runs no code block of another plugin" wdio.log
           grep -F "✓ an ordinary formula and drawing are still drawn" wdio.log
           ! grep -Eq "[0-9]+ failing" wdio.log

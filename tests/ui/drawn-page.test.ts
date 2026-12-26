@@ -266,7 +266,7 @@ describe("while a page is made", () => {
 		const { list, reply, order } = chat();
 		const stood: boolean[] = [];
 		let late = () => {};
-		const done = drawnApart(reply, () => {
+		const done = drawnApart("a", reply, () => {
 			reply.innerHTML = '<iframe src="https://evil.invalid/x"></iframe>';
 			stood.push(reply.isConnected);
 			quietPage(reply, () => false);
@@ -281,7 +281,7 @@ describe("while a page is made", () => {
 
 	it("one that is looked at only later comes back later, one that fails comes back too, and one whose place is gone does not", async () => {
 		const { list, reply, order } = chat();
-		const slow = drawnApart(reply, async () => {
+		const slow = drawnApart("a", reply, async () => {
 			await Promise.resolve();
 			quietPage(reply, () => false);
 		});
@@ -289,14 +289,32 @@ describe("while a page is made", () => {
 		await slow;
 		expect(order()).toBe("before reply after");
 		// (That it was looked at the last time says nothing of this one.)
-		const again = drawnApart(reply, () => Promise.reject(new Error("no page")));
+		const again = drawnApart("a", reply, () => Promise.reject(new Error("no page")));
 		expect(order()).toBe("before after");
 		await expect(again).rejects.toThrow("no page");
 		expect([order(), list.childNodes.length]).toEqual(["before reply after", 3]);
-		const cleared = drawnApart(reply, () => Promise.resolve());
+		const cleared = drawnApart("a", reply, () => Promise.resolve());
 		list.replaceChildren();
 		await cleared;
 		expect([list.childNodes.length, reply.isConnected]).toEqual([0, false]);
+	});
+
+	// An older browser asks for it while the element is made, so no page may ever be made of one.
+	it.each([
+		['<video poster="x">', '<video poster+="x">'],
+		["<VIDEO src=a POSTER\t = x>", "<VIDEO src=a POSTER+\t = x>"],
+		['> <video src="a"poster\n> ="x">', '> <video src="a"poster+\n> ="x">'],
+		["<video/poster=x><video\nposter=y poster=z>", "<video/poster+=x><video\nposter+=y poster+=z>"],
+		["`<video poster=x>`", "`<video poster+=x>`"],
+		// Not this attribute, and nothing to do with a video.
+		["<video data-poster=x> a movie_poster = 1, the poster of a film", "<video data-poster=x> a movie_poster = 1, the poster of a film"],
+		["let poster = 1", "let poster = 1"],
+	])("the picture before a video has another name before a page is made of it: %j", async (text, drawn) => {
+		let given = "";
+		await drawnApart(text, chat().reply, (t) => ((given = t), Promise.resolve()));
+		expect(given).toBe(drawn.replace(/\+/g, "\u200b"));
+		// What is copied from the page is as it was written.
+		if (!text.includes(">  ") && !text.startsWith(">")) expect(asWritten(given)).toBe(text);
 	});
 });
 

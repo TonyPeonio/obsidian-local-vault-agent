@@ -64,8 +64,7 @@ describe("nothing leaves the computer unasked", () => {
 	});
 
 	it("nothing is given an address to load by itself: a picture in the panel is drawn from the file's own bytes", () => {
-		// (An empty address takes the one that was there away: see `silence` in drawn-page.ts.)
-		expect(found(LOADS).filter((line) => !line.endsWith('e.setAttribute("poster", "data:,");'))).toEqual([]);
+		expect(found(LOADS)).toEqual([]);
 	});
 
 	it("no address of another computer is in the code, except the pages a person opens with a click", () => {
@@ -82,7 +81,7 @@ describe("nothing leaves the computer unasked", () => {
 		const view = SRC.find((f) => f.path === "src/view.ts")!.text;
 		expect(view.match(/MarkdownRenderer\.render\(/g)).toHaveLength(1);
 		// What draws has one caller, and that gives it nothing else.
-		expect(view).toMatch(/drawPage\(text: string, el: HTMLElement\): Promise<void> \{\s*return drawnApart\(el, \(\) => MarkdownRenderer\.render\(this\.app, text, el, /);
+		expect(view).toMatch(/drawPage\(text: string, el: HTMLElement\): Promise<void> \{\s*return drawnApart\(text, el, \(toDraw\) => MarkdownRenderer\.render\(this\.app, toDraw, el, /);
 		expect(found(/\bdrawPage\b/).map((line) => line.replace(/^\S+\s+/, ""))).toEqual(["await this.drawPage(forDrawing(markdown), el);", "private drawPage(text: string, el: HTMLElement): Promise<void> {"]);
 	});
 });
