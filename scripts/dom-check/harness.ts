@@ -659,7 +659,7 @@ async function promptsOfOnesOwn(): Promise<void> {
 	check("no model was asked", m.agent.turns.length === 0 && m.box.querySelectorAll(".lva-stats").length === 0);
 
 	typing("/");
-	check("the own come first under /, then the plugin's", items().slice(0, 4).join(" ") === "/explain-simply /open-questions /translate /find", items());
+	check("three of the own come first under /, then the plugin's", items().slice(0, 4).join(" ") === "/explain-simply /fix-spelling-and-grammar /open-questions /find", items());
 	typing("/tr");
 	enter();
 	check("picking one leaves room for words", m.input.value === "/translate " && items().length === 0, m.input.value);
