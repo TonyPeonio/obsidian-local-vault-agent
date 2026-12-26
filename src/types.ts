@@ -197,6 +197,8 @@ export interface VaultAccess {
 	rename(path: string, newPath: string): Promise<void>;
 	getMetadata(path: string): NoteMetadata;
 	getActiveNotePath(): string | null;
+	/** The file that is open, of any kind (a PDF, a picture, a note), unless it is excluded. What writes asks for the note above. */
+	getActiveFilePath(): string | null;
 	getSelection(): string | null;
 }
 

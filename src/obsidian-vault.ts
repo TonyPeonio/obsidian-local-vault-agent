@@ -285,6 +285,11 @@ export class ObsidianVault implements VaultAccess {
 		return file && file.extension === "md" && !this.isExcluded(file.path) ? file.path : null;
 	}
 
+	getActiveFilePath(): string | null {
+		const file = this.app.workspace.getActiveFile();
+		return file && !this.isExcluded(file.path) ? file.path : null;
+	}
+
 	getSelection(): string | null {
 		// Asked for while the user is typing in the chat, so the focused view is the chat, not the note.
 		const view = findEditorView(this.app);

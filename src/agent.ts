@@ -13,7 +13,8 @@ import { RISKY_WRITE_CAUTION, mayPassUnseen } from "./note-risks";
 import { ToolError, pathHasWords, toOllamaTools } from "./tools";
 import { INVALID_ARGUMENTS } from "./types";
 import { ATTACHED_OPENING, attachedInFull } from "./mentions";
-import { namesOpenNote, withoutNoteNames } from "./open-note";
+import { namesOpenFile, namesOpenNote, withoutNoteNames } from "./open-note";
+import { hasReadableText } from "./readable";
 import { safeMarkdown } from "./safe-markdown";
 import type { UndoStack } from "./undo";
 import type {
@@ -174,8 +175,17 @@ export function ownWords(message: string): string {
  * then, and not a message with a link: the note it is about may be that one.
  */
 export function asksAboutOpenNote(message: string): boolean {
+	return asksAboutOpen(message, namesOpenNote);
+}
+
+/** The same about a PDF or text file that is open in place of a note ("What is this paper's main result?"). */
+export function asksAboutOpenFile(message: string): boolean {
+	return asksAboutOpen(message, namesOpenFile);
+}
+
+function asksAboutOpen(message: string, names: (text: string) => boolean): boolean {
 	const text = typedWords(message).replace(/"[^"\n]*"|“[^”\n]*”/g, " ").trim();
-	return text.length <= 400 && !text.startsWith("/") && !ownWords(message).includes("[[") && namesOpenNote(text) && !asksForChange(message);
+	return text.length <= 400 && !text.startsWith("/") && !ownWords(message).includes("[[") && names(text) && !asksForChange(message);
 }
 
 /** A question that the notes attached to it may answer alone: of the kind a quick answer is given to, and about no more than what they say. */
@@ -884,9 +894,11 @@ export interface RunOptions {
  */
 export function turnContext(vault: VaultAccess, now: Date, daily: { path: string; exists: boolean } | null = null): string {
 	const active = vault.getActiveNotePath();
+	const file = active ? null : vault.getActiveFilePath();
+	const open = file ? `The user currently has this file open: ${file} (not a note${hasReadableText(file) ? "; read_file reads it" : ""}).` : "No note is currently open in the editor.";
 	return [
 		`Today is ${localDate(now)}.`,
-		active ? `The user currently has this note open: ${active}` : "No note is currently open in the editor.",
+		active ? `The user currently has this note open: ${active}` : open,
 		daily ? `Today's daily note is ${daily.path}${daily.exists ? "" : " (it does not exist yet; create it if the user wants something added to today)"}.` : "",
 	]
 		.filter(Boolean)
@@ -1281,9 +1293,9 @@ export class Agent {
 		let writes = 0;
 		/** Notes the model read this turn, in order, for the sources footer. */
 		const readPaths: string[] = [];
-		// Notes attached to the message (and the passages from notes they link to) were read too.
-		for (const m of userText.matchAll(/^--- (?:Attached note: (.+?\.md)|From (.+?\.md)(?: › .*?)?, which the attached note links to) ---$/gm)) {
-			const path = m[1] ?? m[2];
+		// Notes and files attached to the message (and the passages from notes they link to) were read too.
+		for (const m of userText.matchAll(/^--- (?:Attached note: (.+?\.md)|From (.+?\.md)(?: › .*?)?, which the attached note links to|Attached file: (.+?)) ---$/gm)) {
+			const path = m[1] ?? m[2] ?? (hasReadableText(m[3]) ? vault.resolveFile(m[3]) : null);
 			if (path && !readPaths.includes(path)) readPaths.push(path);
 		}
 		/** Notes grep_vault matched this turn; an answer given straight from a grep cites these. */
@@ -1759,7 +1771,8 @@ export class Agent {
 		if (/\[\[[^\]]{0,1000}#\^/.test(answer)) return answer;
 		const cited = linkedTargets(answer)
 			.map((t) => vault.resolve(t))
-			.filter((p): p is string => p !== null && grounded.includes(p));
+			// (Only notes: a mark is written into the paragraph it is for, and a PDF or a text file has none.)
+			.filter((p): p is string => p !== null && /\.md$/i.test(p) && grounded.includes(p));
 		const paths = Array.from(new Set(cited)).slice(0, 4);
 		if (paths.length === 0) return answer;
 		const contents = new Map<string, string>();

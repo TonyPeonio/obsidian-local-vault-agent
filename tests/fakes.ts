@@ -6,6 +6,8 @@ import { byName, linkedFile, linksIn, type Names } from "./links";
 export class FakeVault implements VaultAccess {
 	private files = new Map<string, { content: string; mtime: number; ctime: number }>();
 	activePath: string | null = null;
+	/** A file open in place of a note. */
+	activeFile: string | null = null;
 	selection: string | null = null;
 	private clock = 1_700_000_000_000;
 
@@ -237,6 +239,9 @@ export class FakeVault implements VaultAccess {
 
 	getActiveNotePath(): string | null {
 		return this.activePath;
+	}
+	getActiveFilePath(): string | null {
+		return this.activeFile ?? this.activePath;
 	}
 	getSelection(): string | null {
 		return this.selection;

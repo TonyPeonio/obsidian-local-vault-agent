@@ -549,6 +549,13 @@ question says so, the next message is free again, and `/find price in [[Clients/
 way. Several folders may be named. The model can still open any note by its path. An excluded folder is
 neither offered nor searched; when a folder you typed is not there, the chat says so and puts your
 question back into the message box.
+PDFs and text files (.txt, .csv, .json, .html and the like) are in that list as well once you type part
+of their name, after the notes. One you pick is attached with its text, page by page and only as far as
+there is room; the model reads the rest of a long one with `read_file`. When a PDF or text file is open
+in place of a note, the model is told which, and a question about "this paper", "this PDF" or "this
+document" gets it attached. A scanned PDF has no text: the line under the question says that only its
+name was sent, and with a vision model the agent can read its pages (see *Images and scans*). The search
+does not look into PDFs, so name or open the one you mean.
 `/` lists the commands, those whose name begins with what you typed first, then those
 that only contain it. These work without the model, so there is no waiting for it: `/find` (and
 some words: shows the matching passages of your notes), `/said` (and some words: where they were

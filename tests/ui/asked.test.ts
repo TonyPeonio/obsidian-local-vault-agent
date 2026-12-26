@@ -1,10 +1,14 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { t } from "../../src/i18n";
 import { startPlugin, stopPlugin, until, type Started } from "./app";
+import { pdf } from "./obsidian";
 
-/** What a question is about, in the chat: the note that is open, or a folder. */
+/** What a question is about, in the chat: the note that is open, a folder, or a PDF. */
 
 afterEach(stopPlugin);
+afterEach(() => {
+	pdf.js = null;
+});
 
 const NOTES = { "Meetings/Kickoff.md": "The budget is 1,200 euros.\n", "Projects/Garden.md": "The budget of the garden is 400 euros.\n", "Private/Pay.md": "The budget is secret.\n" };
 const QUESTION = "What does this note say about the budget?";
@@ -124,5 +128,58 @@ describe("a question limited to a folder", () => {
 		await p.ask("/find price in [[Private/]]");
 		await until("the answer", () => p.bubbles.some((b) => b.startsWith("There is no folder Private/")));
 		expect(p.panel.querySelectorAll(".lva-found-card")).toHaveLength(1);
+	});
+});
+
+describe("a question about a PDF", () => {
+	/** What Obsidian's reader gives of a PDF with these pages; `read` are the pages it was asked for. */
+	const doc = (pages: string[], read: number[] = []) => {
+		pdf.js = { getDocument: () => ({ promise: Promise.resolve({ numPages: pages.length, getPage: async (n: number) => (read.push(n), { getTextContent: async () => ({ items: [{ str: pages[n - 1] }] }) }) }) }) };
+		return read;
+	};
+	const FILES = { "Papers/Kinase.pdf": new ArrayBuffer(4), "Private/Letter.pdf": new ArrayBuffer(4), "Other.md": "Kinase: a gain of two.\n" };
+
+	it("that is open is answered from it, and one in an excluded folder is not named", async () => {
+		doc(["Kinase inhibitors.", "The main result is a tenfold gain."]);
+		const p = await startPlugin({ notes: FILES, settings: { excludedFolders: ["Private"] } });
+		p.app.open("Papers/Kinase.pdf");
+		p.server.replies = [{ content: "A tenfold gain." }, { content: "I cannot tell." }];
+		await p.ask("What is this paper's main result?");
+		await p.answered();
+		expect(underQuestion(p)).toEqual(["Attached: Papers/Kinase.pdf"]);
+		const sent = JSON.stringify(p.server.chats[0].messages.slice(1));
+		expect(sent).toContain("tenfold gain");
+		expect(sent).toContain("this file open: Papers/Kinase.pdf");
+		expect(sent).not.toContain("gain of two");
+		p.app.open("Private/Letter.pdf");
+		await p.ask("What does this PDF say about the kinase?");
+		await until("the second answer", () => p.server.chats.length === 2 && !p.running);
+		expect(JSON.stringify(p.server.chats[1])).not.toContain("Letter");
+	});
+
+	it("that is picked with @ is read no further than there is room for", async () => {
+		const read = doc(Array.from({ length: 50 }, () => "word ".repeat(100)));
+		const p = await startPlugin({ notes: FILES, settings: { excludedFolders: ["Private"], maxToolResultChars: 1000 } });
+		await p.chat();
+		p.type("@letter");
+		expect(p.panel.querySelectorAll(".lva-suggest-item")).toHaveLength(0);
+		p.type("What is in @kinase");
+		p.key("Enter");
+		expect(p.input.value).toBe("What is in [[Papers/Kinase.pdf]] ");
+		p.server.replies = [{ content: "Words." }];
+		p.key("Enter");
+		await p.answered();
+		// (Room for 2,000 characters; a page has 516.)
+		expect(read).toEqual([1, 2, 3, 4]);
+		expect(JSON.stringify(p.server.chats[0].messages)).toContain("truncated; use read_file with offset 2000 for the rest");
+	});
+
+	it("without a text says that only its name was sent", async () => {
+		doc(["", ""]);
+		const p = await startPlugin({ notes: FILES });
+		p.server.replies = [{ content: "It is a scan." }];
+		await p.ask("What is in [[Kinase.pdf]]?");
+		await p.answered();
+		expect(underQuestion(p)).toEqual([t("view.attached.noText", { files: "Papers/Kinase.pdf" })]);
 	});
 });

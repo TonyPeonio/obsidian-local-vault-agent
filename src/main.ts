@@ -69,6 +69,7 @@ import { DEFAULT_SETTINGS, SAMPLING, commandAllowedOn, folderList, isExcluded, m
 import { appliedLines, applySlowBundle, putBackLines, putBackSlowBundle } from "./slow-machine";
 import { describeVault, refreshDescription } from "./describe-vault";
 import { folderLinksAsText, inFolders } from "./folder-scope";
+import { isTextFile } from "./readable";
 import { isReply, quietPage } from "./drawn-page";
 import { showsFile } from "./safe-markdown";
 import { LocalVaultAgentSettingTab } from "./settings-tab";
@@ -940,8 +941,11 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		}
 	}
 
-	/** Text of a PDF (via Obsidian's bundled pdf.js) or a text-like attachment. */
-	async readAttachmentText(path: string): Promise<string> {
+	/**
+	 * Text of a PDF (via Obsidian's bundled pdf.js) or a text-like attachment. A PDF is read until there are more
+	 * than `enough` characters: of a book, only the pages that are used.
+	 */
+	async readAttachmentText(path: string, enough = Infinity): Promise<string> {
 		// The read_file tool only passes paths the vault resolved, which are never excluded; asked again here so no later caller can forget.
 		if (!commandAllowedOn(normalizePath(path), this.settings.excludedFolders)) throw new Error(excludedMessage(path));
 		const file = vaultFile(this.app, path);
@@ -954,15 +958,17 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			const data = await this.app.vault.readBinary(file);
 			const doc = await pdfjs.getDocument({ data }).promise;
 			const pages: string[] = [];
-			for (let i = 1; i <= doc.numPages; i++) {
+			let length = 0;
+			for (let i = 1; i <= doc.numPages && length <= enough; i++) {
 				const page = await doc.getPage(i);
 				const content = await page.getTextContent();
 				const text = content.items.map((it) => it.str ?? "").join(" ").replace(/\s+/g, " ").trim();
 				pages.push(`--- Page ${i} ---\n${text}`);
+				length += pages[pages.length - 1].length + (i > 1 ? 2 : 0);
 			}
 			return pages.join("\n\n");
 		}
-		if (["txt", "csv", "json", "html", "htm", "xml", "yaml", "yml", "log", "tsv", "org", "tex", "srt", "vtt"].includes(ext)) {
+		if (isTextFile(ext)) {
 			return this.app.vault.read(file);
 		}
 		throw new Error(`Cannot extract text from .${ext} files.`);

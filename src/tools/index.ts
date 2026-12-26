@@ -12,6 +12,7 @@ import { folderNames, inFolders } from "../folder-scope";
 import { queryTerms, tokenize } from "../search";
 import { CodeFences, headingIn, localDate } from "../note-lines";
 import { hasFrontmatter } from "../prompts";
+import { hasReadableText } from "../readable";
 import { weakMatch } from "../retrieval";
 import { isExcluded, isOutside } from "../excluded";
 
@@ -1511,6 +1512,8 @@ export const getActiveNote: ToolDefinition = {
 	mutates: false,
 	async execute(_args, ctx) {
 		const path = ctx.vault.getActiveNotePath();
+		const file = path ? null : ctx.vault.getActiveFilePath();
+		if (file) return `No note is open. The user has the file ${file} open${hasReadableText(file) ? "; read_file reads it" : ""}.`;
 		if (!path) return "No note is currently open in the editor.";
 		const content = await ctx.vault.read(path);
 		const limit = ctx.maxResultChars;

@@ -13,6 +13,13 @@ export function namesOpenNote(text: string): boolean {
 	return new RegExp(OPEN_NOTE, "i").test(text);
 }
 
+const OPEN_FILE = `\\b(?:this\\s+(?:whole\\s+|entire\\s+|open\\s+|current\\s+){0,2}|the\\s+(?:open|current)\\s+)(?:pdf|paper|document|file|article|report|book|thesis|manuscript|handout|presentation|slides|slide\\s+deck)${NO_COMPOUND}|\\bthese\\s+slides\\b|\\bthe\\s+(?:pdf|paper|document|file)\\s+(?:that\\s+is\\s+|that's\\s+|which\\s+is\\s+|i\\s+have\\s+)open\\b`;
+
+/** "What is this paper's main result?": whether a message names the PDF or text file that is open in place of a note. */
+export function namesOpenFile(text: string): boolean {
+	return new RegExp(OPEN_FILE, "i").test(text);
+}
+
 /**
  * The question with every note it names called "the note". What a note is called says nothing about the
  * kind of question ("What is in [[All my recipes]]?"), and "this" points at the note, not back into the chat.

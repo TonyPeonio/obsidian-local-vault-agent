@@ -37,8 +37,10 @@ What it touches in your vault, and why:
 - **Uses the microphone** only while the mic button is on (it exists only with Lecture Companion).
   The recording goes to Lecture Companion's `transcribe`, which sends it to the whisper server
   configured there; this plugin sends it nowhere else and keeps no copy.
-- **Reads a picture** when you paste or drop it into a message, and the images a note embeds and PDFs only
-  when the agent calls `read_image` or `read_file`; they go to the same server as your questions.
+- **Reads a picture** when you paste or drop it into a message, and the images a note embeds only when the
+  agent calls `read_image`. **Reads a PDF or text file** when you pick it with `@`, when you ask about "this
+  paper" while it is open, or when the agent calls `read_file`. They go to the same server as your
+  questions. The agent is told the path of the note or file you have open.
 - Stores the search index, the chat, the chats you left with *New chat* (`chats/`; as many as
   *Settings → Past chats to keep* says, and you can delete them), the change history (`history.json`, with the text each change
   replaced), queued scheduled changes (`pending.json`) and image readings (`image-cache.json`) in

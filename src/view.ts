@@ -2,7 +2,7 @@ import { chatModelOptions } from "./model-picker";
 import { sameModel } from "./ollama";
 import { ItemView, MarkdownRenderer, Notice, WorkspaceLeaf, normalizePath, setIcon } from "obsidian";
 import type LocalVaultAgentPlugin from "./main";
-import { GROUNDING_PREFIX, QUESTION_CONTINUE_TEXT, QUESTION_FOLLOW_THROUGH_TEXT, asksAboutOpenNote, isAgentLine, newConversation, ownWords, typedWords, type Conversation } from "./agent";
+import { GROUNDING_PREFIX, QUESTION_CONTINUE_TEXT, QUESTION_FOLLOW_THROUGH_TEXT, asksAboutOpenFile, asksAboutOpenNote, isAgentLine, newConversation, ownWords, typedWords, type Conversation } from "./agent";
 import { unattendedWrites } from "./approval";
 import { recordOutcomes, restoredCards, type ToolOutcome } from "./chat-restore";
 import type { Lease } from "./busy";
@@ -16,6 +16,7 @@ import { addLinksLabel, type OrphanHome, type OrphanProposal } from "./orphan-ho
 import { addRelatedLabel, addableRelated, type RelatedProposal } from "./related";
 import { folderMentions, folderNames, withoutFolders } from "./folder-scope";
 import { mentionItems } from "./mention-items";
+import { hasReadableText } from "./readable";
 import { HELP_TEXT, attachMentions, correctedCommand, hasAttachedNotes, namesInVault, parseSlash, unknownSlash, unknownSlashReply, unusedWords, unusedWordsReply, wordsAfter, type UnknownSlash } from "./mentions";
 import { MessageQueue, queuePreview, restoredDraft, withDraft, type QueuedMessage } from "./message-queue";
 import { conversationToMarkdown } from "./transcript";
@@ -275,7 +276,7 @@ export class AgentView extends ItemView {
 		this.suggest = new ComposerSuggest(this.inputEl, composer, [
 			{
 				char: "@",
-				items: (q) => mentionItems(q, this.plugin.vault.listNotes()),
+				items: (q) => mentionItems(q, this.plugin.vault.listNotes(), () => this.plugin.vault.listAttachments()),
 				pick: (item, replace) => replace(`[[${item.key}]] `),
 			},
 			{
@@ -675,11 +676,23 @@ export class AgentView extends ItemView {
 		return unknown && this.quiz !== null && unknown.nearest.length === 0 ? null : unknown;
 	}
 
+	/**
+	 * What a question about "this note" or "this paper" means: the note that is open, or the PDF or text file
+	 * that is open in place of one. Null when the question means one and there is none, undefined when it means neither.
+	 */
+	private openFor(question: string): string | null | undefined {
+		const { vault } = this.plugin;
+		const note = vault.getActiveNotePath();
+		const file = note ? null : vault.getActiveFilePath();
+		if (file && hasReadableText(file) && asksAboutOpenFile(question)) return file;
+		return asksAboutOpenNote(question) ? note : undefined;
+	}
+
 	/** Takes a message: sends it now, or queues it (visibly) while the model is busy. */
 	private async accept(text: string, attach: boolean, images: string[] = [], thorough = false): Promise<void> {
 		if (!text) return;
 		// (With a picture, "this page" is what the picture shows.)
-		const openNote = attach && images.length === 0 && asksAboutOpenNote(text) ? this.plugin.vault.getActiveNotePath() : undefined;
+		const openNote = attach && images.length === 0 ? this.openFor(text) : undefined;
 		// After the saved chat is in place: a message that overtook it lost that chat (see `whenRestored`).
 		if (this.restored) await this.restored;
 		// (A command and an answer to a quiz question are no question to the notes; `/find` says it itself.)
@@ -1628,7 +1641,7 @@ export class AgentView extends ItemView {
 			asked = this.conversation;
 			ticker = window.setInterval(progress, 1000);
 			const user = this.userBubble(text);
-			const noted = attach ? await attachMentions(text, this.plugin.vault, this.plugin.settings.maxToolResultChars * 2, item.openNote) : { message: text, attached: [] as string[] };
+			const noted = attach ? await attachMentions(text, this.plugin.vault, this.plugin.settings.maxToolResultChars * 2, item.openNote, { text: (path, enough) => this.plugin.readAttachmentText(path, enough), seesPages: this.plugin.visionAvailable }) : { message: text, attached: [], unread: [] };
 			const attached = noted.attached;
 			let message = noted.message;
 			if (images.length) {
@@ -1641,10 +1654,11 @@ export class AgentView extends ItemView {
 			}
 			if (attached.length) {
 				user.createDiv({ cls: "lva-attached", text: `Attached: ${attached.map((p) => p.replace(/\.md$/i, "")).join(", ")}` });
-			} else if (item.openNote !== undefined && this.conversation.messages.every((m) => m.aside || m.about)) {
+			} else if (item.openNote !== undefined && noted.unread.length === 0 && this.conversation.messages.every((m) => m.aside || m.about)) {
 				// Later in a chat "this note" may be one it was about.
 				user.createDiv({ cls: "lva-attached", text: t("view.openNote.none") });
 			}
+			if (noted.unread.length) user.createDiv({ cls: "lva-attached", text: t("view.attached.noText", { files: noted.unread.join(", ") }) });
 			const only = folderMentions(typedWords(text), this.plugin.vault).folders;
 			if (only.length) user.createDiv({ cls: "lva-attached", text: t("view.folder.only", { folder: folderNames(only) }) });
 			// The reader's own message: always shown, wherever they had scrolled to.

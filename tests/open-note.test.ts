@@ -216,7 +216,7 @@ describe("the notes attached to a message", () => {
 	it("the open one joins those that are linked, once, and is left out when it is gone", async () => {
 		expect((await attachMentions("What is this note?", vault, 5000, "A.md")).attached).toEqual(["A.md"]);
 		expect((await attachMentions("[[A]] and [[B]]", vault, 5000, "A.md")).attached).toEqual(["A.md", "B.md"]);
-		expect(await attachMentions("What is this note?", vault, 5000, "Gone.md")).toEqual({ message: "What is this note?", attached: [] });
+		expect(await attachMentions("What is this note?", vault, 5000, "Gone.md")).toEqual({ message: "What is this note?", attached: [], unread: [] });
 	});
 
 	it("bring along what the notes they link to say, but the open one only what it says itself", async () => {

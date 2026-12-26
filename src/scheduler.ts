@@ -295,6 +295,10 @@ export class OverlayVault implements VaultAccess {
 		return null;
 	}
 
+	getActiveFilePath(): string | null {
+		return null;
+	}
+
 	getSelection(): string | null {
 		return null;
 	}
