@@ -14,13 +14,27 @@ export const STOP = new Set([
 	"notes", "note",
 ]);
 
-/** What stands between spaces and marks, in small letters. `tokenize` says what a word is where no spaces are written. */
-export function wholeWords(text: string): string[] {
+/**
+ * An accent can be a sign of its own behind its letter ("u" and "¨"): macOS and some web pages write it so, a keyboard does not.
+ * Both are one word, so everything that compares words brings them into the same form first.
+ */
+const composed = (text: string) => text.normalize("NFC");
+
+/**
+ * What stands between spaces and marks, in small letters. The marks that are part of a word stay in it: the vowels of
+ * Hindi and Tamil are such, and "बैटरी" is one word. Those that only colour an emoji or frame a digit are none.
+ */
+function wordsIn(text: string): string[] {
 	return text
 		.toLowerCase()
-		.split(/[^\p{L}\p{N}_#-]+/u)
-		.map((t) => withoutAtEnd(t.replace(/^[-_#]+/, ""), "-_#"))
+		.split(/(?:[^\p{L}\p{M}\p{N}_#-]|[\u20d0-\u20ff\ufe00-\ufe0f])+/u)
+		.map((t) => withoutAtEnd(t.replace(/^[-_#\p{M}]+/u, ""), "-_#"))
 		.filter((t) => t.length > 1);
+}
+
+/** The words of a text as they stand between spaces. `tokenize` says what a word is where no spaces are written. */
+export function wholeWords(text: string): string[] {
+	return wordsIn(composed(text));
 }
 
 /**
@@ -49,8 +63,9 @@ export function hasSigns(text: string): boolean {
  * stand together are a word: "锂电池" is "锂电" and "电池", which are in every text with "锂电池". A sign alone
  * stays as it is, and one behind a number goes with it: "3月5日" is "3月" and "5日".
  */
-export function tokenize(text: string): string[] {
-	if (!hasSigns(text)) return wholeWords(text);
+export function tokenize(written: string): string[] {
+	const text = composed(written);
+	if (!hasSigns(text)) return wordsIn(text);
 	const out: string[] = [];
 	let at = 0;
 	let last = "";
@@ -63,7 +78,7 @@ export function tokenize(text: string): string[] {
 			alone = false;
 		} else {
 			if (alone) out.push(last);
-			for (const w of wholeWords(between)) out.push(w);
+			for (const w of wordsIn(between)) out.push(w);
 			const number = /(?:^|[^\p{L}\p{N}_#-])(\p{N}+)$/u.exec(between)?.[1];
 			if (number) out.push(number + m[0]);
 			alone = !number;
@@ -72,7 +87,7 @@ export function tokenize(text: string): string[] {
 		at = m.index + m[0].length;
 	}
 	if (alone) out.push(last);
-	for (const w of wholeWords(text.slice(at))) out.push(w);
+	for (const w of wordsIn(text.slice(at))) out.push(w);
 	return out;
 }
 
@@ -102,7 +117,8 @@ function snippetAt(content: string, at: number, width: number): string {
 	return snippet;
 }
 
-export function makeSnippet(content: string, terms: string[], width = 240): string {
+export function makeSnippet(written: string, terms: string[], width = 240): string {
+	const content = composed(written);
 	const lower = content.toLowerCase();
 	let best = -1;
 	for (const t of terms) {
@@ -118,7 +134,8 @@ export function makeSnippet(content: string, terms: string[], width = 240): stri
  * characters are often the lead-in, not the sentence the query was about. (makeSnippet, which
  * anchors on the first term it finds, is the cheap version for whole notes scored on those terms.)
  */
-export function snippetNear(content: string, terms: string[], width = 280): string {
+export function snippetNear(written: string, terms: string[], width = 280): string {
+	const content = composed(written);
 	const lower = content.toLowerCase();
 	const spots: { at: number; term: number }[] = [];
 	terms.forEach((t, k) => {
@@ -150,12 +167,12 @@ export async function keywordSearch(
 ): Promise<SearchHit[]> {
 	const terms = queryTerms(query);
 	if (terms.length === 0) return [];
-	const phrase = query.trim().toLowerCase();
+	const phrase = composed(query).trim().toLowerCase();
 	const scored: SearchHit[] = [];
 
 	for (const note of notes) {
-		const nameLower = note.basename.toLowerCase();
-		const pathLower = note.path.toLowerCase();
+		const nameLower = composed(note.basename).toLowerCase();
+		const pathLower = composed(note.path).toLowerCase();
 		let score = 0;
 		let content: string | null = null;
 
@@ -168,7 +185,7 @@ export async function keywordSearch(
 		// Only read bodies for a bounded amount of work: names are cheap, bodies are not,
 		// but a vault with a few thousand notes still reads in well under a second.
 		// (One that cannot be read can still be found by its name.)
-		content = textOf?.(note) ?? (await vault.read(note.path).catch(() => ""));
+		content = composed(textOf?.(note) ?? (await vault.read(note.path).catch(() => "")));
 		const lower = content.toLowerCase();
 		let matchedTerms = 0;
 		for (const t of terms) {

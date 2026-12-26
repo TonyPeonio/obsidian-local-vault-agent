@@ -58,6 +58,30 @@ describe("words where no spaces are written", () => {
 	});
 });
 
+describe("marks that belong to a letter", () => {
+	it("stay in the word: the vowels of Hindi, Tamil and Bengali", () => {
+		expect(tokenize("नई बैटरी, 24 वोल्ट।")).toEqual(["नई", "बैटरी", "24", "वोल्ट"]);
+		expect(tokenize("புதிய மின்கலம்")).toEqual(["புதிய", "மின்கலம்"]);
+	});
+
+	it("an accent written behind its letter is the letter people type, in the note, its name and the question", async () => {
+		const apart = (text: string) => text.normalize("NFD");
+		expect(apart("Mühlplatz")).not.toBe("Mühlplatz");
+		expect(tokenize(apart("Café am Mühlplatz"))).toEqual(tokenize("Café am Mühlplatz"));
+		// The names macOS gives to files take Korean syllables apart as well.
+		expect(tokenize(apart("배터리"))).toEqual(tokenize("배터리"));
+		const vault = new FakeVault({ "A.md": apart("Treffen am Mühlplatz um neun."), "B.md": "Nichts davon." });
+		for (const query of ["Mühlplatz", apart("Mühlplatz")]) {
+			const [hit, ...others] = await keywordSearch(vault, query, 5);
+			expect([hit.path, others.length, hit.snippet]).toEqual(["A.md", 0, "Treffen am Mühlplatz um neun."]);
+		}
+	});
+
+	it("are no words when they only colour an emoji or frame a digit", () => {
+		expect(tokenize("\u2705\ufe0fErledigt \u2764\ufe0f 1\ufe0f\u20e3 #\ufe0f\u20e3")).toEqual(["erledigt"]);
+	});
+});
+
 describe("/find without spaces between the words", () => {
 	const words = () => new WordIndex(new FakeVault(NOTES), { shouldIndex: () => true });
 	const found = async (query: string) => (await words().search(query, 10)).map((p) => p.path);
