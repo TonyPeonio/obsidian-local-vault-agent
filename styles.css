@@ -123,6 +123,12 @@
 	text-align: center;
 }
 
+/* From here on the model reads the chat; what is above was cut to fit its window */
+.lva-unread {
+	border-top: 1px solid var(--background-modifier-border);
+	padding-top: var(--size-4-1);
+}
+
 .lva-thinking,
 .lva-tool {
 	font-size: var(--font-ui-smaller);

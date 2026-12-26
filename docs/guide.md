@@ -573,12 +573,19 @@ restart Obsidian.
 opens (also `/chats` and the command *Open a past chat*). It has the newest first, with the first
 thing you asked as the title, and a filter that looks at what you asked in the whole chat. Opening
 one shows it as it was, with its cards and Undo buttons, and your next message goes on with it; the
-chat that was on screen joins the list. A long chat that outgrew what the model can read has lost
-its beginning, here as on screen. While a reply is being written no other chat is opened. A chat
+chat that was on screen joins the list. While a reply is being written no other chat is opened. A chat
 without a message of yours (only `/help` or `/find`) is not kept. The last 100 are kept; *Settings →
 Past chats to keep* offers none, 20, 100 or 500. Each can be deleted from the list, or all at once,
 after a second click. They are files in the plugin's folder in your vault, so whatever syncs or
 backs up that folder has them too.
+
+**A long chat.** When a chat outgrows what the model can read at once (*Settings → Context window*),
+the model no longer gets its beginning. You keep it: it stays on screen, in the saved chat, in **Copy
+conversation** and in the list of past chats. A thin line in the chat, *The model no longer reads what
+is above this line*, shows from where on it does. To ask about something above the line, name it again
+or start a new chat with the note. Only when the part above the line comes to more than about a million
+characters is it cut: first the text of the notes that were attached and read, which are still in your
+vault, and after that the oldest questions with their answers.
 
 **While a reply is written.** The footer says what the turn is doing: *Loading the model…* (when
 Ollama does not have it in memory yet), *Reading about 11k tokens…*, *Thinking…* or *Writing… about

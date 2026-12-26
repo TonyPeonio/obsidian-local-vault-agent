@@ -43,7 +43,7 @@ import { InstructionModal, ProcessDailyModal } from "./prompt-modals";
 import { applyConceptLinks, conceptNames, isConceptNote, suggestConcepts } from "./concepts";
 import { ConceptModal, HistoryModal, QuizModal } from "./feature-modals";
 import { DEFAULT_PROMPTS_FOLDER, examplePrompts, fillPrompt, ownPrompts, promptUses, type Missing, type OwnPrompt } from "./own-prompts";
-import { PastChats, parseChat, slimMessages, type SavedChat } from "./past-chats";
+import { PastChats, chatFile, parseChat, type SavedChat } from "./past-chats";
 import { PastChatsModal } from "./past-chats-modal";
 import { answerNoteName, answerNoteText, freePath } from "./answer-note";
 import { cosine } from "./index";
@@ -680,6 +680,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			if (!chat) return null;
 			if (chat.id) this.lastChatId = chat.id;
 			this.lastChatUsage = chat.usage ?? null;
+			this.lastChatEarlier = chat.earlier ?? [];
 			// Saved before 0.16.0 without a time: the file has one.
 			this.chatTime = chat.time ?? (await this.app.vault.adapter.stat(this.chatPath))?.mtime ?? Date.now();
 			return chat.messages;
@@ -692,6 +693,8 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	lastChatId: string | null = null;
 	/** The context use of the chat restored from chat.json, for the status line. */
 	lastChatUsage: UsageInfo | null = null;
+	/** What the model no longer gets of the chat restored from chat.json. */
+	lastChatEarlier: ChatMessage[] = [];
 	/** When the current chat was last added to. */
 	private chatTime = 0;
 	/** Writes and removals of chat.json, one after the other: a chat being left must not take the file of the next one with it. */
@@ -699,27 +702,28 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	private pastChats!: PastChats;
 
 	private writeChat(chat: SavedChat): void {
-		const data = JSON.stringify({ id: chat.id || undefined, time: chat.time, messages: slimMessages(chat.messages), usage: chat.usage ?? undefined });
+		const data = chatFile(chat);
 		this.chatWrites = this.chatWrites.then(() => this.app.vault.adapter.write(this.chatPath, data)).catch((err: unknown) => log.warn(`The chat could not be saved: ${err instanceof Error ? err.message : String(err)}`));
 	}
 
-	saveChat(messages: ChatMessage[], id?: string, usage?: UsageInfo | null): void {
+	/** `earlier` is what the model no longer gets of it. Both lists are read when the file is written, a moment later. */
+	saveChat(messages: ChatMessage[], id?: string, usage?: UsageInfo | null, earlier?: ChatMessage[]): void {
 		if (!this.chatPath) return;
 		this.chatTime = Date.now();
 		if (this.chatSaveTimer !== null) window.clearTimeout(this.chatSaveTimer);
 		this.chatSaveTimer = window.setTimeout(() => {
 			this.chatSaveTimer = null;
-			this.writeChat({ id: id ?? "", messages, usage, time: this.chatTime });
+			this.writeChat({ id: id ?? "", messages, earlier, usage, time: this.chatTime });
 		}, 500);
 	}
 
 	/** The chat on screen is left for a new one or a past one: it goes into the list of past chats. */
-	leaveChat(messages: ChatMessage[], id: string, usage: UsageInfo | null): void {
+	leaveChat(messages: ChatMessage[], id: string, usage: UsageInfo | null, earlier?: ChatMessage[]): void {
 		if (!this.chatPath) return;
 		// What was about to be saved is being put away; saved later, it would be back after a restart.
 		if (this.chatSaveTimer !== null) window.clearTimeout(this.chatSaveTimer);
 		this.chatSaveTimer = null;
-		const kept = this.pastChats.keep({ id, messages, usage }, this.chatTime || Date.now());
+		const kept = this.pastChats.keep({ id, messages, earlier, usage }, this.chatTime || Date.now());
 		// Its failure is told below, when its turn comes.
 		kept.catch(() => undefined);
 		this.chatWrites = this.chatWrites.then(async () => {

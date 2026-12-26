@@ -1,4 +1,5 @@
 import { isAgentLine } from "./agent";
+import { wholeChat } from "./earlier";
 import { ATTACHED_OPENING } from "./mentions";
 import type { ChatMessage, UsageInfo } from "./types";
 
@@ -12,6 +13,8 @@ import type { ChatMessage, UsageInfo } from "./types";
 export interface SavedChat {
 	id: string;
 	messages: ChatMessage[];
+	/** The beginning of a long chat, which the model no longer gets (see earlier.ts). */
+	earlier?: ChatMessage[];
 	usage?: UsageInfo | null;
 	/** When it was last added to. */
 	time?: number;
@@ -44,7 +47,8 @@ export const PAST_CHAT_CHOICES = [0, 20, 100, 500];
 export const DEFAULT_PAST_CHATS = 100;
 
 const TITLE_CHARS = 100;
-const WORDS_CHARS = 2000;
+/** Enough for the questions of a long chat: the filter looks at all of them. */
+const WORDS_CHARS = 10_000;
 
 /** A saved number of chats to keep; anything that is not one of the choices is the default, never "none". */
 export function normalizePastChats(value: unknown): number {
@@ -69,7 +73,7 @@ function shorten(text: string, max: number): string {
 
 /** The line of the list for a chat; null when there is nothing of the user's in it, so nothing worth keeping. */
 export function describeChat(chat: SavedChat, time: number): PastChat | null {
-	const own = ownMessages(chat.messages);
+	const own = ownMessages(wholeChat(chat));
 	if (own.length === 0) return null;
 	// A link shows as the name of its note.
 	const title = own[0].replace(/\[\[(?:[^\]|]{0,500}\|)?([^\]]{1,500})\]\]/g, "$1");
@@ -81,16 +85,22 @@ export function slimMessages(messages: ChatMessage[]): ChatMessage[] {
 	return messages.map((m) => (m.thinking || m.images ? { ...m, thinking: undefined, images: undefined } : m));
 }
 
+/** The text of a chat's file. A version that does not know `earlier` passes over it and opens the rest. */
+export function chatFile(chat: SavedChat): string {
+	return JSON.stringify({ id: chat.id || undefined, time: chat.time, messages: slimMessages(chat.messages), earlier: chat.earlier?.length ? slimMessages(chat.earlier) : undefined, usage: chat.usage ?? undefined });
+}
+
 /** Reads a stored chat; null for anything that is none. */
 export function parseChat(raw: string): SavedChat | null {
 	try {
-		const data = JSON.parse(raw) as { id?: unknown; messages?: unknown; usage?: Partial<UsageInfo> | null; time?: unknown } | null;
+		const data = JSON.parse(raw) as { id?: unknown; messages?: unknown; earlier?: unknown; usage?: Partial<UsageInfo> | null; time?: unknown } | null;
 		if (!data || !Array.isArray(data.messages)) return null;
 		const u = data.usage;
 		const usage = u && typeof u.promptTokens === "number" && typeof u.completionTokens === "number" && typeof u.numCtx === "number" && u.numCtx > 0 ? { promptTokens: u.promptTokens, completionTokens: u.completionTokens, numCtx: u.numCtx } : null;
 		// A message that is none is left out: everything that reads a chat counts on a role and a text.
-		const messages = (data.messages as (Partial<ChatMessage> | null)[]).filter((m): m is ChatMessage => typeof m?.role === "string" && typeof m.content === "string");
-		return { id: typeof data.id === "string" ? data.id : "", messages, usage, ...(typeof data.time === "number" ? { time: data.time } : {}) };
+		const valid = (list: unknown[]) => (list as (Partial<ChatMessage> | null)[]).filter((m): m is ChatMessage => typeof m?.role === "string" && typeof m.content === "string");
+		const earlier = Array.isArray(data.earlier) ? valid(data.earlier) : [];
+		return { id: typeof data.id === "string" ? data.id : "", messages: valid(data.messages), ...(earlier.length > 0 ? { earlier } : {}), usage, ...(typeof data.time === "number" ? { time: data.time } : {}) };
 	} catch {
 		return null;
 	}
@@ -177,7 +187,7 @@ export class PastChats {
 	keep(chat: SavedChat, time: number): Promise<boolean> {
 		// As it is now: the conversation may go on changing while the files are written.
 		const entry = VALID_ID.test(chat.id) ? describeChat(chat, time) : null;
-		const data = entry ? JSON.stringify({ id: chat.id, time, messages: slimMessages(chat.messages), usage: chat.usage ?? undefined }) : "";
+		const data = entry ? chatFile({ ...chat, time }) : "";
 		return this.queued(async () => {
 			const limit = this.limit();
 			const before = await this.readList();
@@ -187,7 +197,7 @@ export class PastChats {
 			if (keeps) {
 				if (!(await this.storage.exists(this.folder))) await this.storage.mkdir(this.folder);
 				await this.storage.write(this.file(entry.id), data);
-				// A long chat loses its beginning when it outgrows the model's context: the title stays what it was.
+				// Before `earlier` was kept, a long chat lost its beginning: its title stays what it was.
 				const earlier = before.find((c) => c.id === entry.id);
 				list.push(earlier ? { ...entry, title: earlier.title } : entry);
 				list.sort((a, b) => b.time - a.time);
@@ -207,7 +217,7 @@ export class PastChats {
 			if (!VALID_ID.test(id)) return null;
 			try {
 				const chat = parseChat(await this.storage.read(this.file(id)));
-				return chat && chat.messages.length > 0 ? { ...chat, id } : null;
+				return chat && wholeChat(chat).length > 0 ? { ...chat, id } : null;
 			} catch {
 				return null;
 			}

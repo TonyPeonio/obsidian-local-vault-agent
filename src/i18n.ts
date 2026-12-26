@@ -303,6 +303,7 @@ const en = {
 	"view.undone": "Undone",
 	"view.timestamp.play": "Play the recording of {note} at {time}",
 	"view.restored": "Restored from the previous session.",
+	"view.unread": "The model no longer reads what is above this line.",
 	"view.queue.hint": "Queued: sent when this reply is finished. Stop clears the queue.",
 	"view.queue.hint.job": "Queued: sent when {job} has finished.",
 	"view.queue.takeBack": "Take back into the message box",

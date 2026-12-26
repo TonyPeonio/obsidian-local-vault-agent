@@ -17,6 +17,7 @@ import { addRelatedLabel, addableRelated, type RelatedProposal } from "./related
 import { HELP_TEXT, attachMentions, correctedCommand, matchNotes, namesInVault, parseSlash, unknownSlash, unknownSlashReply, unusedWords, unusedWordsReply, wordsAfter, type UnknownSlash } from "./mentions";
 import { MessageQueue, queuePreview, restoredDraft, withDraft, type QueuedMessage } from "./message-queue";
 import { conversationToMarkdown } from "./transcript";
+import { wholeChat } from "./earlier";
 import { localDate } from "./note-lines";
 import { QuizSession, isNonAnswer, parseQuizRequest, questionMarkdown, renderReview, resultMarkdown, reviewNotePath, selectQuizNotes } from "./quiz";
 import { VoiceRecorder } from "./voice";
@@ -160,7 +161,7 @@ export class AgentView extends ItemView {
 		const copyChat = header.createEl("button", { cls: "clickable-icon lva-icon-btn", attr: { "aria-label": t("view.copyChat") } });
 		setIcon(copyChat, "clipboard-copy");
 		copyChat.addEventListener("click", () => {
-			const md = conversationToMarkdown(this.conversation.messages);
+			const md = conversationToMarkdown(wholeChat(this.conversation));
 			if (!md.trim()) {
 				new Notice("Nothing to copy yet.");
 				return;
@@ -498,11 +499,12 @@ export class AgentView extends ItemView {
 	/** Re-renders the saved conversation (if any) when the panel opens. */
 	private async restoreChat(): Promise<void> {
 		const messages = await this.plugin.loadChat();
-		if (!messages || messages.length === 0 || this.conversation.messages.length > 0) return;
-		this.conversation = { id: this.plugin.lastChatId ?? newConversation().id, messages, approveAll: false };
+		const earlier = this.plugin.lastChatEarlier ?? [];
+		if (!messages || messages.length + earlier.length === 0 || this.conversation.messages.length > 0) return;
+		this.conversation = { id: this.plugin.lastChatId ?? newConversation().id, messages, earlier, approveAll: false };
 		this.usage = this.plugin.lastChatUsage;
 		this.messagesEl.querySelector(".lva-welcome")?.remove();
-		await this.renderHistory(messages);
+		await this.renderHistory(wholeChat(this.conversation), t("view.restored"), earlier.length);
 		this.updateStatus();
 		this.scrollToBottom(true);
 	}
@@ -510,14 +512,17 @@ export class AgentView extends ItemView {
 	/** Saves the conversation, with how each tool call ended, so it can be drawn again after a restart. */
 	private saveChat(): void {
 		recordOutcomes(this.conversation.messages, this.outcomes);
-		this.plugin.saveChat(this.conversation.messages, this.conversation.id, this.usage);
+		// The list for what is cut later is made now: the file is written in a moment, and the next message may have moved something there by then.
+		this.plugin.saveChat(this.conversation.messages, this.conversation.id, this.usage, (this.conversation.earlier ??= []));
 	}
 
-	private async renderHistory(messages: ChatMessage[], note = t("view.restored")): Promise<void> {
+	/** Draws a saved chat; the model no longer gets the first `unread` of its messages. */
+	private async renderHistory(messages: ChatMessage[], note = t("view.restored"), unread = 0): Promise<void> {
 		const chat = this.conversation;
 		for (let i = 0; i < messages.length; i++) {
 			// Another chat took its place while this one was being drawn.
 			if (this.conversation !== chat) return;
+			if (unread > 0 && i === unread) this.unreadLine();
 			const m = messages[i];
 			if (m.role === "user") {
 				if (isAgentLine(m.content)) {
@@ -572,6 +577,29 @@ export class AgentView extends ItemView {
 		this.offerEdit();
 	}
 
+	/** A thin line that says from where on the model reads the chat: why it may not know what stands above. */
+	private unreadLine(): HTMLElement {
+		// Not announced: it is put between messages that were read long ago.
+		return this.messagesEl.createDiv({ cls: "lva-msg lva-note lva-unread", text: t("view.unread"), attr: { "aria-live": "off" } });
+	}
+
+	/** Puts that line above the first question the model still gets, after a turn that cut the conversation. */
+	private markUnread(): void {
+		if (!this.conversation.earlier?.length) return;
+		// From the end, by what they say: a question that never reached the agent is on screen and in no list.
+		const drawn = Array.from(this.messagesEl.querySelectorAll<HTMLElement>(".lva-user"));
+		let first = drawn.length;
+		for (const m of [...this.conversation.messages].reverse()) {
+			if (m.role !== "user" || m.nudge || isAgentLine(m.content)) continue;
+			let i = first - 1;
+			while (i >= 0 && drawn[i].querySelector(".lva-bubble")?.textContent?.trim() !== questionText(m)) i--;
+			if (i >= 0) first = i;
+		}
+		if (first === drawn.length) return;
+		const line = this.messagesEl.querySelector(".lva-unread") ?? this.unreadLine();
+		if (line.nextElementSibling !== drawn[first]) this.messagesEl.insertBefore(line, drawn[first]);
+	}
+
 	private resetConversation(): void {
 		this.leaveConversation(newConversation(), null);
 		this.renderWelcome();
@@ -586,7 +614,7 @@ export class AgentView extends ItemView {
 		this.quizSources.clear();
 		this.flushAsides();
 		recordOutcomes(this.conversation.messages, this.outcomes);
-		this.plugin.leaveChat(this.conversation.messages, this.chatId, this.usage);
+		this.plugin.leaveChat(this.conversation.messages, this.chatId, this.usage, this.conversation.earlier);
 		this.conversation = next;
 		this.syncApproveAll();
 		this.usage = usage;
@@ -616,11 +644,11 @@ export class AgentView extends ItemView {
 			new Notice(t("past.busy"));
 			return false;
 		}
-		this.leaveConversation({ id: chat.id, messages: chat.messages, approveAll: false }, chat.usage ?? null);
+		this.leaveConversation({ id: chat.id, messages: chat.messages, earlier: chat.earlier, approveAll: false }, chat.usage ?? null);
 		this.plugin.takeUpChat(chat);
 		// A message sent while it is being drawn waits for it, as after a restart.
 		const date = new Date(chat.time ?? Date.now()).toLocaleDateString();
-		this.restored = this.renderHistory(chat.messages, t("view.past.restored", { date })).catch((err: unknown) => log.warn(`The past chat could not be drawn: ${err instanceof Error ? err.message : String(err)}`));
+		this.restored = this.renderHistory(wholeChat(chat), t("view.past.restored", { date }), chat.earlier?.length).catch((err: unknown) => log.warn(`The past chat could not be drawn: ${err instanceof Error ? err.message : String(err)}`));
 		await this.restored;
 		this.updateStatus();
 		this.scrollToBottom(true);
@@ -689,7 +717,8 @@ export class AgentView extends ItemView {
 
 	/** The question a reply of this chat answers. */
 	questionOf(reply: ChatMessage): string {
-		return askedBefore(this.conversation.messages, this.conversation.messages.indexOf(reply));
+		const messages = wholeChat(this.conversation);
+		return askedBefore(messages, messages.indexOf(reply));
 	}
 
 	/** "Look further" under a quick answer: the question again, for the whole assistant. */
@@ -1771,6 +1800,7 @@ export class AgentView extends ItemView {
 			log.info(`Turn ${lease.stopped ? "stopped" : failed ? "failed" : "finished"}: ${calls} tool calls, ${summary.steps} model calls${stats ? `, ${stats}` : ` in ${formatDuration(summary.totalMs)}`}`);
 			if (!lease.stopped) this.notifyIfAway(summary.totalMs, failed);
 			this.setSendState(false);
+			if (!left) this.markUnread();
 			// The notes the turn names, taken now: before a `/find` or `/said` answered meanwhile joins the chat
 			// after it, and before a queued message starts the next turn, which may shorten the chat from the front.
 			const notes = replies.length > 0 ? this.turnNotes(this.conversation.messages, this.conversation.messages.length - 1) : [];
