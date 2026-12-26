@@ -1146,9 +1146,16 @@ async function loadsNothing(): Promise<void> {
 			box.appendChild(el);
 		}
 	const asked = async () => (await (await fetch(`${server}/asked`)).json()) as string[];
+	const loads = ["picture", "sizes", "still", "drawing", "form"];
+	let all: string[] = [];
+	// (On a busy computer the last one takes a while. What was looked at stands behind the others, and would come after them.)
+	for (let i = 0; i < 40 && !loads.every((k) => all.includes(`/plain/${k}.png`)); i++) {
+		await sleep(250);
+		all = await asked();
+	}
 	await sleep(700);
-	const all = await asked();
-	check("the counting server is asked for what nobody looked at", ["picture", "sizes", "still", "drawing", "form"].every((k) => all.includes(`/plain/${k}.png`)), all);
+	all = await asked();
+	check("the counting server is asked for what nobody looked at", loads.every((k) => all.includes(`/plain/${k}.png`)), all);
 	check("and for nothing of what was", !all.some((a) => a.startsWith("/quiet/")), all.filter((a) => a.startsWith("/quiet/")));
 	box.remove();
 }

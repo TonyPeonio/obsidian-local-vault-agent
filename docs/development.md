@@ -136,7 +136,8 @@ function and the text that is slow in it. What helps:
 
 **What a reply may show** is decided twice. First in its text, by `src/safe-markdown.ts` (`forDrawing`, the only way
 to `MarkdownRenderer`); then on the finished page, by `src/drawn-page.ts`, which runs before Obsidian and other
-plugins fill in embeds, formulas and code blocks. Neither relies on the other. A page someone clipped can tell the
+plugins fill in embeds, formulas and code blocks, and while the page stands in no window yet (`drawnApart`: a frame
+begins to load as soon as it stands in one). Neither relies on the other. A page someone clipped can tell the
 model what to answer, so an answer is a stranger's text. Rules, each learned from a hole:
 
 - What is not certain to be harmless is made harmless: a tag loses its style, or gets a space (`< img`, `! [`) and is
