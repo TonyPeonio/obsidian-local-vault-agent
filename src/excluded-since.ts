@@ -13,7 +13,8 @@ export const LEFT_OUT = "(Left out: this came from a folder the user has exclude
 
 /** `earlier`: whether a message is from before this turn. In the turn itself every tool keeps to the folders, and says of a note that it is excluded. */
 export function withoutExcluded(messages: ChatMessage[], excluded: readonly string[], earlier: (m: ChatMessage) => boolean): ChatMessage[] {
-	const entries = excluded.map((e) => e.trim()).filter(Boolean);
+	// ("/" is no folder: nothing is excluded by it.)
+	const entries = excluded.map((e) => e.split(/[\\/]/).map((step) => step.trim()).filter(Boolean).join("/")).filter(Boolean);
 	if (entries.length === 0) return messages;
 	const { names, links } = named(entries);
 	const off = (path: string) => refusedByExclusion(path.replace(/^\[\[|(?:[#|].*)?\]\]$/g, "").trim(), (p) => isExcluded(p, entries));
@@ -40,7 +41,7 @@ export function withoutExcluded(messages: ChatMessage[], excluded: readonly stri
 /** Tests for a path in one of them: as a tool or the head of an attached note writes it, or in a link as well. A link in a note that may be read is no text of the other one. */
 function named(entries: string[]): { names: RegExp; links: RegExp } {
 	const paths = entries.map((entry) => {
-		const path = entry.replace(/\\/g, "/").replace(/^[\s/]+|[\s/]+$/g, "").normalize("NFC").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+		const path = entry.normalize("NFC").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 		return /\.md$/i.test(path) ? `${path}(?![\\p{L}\\p{N}])` : `${path}/`;
 	});
 	const any = `(?:${paths.join("|")})`;

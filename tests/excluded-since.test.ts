@@ -51,7 +51,7 @@ describe("what a chat holds of a folder that is excluded by now", () => {
 	it("nothing else is touched: a folder that only is called alike, and a note that links there", () => {
 		const chat = [result("Not Private.md\nMore/Private/x.md\nNonPrivate/y.md\nWork/Payments.md"), result("Ideas/Plan.md\n---\nSee [[Private/Diary]] for it"), user(`About this${attached("Ideas/Plan.md", "See [[Private/Diary]]")}`), user("What is in [[Private/Diary]]?")];
 		expect(sent(chat)).toEqual(chat);
-		expect(withoutExcluded(chat, [""], () => true)).toBe(chat);
+		for (const nothing of ["", "/", " // "]) expect(withoutExcluded(chat, [nothing], () => true)).toBe(chat);
 	});
 
 	it("is not sent by the assistant with the next question; what a tool says in the turn itself is", async () => {

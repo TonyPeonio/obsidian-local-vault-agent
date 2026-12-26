@@ -193,7 +193,7 @@ export function asksAboutOpenFile(message: string): boolean {
 }
 
 function asksAboutOpen(message: string, names: (text: string) => boolean): boolean {
-	const text = typedWords(message).replace(/"[^"\n]*"|“[^”\n]*”/g, " ").trim();
+	const text = typedWords(message).replace(/"[^"\n]*"|“[^“”\n]*”/g, " ").trim();
 	return text.length <= 400 && !text.startsWith("/") && !ownWords(message).includes("[[") && names(text) && !asksForChange(message);
 }
 

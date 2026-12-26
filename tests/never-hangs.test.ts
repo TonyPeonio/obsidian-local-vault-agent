@@ -20,6 +20,8 @@ const TOO_LONG_MS = 30;
  * function belongs here only when nobody can hand it more than a line or two; make every other one quick.
  */
 const NAMES = /path|folder|isConceptNote|isExcluded|commandAllowedOn|dailyNote|findLecture|ownPrompts|examplePrompts|promptsReply|gpuName|parseGpu|keepAliveMs|parseSince|sampleNotes|stripOutlineDecoration|missingNoteHint|looksLikeRegex|sectionMatches|extractSection|replaceSectionBody/i;
+/** What waits on purpose, for a file or a server. */
+const WAITS = /sleep|probe|find\w*Servers|^readPatiently$/i;
 /** The most that a whole reply may take. */
 const REPLY_MS = 3000;
 
@@ -100,7 +102,7 @@ describe("no text makes the plugin stand still", () => {
 			// Files that need a screen are tested in tests/ui, and the two that read a whole reply below.
 			const all = await load().catch(() => ({}));
 			for (const [name, made] of Object.entries(all)) {
-				if (typeof made !== "function" || /^class/.test(Function.prototype.toString.call(made)) || /sleep|probe|find\w*Servers|^(?:forDrawing|safeMarkdown)$/i.test(name)) continue;
+				if (typeof made !== "function" || /^class/.test(Function.prototype.toString.call(made)) || WAITS.test(name) || /^(?:forDrawing|safeMarkdown)$/.test(name)) continue;
 				const f = made as Any;
 				next: for (let place = 0; place < Math.min(3, Math.max(1, f.length)); place++) {
 					const given = callable(f, place);
