@@ -1,4 +1,5 @@
 import type { ModelInfo, OllamaClient } from "./ollama";
+import { t } from "./i18n";
 import { sameModel } from "./ollama";
 
 /**
@@ -85,11 +86,14 @@ export function recommend(m: TuneMeasurement, installed: ModelInfo[] = []): Tune
 	const gen = genTokPerSec(m);
 	const prefill = promptTokPerSec(m);
 	const spill = spillFraction(m);
+	// Nothing of it on a graphics card is not a card that is too small: no context makes it fit on one.
+	const onProcessor = spill !== undefined && (m.vramBytes ?? 0) <= 0;
 	const lines: string[] = [];
 	const advice: TuneAdvice = { headline: "", lines };
 
 	lines.push(`${m.model} at a ${fmtK(m.numCtx)} context: writes ${gen.toFixed(0)} tokens/s, reads ${prefill.toFixed(0)} tokens/s${m.loadSeconds > 1 ? `, took ${m.loadSeconds.toFixed(1)} s to load` : ""}.`);
-	if (spill !== undefined && m.sizeBytes) {
+	if (onProcessor) lines.push(t("tune.processor.memory", { size: gb(m.sizeBytes ?? 0) }));
+	else if (spill !== undefined && m.sizeBytes) {
 		lines.push(
 			spill > 0.02
 				? `${Math.round(spill * 100)}% of the ${gb(m.sizeBytes)} the model and its context need is in system RAM, not on the GPU.`
@@ -111,14 +115,13 @@ export function recommend(m: TuneMeasurement, installed: ModelInfo[] = []): Tune
 	const tooSlow = speedClass(gen) === "tooSlow";
 	const slow = isSlowSpeed(gen);
 	if (!advice.headline) {
-		if (spill !== undefined && spill > 0.02) {
-			if (tooSlow) {
-				advice.headline = "Too slow for agent turns: the model is spilling into system RAM. Use a smaller context or a smaller model.";
-				advice.suggestedNumCtx = Math.max(MIN_NUM_CTX, roundCtx(m.numCtx / 2));
-			} else {
-				advice.headline = slow ? "Usable but slow: part of the model is in system RAM." : "Fast enough, although part of the model is in system RAM.";
-				if (m.numCtx > MIN_NUM_CTX) advice.suggestedNumCtx = Math.max(MIN_NUM_CTX, roundCtx(m.numCtx / 2));
-			}
+		if (onProcessor) {
+			// What helps here is less to read, all of it together: the set-up for a slow machine, offered beside this result.
+			advice.headline = t("tune.processor");
+		} else if (spill !== undefined && spill > 0.02) {
+			if (m.numCtx > MIN_NUM_CTX) advice.suggestedNumCtx = Math.max(MIN_NUM_CTX, roundCtx(m.numCtx / 2));
+			if (tooSlow) advice.headline = advice.suggestedNumCtx ? "Too slow for agent turns: the model is spilling into system RAM. Use a smaller context or a smaller model." : t("tune.spill.small");
+			else advice.headline = slow ? "Usable but slow: part of the model is in system RAM." : "Fast enough, although part of the model is in system RAM.";
 			if (advice.suggestedNumCtx) lines.push(`A ${fmtK(advice.suggestedNumCtx)} context needs less memory and may fit on the GPU entirely; test again after changing it.`);
 		} else if (spill !== undefined) {
 			if (gen >= 30 && m.numCtx < MAX_NUM_CTX) {

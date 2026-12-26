@@ -24,7 +24,8 @@ import { t, type I18nKey } from "./i18n";
 import { log } from "./log";
 import { SAMPLE_QUESTIONS } from "./sample";
 import { ScrollFollow } from "./scroll-follow";
-import { isSetupProblem } from "./setup";
+import { isSetupProblem, memoryProblem } from "./setup";
+import { SLOW_NUM_CTX, describeChange } from "./slow-machine";
 import { StreamRenderer, nextRenderDelay } from "./stream-blocks";
 import { describeCall, describePassage, describeResult, iconFor } from "./tool-cards";
 import { copyAsWritten, copyBlockAsWritten, drawnApart } from "./drawn-page";
@@ -474,7 +475,11 @@ export class AgentView extends ItemView {
 			const text = s.kind === "topic" ? t("view.starter.topic", { name: s.name }) : s.kind === "recent" ? t("view.starter.recent", { name: s.name }) : t("view.starter.tasks");
 			// "Summarize" names the note by its path: two notes may share a name, and the linked one is attached.
 			const message = s.kind === "recent" ? summarizeRequest(s.path, s.name) : text;
-			const chip = list.createEl("button", { cls: "lva-chip lva-starter", text });
+			// These two are answered by the whole assistant, never from a few passages: whoever clicks one on a slow computer knows it before.
+			const slow = s.kind !== "topic" && this.plugin.startsSlowly();
+			const box = slow ? list.createDiv({ cls: "lva-starter-slow" }) : list;
+			const chip = box.createEl("button", { cls: "lva-chip lva-starter", text });
+			if (slow) box.createDiv({ cls: "lva-welcome-hint", text: t("slow.starter") });
 			chip.addEventListener("click", () => {
 				if (!this.running) void this.send(message);
 			});
@@ -1598,6 +1603,8 @@ export class AgentView extends ItemView {
 		let ticker: number | null = null;
 		/** The chat the message belongs to, once the turn has begun. */
 		let asked: Conversation | null = null;
+		/** What was in it before the message. */
+		let before = new Set<ChatMessage>();
 
 		// From here to the `finally` that gives the gate back, everything is inside the try: a
 		// lease that leaked would leave the chat refusing messages until Obsidian is restarted.
@@ -1605,6 +1612,7 @@ export class AgentView extends ItemView {
 			this.messagesEl.querySelector(".lva-welcome")?.remove();
 			this.setSendState(true);
 			asked = this.conversation;
+			before = new Set(asked.messages);
 			ticker = window.setInterval(progress, 1000);
 			const user = this.userBubble(text);
 			const noted = attach ? await attachMentions(text, this.plugin.vault, this.plugin.settings.maxToolResultChars * 2) : { message: text, attached: [] as string[] };
@@ -1741,9 +1749,21 @@ export class AgentView extends ItemView {
 				log.error(`Chat turn failed: ${reported}`);
 				const errEl = this.messagesEl.createDiv({ cls: "lva-msg lva-error", attr: { role: "alert" } });
 				errEl.createDiv({ cls: "lva-bubble", text: message });
+				// The plugin sets the window of a model that Ollama loads, and of no other server's.
+				const { provider, model, numCtx } = this.plugin.settings;
+				const memory = provider === "ollama" ? memoryProblem(message) : null;
+				const small = numCtx <= SLOW_NUM_CTX;
+				if (memory) errEl.createDiv({ cls: "lva-welcome-hint", text: `${t(`memory.${memory}`, { model, n: numCtx })} ${t(small ? "memory.advice.small" : "memory.advice")}` });
 				const row = errEl.createDiv({ cls: "lva-fixes" });
+				if (memory && !small) {
+					// What it changed in the notes stays: asked again, it would change them twice.
+					const again = stillApplied(made).length === 0;
+					const last = this.editable()?.message;
+					const btn = row.createEl("button", { cls: "lva-chip mod-cta", text: t(again ? "memory.askAgain" : "memory.smaller") });
+					btn.addEventListener("click", () => void this.useSmallerWindow(btn, again ? item : null, last && !before.has(last) ? last : null));
+				}
 				// No server, or no such model: that is mended in the checklist, not by a bug report.
-				if (isSetupProblem(message)) row.createEl("button", { cls: "lva-chip mod-cta", text: t("view.welcome.setup") }).addEventListener("click", () => this.plugin.openSetup());
+				if (isSetupProblem(message) || (memory && small)) row.createEl("button", { cls: "lva-chip mod-cta", text: t("view.welcome.setup") }).addEventListener("click", () => this.plugin.openSetup());
 				const report = row.createEl("button", { cls: "lva-chip", text: t("view.report") });
 				report.addEventListener("click", () => this.plugin.reportProblem(reported));
 			}
@@ -1787,6 +1807,23 @@ export class AgentView extends ItemView {
 			this.scrollToBottom();
 			this.turnEnded(lease.stopped, failed);
 		}
+	}
+
+	/**
+	 * The button under a message that failed for want of memory: the set-up for a slow machine, whose
+	 * smallest window is what helps here, and `item` sent again in the place of the question that failed.
+	 */
+	private async useSmallerWindow(btn: HTMLButtonElement, item: Pick<QueuedMessage, "text" | "attach" | "images" | "thorough"> | null, question: ChatMessage | null): Promise<void> {
+		if (this.running || this.gardening || this.quizBusy || this.plugin.busy.busy) return this.noticeBusy();
+		btn.disabled = true;
+		await this.plugin.setUpForSlowMachine();
+		if (item && question) {
+			this.cancelEdit();
+			this.takeBack(question);
+		}
+		const changes = this.plugin.settings.slowMachine.map(describeChange).join("; ");
+		if (changes) this.messagesEl.createDiv({ cls: "lva-msg lva-note", text: t("memory.changed", { changes }) });
+		if (item) await this.accept(item.text, item.attach, item.images, item.thorough);
 	}
 
 	/**

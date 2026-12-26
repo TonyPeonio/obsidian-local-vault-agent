@@ -116,6 +116,8 @@ export interface SetupActions {
 	trySample(): Promise<void>;
 	/** "Set up for a slow machine" (true) or "Put it back" (false); resolves to what it changed, one line each. */
 	slowMachine(apply: boolean): Promise<string[]>;
+	/** Whether the first answers on such a machine take minutes, which is said once everything is there. */
+	slowStart(tier: MachineTier): boolean;
 	initialTier: MachineTier;
 	/** One line under "Which model fits your machine?": what was seen, or that another computer runs the model. */
 	machineNote: string;
@@ -231,7 +233,7 @@ export class SetupModal extends Modal {
 			const progress = all.createDiv({ cls: "lva-setup-detail" });
 			btn.addEventListener("click", () => void this.runFixes(plan, btn, progress));
 		}
-		const names: Record<SetupStep["id"], string> = { server: t("setup.server"), chat: t("setup.chat"), embed: t("setup.embed"), index: t("setup.index"), speed: t("setup.speed") };
+		const names: Record<SetupStep["id"], string> = { server: t("setup.server"), chat: t("setup.chat"), embed: t("setup.embed"), index: t("setup.index"), speed: t("setup.speed"), memory: t("setup.memory") };
 		for (const step of steps) {
 			const row = this.listEl.createDiv({ cls: `lva-setup-step lva-setup-${step.state}`, attr: { role: "listitem" } });
 			const icon = step.state === "ok" ? "✓" : step.state === "warn" ? "!" : step.state === "unknown" ? "…" : "✗";
@@ -259,7 +261,10 @@ export class SetupModal extends Modal {
 			row.createEl("button", { text: t("setup.noModel.garden") }).addEventListener("click", leave(() => this.actions.checkVault()));
 			row.createEl("button", { text: t("setup.noModel.find") }).addEventListener("click", leave(() => this.actions.findPassage()));
 		}
-		if (setupComplete(steps)) this.listEl.createDiv({ cls: "lva-setup-done", text: t("setup.done") });
+		if (setupComplete(steps)) {
+			this.listEl.createDiv({ cls: "lva-setup-done", text: t("setup.done") });
+			if (this.actions.slowStart(this.tier)) this.listEl.createDiv({ cls: "lva-setup-detail", text: t("slow.ready") });
+		}
 		if (this.slowResult.length > 0) {
 			const result = this.listEl.createDiv({ cls: "lva-setup-slow-result" });
 			for (const line of this.slowResult) result.createDiv({ cls: "lva-setup-detail", text: line });

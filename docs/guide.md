@@ -26,9 +26,13 @@ Things to try:
 
 **The first screen.** An empty chat offers questions made from your vault: the subject most of
 your notes link to, the note you last worked on, and your open tasks. They come from names, dates
-and link counts Obsidian already has; no note is read and no model is asked to make them. Below
+and link counts Obsidian already has; no note is read and no model is asked to make them. On a
+computer that reads slowly, a line under the last two says that they take several minutes the first
+time. Below
 them stands what needs no model at all: *Check my vault* and *Find a passage in my notes*. A
-message that fails because there is no server or no model leads to the setup checklist.
+message that fails because there is no server or no model leads to the setup checklist; one that
+fails because the model does not fit into the memory has a button that makes the context window
+smaller and asks again.
 
 ### Commands
 
@@ -295,7 +299,9 @@ Agent:*.
 **Test connection and speed.** The settings button runs a short generation at your context size
 and asks Ollama how much of the model is on the GPU. You get a verdict in plain words and a
 button for what to do: a larger context when there is room, a smaller one or a smaller installed
-model when it is spilling into RAM, and a warning if the chosen model cannot call tools.
+model when it is spilling into RAM, and a warning if the chosen model cannot call tools. When Ollama
+has no graphics card it can use, the verdict says that, and what is offered is the set-up for a slow
+machine (below).
 
 **Quick answers.** On a computer without a strong graphics card most of the wait for an answer is
 reading: the plugin's instructions, its tools and the outline of your vault come before your
@@ -308,7 +314,8 @@ happens by itself, and the chat says so.
 
 It is decided by the wait. The plugin learns from Ollama's own figures how many tokens a second your
 model reads on this computer, and gives a quick answer only when that saves ten seconds or more.
-Until it has measured, a computer known to have no graphics card of its own counts as slow. Once the
+Until it has measured, a computer known to have no graphics card of its own counts as slow (40 tokens
+a second, as measured on machines without one). Once the
 model has read everything (*Get the model ready while you type*), the whole assistant answers just as
 fast, so it does. Lists, comparisons, summaries, "the latest …" and every request to change
 something always go to the whole assistant. With a server that sends no figures (LM Studio, Jan,
@@ -322,7 +329,9 @@ their limits are in the [benchmarks](benchmarks.md).
 
 **Set up for a slow machine.** When that test measures a slow machine (the model writes fewer
 than 20 tokens a second, the test's own line between "slow" and "fast enough"), the result has one
-more button, *Set up for a slow machine*, and so has the setup checklist from then on. It gives
+more button, *Set up for a slow machine*, and so has the setup checklist from then on (on a computer
+with less than 12 GB of memory and no graphics card of its own from the start, because the model may
+not load there and no speed can be measured). It gives
 the model less to read with every message by changing three settings, each only if it is larger
 now: the context window to 16384, the vault outline to *Short*, and the passages from the search
 before the first reply to 3. The dialog lists exactly what it changed, old value → new value.

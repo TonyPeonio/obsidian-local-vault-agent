@@ -52,6 +52,27 @@ describe("recommend", () => {
 		expect(a.suggestedNumCtx).toBeUndefined();
 	});
 
+	it("a model in system RAM at the smallest context is not told to use a smaller one", () => {
+		const a = recommend({ ...base, numCtx: 16384, genSeconds: 8, sizeBytes: 10e9, vramBytes: 4e9 }, installed);
+		expect(a.suggestedNumCtx).toBeUndefined();
+		expect(a.headline).toBe("Too slow for agent turns: part of the model is in system RAM, although the context is already small. Use a smaller model.");
+		expect(a.lines.join("\n")).not.toContain("may fit on the GPU");
+		expect(a.suggestedModel).toBe("qwen3.5:4b");
+	});
+
+	it.each([32768, 16384])("without a graphics card, at a context of %d, it says so and does not advise making the model fit on one", (numCtx) => {
+		for (const genSeconds of [1, 5, 12]) {
+			const a = recommend({ ...base, model: "qwen3.5:4b", numCtx, genSeconds, sizeBytes: 5.9e9, vramBytes: 0 }, installed);
+			expect(a.headline).toBe("Ollama has no graphics card it can use, so the processor does the work.");
+			expect(a.lines.join("\n")).not.toMatch(/GPU|system RAM/);
+			expect(a.lines).toContain("The model and its context take 5.9 GB of memory.");
+			expect(a.suggestedNumCtx).toBeUndefined();
+			expect(a.suggestedModel).toBeUndefined();
+		}
+		// A smaller model that is installed is still named when it is too slow.
+		expect(recommend({ ...base, numCtx, genSeconds: 12, vramBytes: 0 }, installed).suggestedModel).toBe("qwen3.5:4b");
+	});
+
 	it("flags a model without tool support and picks the largest tools model", () => {
 		const a = recommend({ ...base, model: "old-model:7b" }, installed);
 		expect(a.noTools).toBe(true);

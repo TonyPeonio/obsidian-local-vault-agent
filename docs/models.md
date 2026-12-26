@@ -37,6 +37,19 @@ card it takes the card's memory:
 | No graphics card of its own, or a smaller one | `qwen3.5:4b`, slowly | 3.3 GB |
 | Nothing it knows | `qwen3.5:4b`, and it says that it does not know | 3.3 GB |
 
+*Slowly* means minutes at first. On test machines without a graphics card, the first words of the
+whole assistant, which summaries, lists and changes need, came after 4 to 7 minutes when the model
+had just been loaded; an answer from the passages found began after 21 to 34 seconds. The checklist
+says so too when everything is there. More under *If it feels slow* in [Settings](settings.md).
+
+On a computer without a graphics card of its own the model shares the memory with everything else.
+With less than 12 GB of it the checklist offers *Set up for a slow machine* at once, with the memory
+as the reason: a smaller context window and less to read. (12 GB is a rule of thumb; how much memory
+the model needs with each window was not measured.) When a message fails because the model does not
+fit, the chat says so under the server's own words, and *Use a smaller window and ask again* does the
+same set-up and sends the question once more. With the window at 16384 already, what is left is
+closing other programs or a smaller model.
+
 It can be wrong, and the list beside it changes it with one click: a laptop with two graphics
 chips may draw Obsidian on the slower one, a card sold with two memory sizes counts as the smaller,
 and the table of cards is from their specifications, not from measurements. When the server is

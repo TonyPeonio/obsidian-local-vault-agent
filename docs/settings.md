@@ -17,7 +17,8 @@
   `OLLAMA_KV_CACHE_TYPE=q8_0` on the Ollama server halve the KV cache with no visible quality
   loss. `qwen3:14b` needs ~9.3 GB for weights alone and tops out around 32k.
 - **If it feels slow** — in order of likelihood: the model is partly in system RAM (the plugin
-  now says so after a turn, with the fix: a smaller window or `qwen3.5:4b`); thinking is on (off
+  says so after a turn, with what would help: a smaller window than the one in use, or
+  `qwen3.5:4b` when a larger model is chosen); thinking is on (off
   by default since 0.5.0, as fast and as accurate on the benchmark); the gist pass is running
   (off by default since 0.5.3; it is the chat model once per note); or Ollama was started with
   another app's model still loaded. On a 12 GB RTX 5070 one run of the 30-scenario benchmark
@@ -25,6 +26,14 @@
   of them while the machine was short of memory; 183 to 267 s in five runs of slightly
   earlier code on a quiet machine, see [Benchmarks](benchmarks.md)), and a plain question about
   the notes took one to seven seconds in the closing runs.
+- **Without any graphics card that Ollama can use** — the processor reads, and that takes minutes.
+  On GitHub's machines without one, with `qwen3.5:4b`, the first words of a first question came
+  after 4 to 7 minutes when the whole assistant answered, and after 21 to 34 seconds as a quick
+  answer (see [Benchmarks](benchmarks.md)). Summaries, lists and changes always need the whole
+  assistant. So on such a computer the setup checklist says this when everything is there, a line
+  under two of the first questions in the empty chat does, and until the plugin has measured how
+  fast the model reads it assumes 40 tokens a second, the speed of that test, for the time it names
+  under the message box.
 - **On a laptop without a discrete GPU** — measured on a Ryzen 7940HS with its integrated Radeon
   780M: `qwen3.5:9b` reads a prompt at about 170 tokens a second and writes about 6.5. The system
   prompt, outline and tool list are about 8,000 tokens, so the first message after the model loads
@@ -32,7 +41,10 @@
   read and a new message starts in about a second, as long as the model stays loaded. So set **Keep
   model loaded** well above the pauses between your messages (30m): an integrated GPU draws nothing
   for a loaded, idle model, while every unload costs that minute again. Writing speed is the floor;
-  only a smaller model or a discrete GPU moves it.
+  only a smaller model or a discrete GPU moves it. When Ollama uses no graphics card at all, the
+  plugin says so once, after the first reply, and names *Test connection and speed*: on a slow
+  machine its result offers [Set up for a slow machine](guide.md#how-it-works). A smaller window
+  is not advised as a way onto the card then, because there is none.
 - **Temperature** — default 0.6, with top_p 0.9, top_k 20 and a small presence penalty always
   sent. That follows the Qwen3 model card, which warns that near-greedy decoding "can lead to
   performance degradation and endless repetitions": at 0.3 we watched a 9B model repeat the same
@@ -78,7 +90,8 @@
   until then.
 - **Get the model ready while you type** — on by default. Focusing the chat box loads the model
   and has it read its instructions and the vault outline, so the first message does not wait
-  for that. It uses the GPU as soon as you click into the box, at most once in four minutes.
+  for that (a few seconds with a graphics card, minutes without one). It uses the GPU as soon as you
+  click into the box, at most once in four minutes.
   Turn it off if you often open the chat without sending anything.
 - **Folder of your prompts** — `Prompts` by default. Every note in it becomes a command of the chat
   and of the command palette ([Your own prompts](guide.md#usage)); *Make examples* writes three to

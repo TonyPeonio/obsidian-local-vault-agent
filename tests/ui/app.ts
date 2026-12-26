@@ -379,6 +379,8 @@ export class FakeServer {
 	/** True: the server refuses requests from Obsidian's page (CORS), as Ollama does until it is told not to; `requestUrl` still gets through. */
 	blocked = false;
 	replies: Reply[] = [];
+	/** The models it has loaded, in the words of /api/ps. */
+	running: { name: string; size: number; size_vram: number; context_length?: number }[] = [];
 	/** The chat requests, as sent (warm-ups are counted apart). */
 	readonly chats: any[] = [];
 	warmUps = 0;
@@ -395,7 +397,7 @@ export class FakeServer {
 		const ok = (data: unknown) => ({ status: 200, text: JSON.stringify(data) });
 		if (path === "/api/version") return ok({ version: "0.13.0" });
 		if (path === "/api/tags") return ok({ models: this.models });
-		if (path === "/api/ps") return ok({ models: [] });
+		if (path === "/api/ps") return ok({ models: this.running });
 		if (path === "/api/show") return ok({ capabilities: this.models.find((m) => m.name === JSON.parse(req.body ?? "{}").model)?.capabilities ?? [] });
 		if (path === "/v1/models") return ok({ data: this.models.map((m) => ({ id: m.name })) });
 		if (path === "/api/chat") {

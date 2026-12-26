@@ -106,7 +106,7 @@ const en = {
 	"set.pastChats.desc": "New chat puts the chat you leave into the list of past chats, where you can open it again. When there are more than this, the oldest are deleted. None deletes each chat with New chat, and with the first one also those kept so far.",
 	"set.pastChats.none": "None",
 	"set.warmUp.name": "Get the model ready while you type",
-	"set.warmUp.desc": "When you click into the chat box, the model is loaded and reads its instructions and your vault outline, so your first message does not wait for that (most of a minute without a dedicated graphics card, a few seconds with one). It uses the GPU as soon as you focus the box; turn it off if you often open the chat without sending anything.",
+	"set.warmUp.desc": "When you click into the chat box, the model is loaded and reads its instructions and your vault outline, so your first message does not wait for that (without a graphics card it took 4 to 7 minutes in our test, with one a few seconds). It uses the GPU as soon as you focus the box; turn it off if you often open the chat without sending anything.",
 	"set.autoContinue.name": "Keep going when the model asks for permission",
 	"set.autoContinue.desc": "Small models like to stop with 'Would you like me to proceed?'. When on, the agent answers yes for you (up to three times per message) so multi-note tasks run to the end. Every write still goes through approval. When your message only asked a question, it never says yes to a change: the model is told to finish the answer, and its offer is left for you to accept.",
 	"set.maxIter.name": "Max tool calls per message",
@@ -462,6 +462,7 @@ const en = {
 	"setup.sample": "Try it on sample notes",
 	"setup.done": "All set. Ask your notes anything.",
 	"setup.speed": "Speed of this machine",
+	"setup.memory": "Memory of this computer",
 	"setup.slow": "Set up for a slow machine",
 	"setup.slowBack": "Put it back",
 
@@ -472,6 +473,29 @@ const en = {
 	"survey.notUseful": "Not useful for me",
 	"survey.dismiss": "Don't ask again",
 	"survey.thanks": "Thank you. The link opens GitHub; nothing was sent.",
+
+	// Computers without a graphics card, or with one that is too small: how long it takes, and how the model is loaded
+	"slow.starter": "Takes several minutes the first time on this computer.",
+	"slow.ready": "Without a graphics card answers take a while. In our test the first words of an answer from the passages found came after 20 to 35 seconds. Summaries, lists and changes make the model read far more: 4 to 7 minutes the first time.",
+	"placement.partly": "{model} is only partly on the GPU ({onGpu} of {size} GB{context}); the rest runs from system RAM, several times slower.",
+	"placement.context": "at a {k}k context",
+	"placement.window.either": "Lower the context window in settings (32768, or 16384 on an 8 GB card)",
+	"placement.window": "Lower the context window in settings to {n}",
+	"placement.windowOrModel": "{window} or pick a smaller model such as {model}.",
+	"placement.model": "Pick a smaller model such as {model}.",
+	"placement.others": "Close other programs that use the graphics card: it has more room for the model the next time that is loaded.",
+	"placement.processor": "Local Vault Agent: {model} runs without a graphics card, so answers take a while. “Test connection and speed” in settings measures how fast it is and, when it is slow, offers a set-up that gives the model less to read.",
+	"memory.step": "This computer has about {gb} GB of memory and no graphics card of its own, so the model may not fit into it beside your other programs. One press gives it a smaller context window and less to read with every message ({changes}). You can put it back.",
+	"memory.yes": "There is not enough free memory for {model} with a context window of {n} tokens.",
+	"memory.maybe": "It may be that there is not enough free memory for {model} with a context window of {n} tokens.",
+	"memory.advice": "Close other programs, or let the plugin use a smaller window.",
+	"memory.advice.small": "That window is already small. Close other programs, or choose a smaller model.",
+	"memory.askAgain": "Use a smaller window and ask again",
+	"memory.smaller": "Use a smaller window",
+	"memory.changed": "Changed: {changes}. The setup checklist can put it back.",
+	"tune.processor": "Ollama has no graphics card it can use, so the processor does the work.",
+	"tune.processor.memory": "The model and its context take {size} of memory.",
+	"tune.spill.small": "Too slow for agent turns: part of the model is in system RAM, although the context is already small. Use a smaller model.",
 
 	// Errors a turn ends on
 	"error.contextTooSmall":
