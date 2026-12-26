@@ -10,9 +10,11 @@ import { tableStart } from "../chunker";
 import { applyTextEdit } from "../diff";
 import { partlyWritten } from "../diff-parts";
 import { imageEmbeds } from "../embeds";
+import { folderNames, inFolders } from "../folder-scope";
 import { queryTerms, tokenize } from "../search";
 import { CodeFences, headingIn, localDate } from "../note-lines";
 import { hasFrontmatter } from "../prompts";
+import { hasReadableText } from "../readable";
 import { weakMatch } from "../retrieval";
 import { isExcluded, isOutside } from "../excluded";
 
@@ -481,6 +483,9 @@ async function requestApproval(ctx: ToolContext, req: ApprovalRequest): Promise<
 /** Tools whose approval request carries the note's full text before and after. */
 const CONTENT_TOOLS = new Set(["create_note", "edit_note", "edit_notes", "append_to_note", "replace_section", "replace_note"]);
 
+/** Said with a search that found nothing in the folders the question is limited to. */
+const where = (ctx: ToolContext): string => (ctx.folders ? ` in ${folderNames(ctx.folders)}` : "");
+
 export const searchNotes: ToolDefinition = {
 	name: "search_notes",
 	description:
@@ -498,7 +503,7 @@ export const searchNotes: ToolDefinition = {
 		const query = str(args, "query");
 		const limit = int(args, "limit", 8, 1, 25);
 		const hits = await ctx.search(query, limit);
-		if (hits.length === 0) return `No notes matched "${query}". Try different keywords or list_notes.`;
+		if (hits.length === 0) return `No notes matched "${query}"${where(ctx)}. Try different keywords or list_notes.`;
 		// Plain text like every other tool, in search_passages' layout: "--- [n] path › heading" and the snippet under it.
 		const rows = hits.map((h, i) => `--- [${i + 1}] ${h.path}${h.heading ? ` › ${h.heading}` : ""}\n${h.snippet}`);
 		const head = (n: number) => `${n} note${n === 1 ? "" : "s"}, best first. Each snippet is a short excerpt, not the note's text.\n`;
@@ -527,7 +532,7 @@ export const searchPassages: ToolDefinition = {
 		if (passages.length === 0) {
 			// No index (disabled, still building, or model missing): fall back to keyword hits.
 			const hits = await ctx.search(query, limit);
-			if (hits.length === 0) return `No passages matched "${query}". Try other words, or list_notes.`;
+			if (hits.length === 0) return `No passages matched "${query}"${where(ctx)}. Try other words, or list_notes.`;
 			const rows = hits.map((h, i) => `--- [${i + 1}] ${h.path}${h.heading ? ` › ${h.heading}` : ""}\n${h.snippet}`);
 			const head = "The semantic index is not available, so these are keyword matches with short snippets (use read_note or read_section for the text):\n";
 			return head + rows.slice(0, Math.max(1, fitCount(rows, ctx.maxResultChars - head.length))).join("\n");
@@ -699,6 +704,10 @@ export const grepVault: ToolDefinition = {
 		const limit = int(args, "limit", 60, 1, 200);
 		const notesOnly = bool(args, "notes_only") || bool(args, "count_only") || bool(args, "paths_only");
 		let notes = ctx.vault.listNotes();
+		if (ctx.folders) {
+			const inside = inFolders(ctx.folders);
+			notes = notes.filter((n) => inside(n.path));
+		}
 		if (folder) {
 			// The folder wins when it exists: "Daily" must mean the Daily/ folder even when a note
 			// called Daily.md (the daily template, say) would resolve. Only a name that matches no
@@ -713,6 +722,8 @@ export const grepVault: ToolDefinition = {
 				notes = single ? notes.filter((n) => n.path === single) : [];
 			}
 		}
+		// "No note contains it" would be read as true of a folder that was not looked into.
+		if (ctx.folders && notes.length === 0) throw new ToolError(`Nothing was searched: the user's question is about ${folderNames(ctx.folders)} only, and ${folder ? "the folder you gave is not in it. Leave it out" : "there is no note in it"}.`);
 		// "The open tasks of my meetings with Ana Rocha": the notes are told apart by a name in their
 		// path, which neither a folder nor the pattern can say.
 		const inPath = str(args, "path_contains", false).trim();
@@ -824,7 +835,7 @@ export const grepVault: ToolDefinition = {
 		note = partial + note;
 		if (unread.size) note += unreadRemark(Array.from(unread));
 		if (result.capped) note += `(${result.capped} line${result.capped === 1 ? "" : "s"} longer than ${MAX_REGEX_LINE} characters ${result.capped === 1 ? "was" : "were"} only searched up to there.)\n`;
-		if (result.total === 0) return partial ? `${note}No match in the notes searched so far.` : `${note}No note contains "${rawPattern}"${folder ? ` under ${folder}/` : ""}${among}.`;
+		if (result.total === 0) return partial ? `${note}No match in the notes searched so far.` : `${note}No note contains "${rawPattern}"${folder ? ` under ${folder}/` : where(ctx)}${among}.`;
 		const { hits, total, perNote } = result;
 		const counts = `${note}${total} matching line${total === 1 ? "" : "s"} in ${perNote.length} note${perNote.length === 1 ? "" : "s"}`;
 		if (notesOnly) {
@@ -1512,6 +1523,8 @@ export const getActiveNote: ToolDefinition = {
 	mutates: false,
 	async execute(_args, ctx) {
 		const path = ctx.vault.getActiveNotePath();
+		const file = path ? null : ctx.vault.getActiveFilePath();
+		if (file) return `No note is open. The user has the file ${file} open${hasReadableText(file) ? "; read_file reads it" : ""}.`;
 		if (!path) return "No note is currently open in the editor.";
 		const content = await ctx.vault.read(path);
 		const limit = ctx.maxResultChars;

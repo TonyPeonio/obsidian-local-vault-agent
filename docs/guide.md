@@ -317,11 +317,13 @@ machine (below).
 **Quick answers.** On a computer without a strong graphics card most of the wait for an answer is
 reading: the plugin's instructions, its tools and the outline of your vault come before your
 question. So where reading is slow, a question gets a shorter request: the passages the plugin's own
-search found, your question, the one before it, and your own instructions and conventions. The line
-under the message box says about how long the reading takes. The answer says *Answered from the
-passages above*, with a button **Look further**, which asks the whole assistant: it can search with
-other words and read whole notes, and takes longer. When the passages do not hold the answer, that
-happens by itself, and the chat says so.
+search found, your question, the one before it, and your own instructions and conventions. When notes
+are attached to the question, by you or because it asks about *this note*, their text takes the place
+of the passages, unless a note was too long to be attached whole. The line under the message box says
+about how long the reading takes. The answer says *Answered from the passages above* (or *from what is
+attached to your question*), with a button **Look further**, which asks the whole assistant: it can
+search with other words and read whole notes, and takes longer. When the passages do not hold the
+answer, that happens by itself, and the chat says so.
 
 It is decided by the wait. The plugin learns from Ollama's own figures how many tokens a second your
 model reads on this computer, and gives a quick answer only when that saves ten seconds or more.
@@ -557,7 +559,28 @@ alone, and the saved chat is not changed. If the recording cannot be played, a s
 so.
 
 **Composer.** `@` picks a note to attach to your message (its content is included, so no tool call
-is needed); `/` lists the commands, those whose name begins with what you typed first, then those
+is needed). A short question about *this note*, *this page* or *the open note* ("What does this note
+say about the budget?") gets the note that is open attached in the same way, without the `@`: the
+line *Attached: …* under the question names it, and no other note is searched for the answer. When
+no note is open, or the open one is in an excluded folder, that line says so. A message that asks for
+a change ("Fix the typos in this note"), has a link in it or came with a picture is sent as it is.
+`@` also offers the folders whose name matches what you type. One is put in as `[[Clients/B/]]`, with
+a slash at the end, and limits that one message to it: "What price did we agree in [[Clients/B/]]?" is
+searched for in the notes of that folder and the folders in it, and `search_passages`, `search_notes`
+and `grep_vault` look nowhere else until the answer is written. The line *Looking only in …* under the
+question says so, the next message is free again, and `/find price in [[Clients/B/]]` works the same
+way. Several folders may be named. The model can still open any note by its path. An excluded folder is
+neither offered nor searched; when a folder you typed is not there, the chat says so and puts your
+question back into the message box.
+PDFs and text files (.txt, .csv, .json, .html and the like) are in that list as well once you type part
+of their name, after the notes. One you pick is attached with its text, page by page and only as far as
+there is room; the model reads the rest of a long one with `read_file`. When a PDF or text file is open
+in place of a note, the model is told which, and a question about "this paper", "this PDF" or "this
+document" gets it attached. A scanned PDF has no text: the line under the question says that only its
+name was sent, and with a vision model the agent can read its pages (see *Images and scans*). The search
+does not look into PDFs, so name or open the one you mean.
+A note or file dragged from Obsidian's file explorer onto the message box becomes such a link too.
+`/` lists the commands, those whose name begins with what you typed first, then those
 that only contain it. These work without the model, so there is no waiting for it: `/find` (and
 some words: shows the matching passages of your notes), `/said` (and some words: where they were
 said in your recorded lectures, with Lecture Companion), `/garden`,

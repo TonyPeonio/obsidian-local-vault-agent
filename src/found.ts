@@ -113,16 +113,15 @@ export function restoredFound(message: ChatMessage, exists: (path: string) => bo
 /**
  * The test for "only in these notes or folders", or undefined when no list was given (the whole
  * vault). An entry is a note's path, with or without `.md`, or a folder: every note inside it.
+ * One that ends in a slash is the folder alone, not also a note of its name beside it.
  * Compared without regard to case, as the excluded folders are. A list with nothing usable in it
  * matches no note: asked to search in nothing, the answer is nothing, not the whole vault.
  */
 export function pathFilter(paths: unknown): ((path: string) => boolean) | undefined {
 	if (!Array.isArray(paths)) return undefined;
-	const wanted = (paths as unknown[])
-		.filter((p): p is string => typeof p === "string")
-		.map((p) => p.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "").toLowerCase())
-		.filter(Boolean);
-	const exact = new Set(wanted);
+	const given = (paths as unknown[]).filter((p): p is string => typeof p === "string").map((p) => p.trim().replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase());
+	const wanted = given.map((p) => p.replace(/\/+$/, "")).filter(Boolean);
+	const exact = new Set(given.filter((p) => !p.endsWith("/")));
 	return (path) => {
 		const lower = path.toLowerCase();
 		return exact.has(lower) || exact.has(lower.replace(/\.md$/, "")) || wanted.some((w) => lower.startsWith(`${w}/`));

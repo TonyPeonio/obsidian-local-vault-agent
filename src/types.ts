@@ -197,6 +197,8 @@ export interface VaultAccess {
 	rename(path: string, newPath: string): Promise<void>;
 	getMetadata(path: string): NoteMetadata;
 	getActiveNotePath(): string | null;
+	/** The file that is open, of any kind (a PDF, a picture, a note), unless it is excluded. What writes asks for the note above. */
+	getActiveFilePath(): string | null;
 	getSelection(): string | null;
 }
 
@@ -297,9 +299,12 @@ export interface ChangeRecord {
 
 export interface ToolContext {
 	vault: VaultAccess;
-	search: (query: string, limit: number) => Promise<SearchHit[]>;
+	/** The folders the user limited this question to; the searches look nowhere else (see folder-scope.ts). */
+	folders?: string[];
+	/** `folders`: only in these (the agent passes the ones the question is limited to). */
+	search: (query: string, limit: number, folders?: string[]) => Promise<SearchHit[]>;
 	/** Chunk-level semantic search; undefined when no embedding index is available. */
-	searchPassages?: (query: string, limit: number) => Promise<Passage[]>;
+	searchPassages?: (query: string, limit: number, folders?: string[]) => Promise<Passage[]>;
 	/** The words of a question that no note contains, as the vault is now (notes not indexed yet are read for it); search_passages names them. */
 	absentWords?: (query: string) => string[] | Promise<string[]>;
 	/** A best passage score under this means "nothing close": search_passages then says so (depends on the embedding model; undefined = never). */

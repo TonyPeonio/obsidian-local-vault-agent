@@ -827,9 +827,9 @@ export class SemanticIndex {
 	 * `searchPassages` ranks passages (meaning and words together, days named in words), each with
 	 * the heading path of that passage and the part of it nearest the question's words.
 	 */
-	async searchNotes(query: string, limit: number, signal?: AbortSignal): Promise<SearchHit[]> {
+	async searchNotes(query: string, limit: number, signal?: AbortSignal, opts: PassageSearchOptions = {}): Promise<SearchHit[]> {
 		const terms = queryTerms(query);
-		return (await this.searchPassages(query, limit, 1, signal)).map((p) => ({ path: p.path, score: p.score, heading: (p.crumb ?? p.heading) || undefined, snippet: snippetNear(p.text, terms) }));
+		return (await this.searchPassages(query, limit, 1, signal, opts)).map((p) => ({ path: p.path, score: p.score, heading: (p.crumb ?? p.heading) || undefined, snippet: snippetNear(p.text, terms) }));
 	}
 
 	/** How many notes the index has not read in their current version (see `absentWords`). */

@@ -14,6 +14,8 @@ export interface QueuedMessage {
 	images: string[];
 	/** "Look further" under a quick answer: sent to the whole assistant. */
 	thorough?: boolean;
+	/** For a message about "this note": the note that was open when it was sent, null when none was. Another may be open by the time the model is free. */
+	openNote?: string | null;
 }
 
 export class MessageQueue {
@@ -29,8 +31,8 @@ export class MessageQueue {
 		return this.items;
 	}
 
-	add(text: string, attach = true, images: string[] = [], thorough = false): QueuedMessage {
-		const item: QueuedMessage = { id: this.nextId++, text, attach, images, ...(thorough ? { thorough } : {}) };
+	add(text: string, attach = true, images: string[] = [], thorough = false, openNote?: string | null): QueuedMessage {
+		const item: QueuedMessage = { id: this.nextId++, text, attach, images, ...(thorough ? { thorough } : {}), ...(openNote !== undefined ? { openNote } : {}) };
 		this.items.push(item);
 		return item;
 	}

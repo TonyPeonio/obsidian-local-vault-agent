@@ -68,16 +68,17 @@
   whole vault (until 0.11.0 the model started without passages then), and the model is told so.
   A question asked right after `/help` or after the answer to a mistyped command is still the
   first question. Requests to change notes, questions about the vault's structure,
-  messages with a `[[note]]` attached, messages of more than one line, follow-ups that lean
+  messages with a `[[note]]` attached, questions about the note that is open (*this note*; it is
+  attached instead), messages of more than one line, follow-ups that lean
   on the conversation and, with Lecture Companion installed, questions about what was said
   in a lecture or meeting go to the model as before. A question about open tasks ("which
   action items are still open?") gets a search for every unchecked box instead.
 - **Quick answers on a slow computer** — on by default, and it does nothing on a fast one. Before
   its first word the model reads the plugin's instructions, the descriptions of its tools and the
   outline of your vault: some 10,000 tokens, of which your question and the passages found for it
-  are less than a tenth. Where that takes long, a question is answered from the passages alone. When
-  they do not hold the answer the model says so and is asked again with everything, and **Look
-  further** under the answer does the same. See *Quick answers* in the
+  are less than a tenth. Where that takes long, a question is answered from the passages alone, or
+  from the note attached to it. When they do not hold the answer the model says so and is asked again
+  with everything, and **Look further** under the answer does the same. See *Quick answers* in the
   [guide](guide.md#how-it-works).
 - **Vault outline** — *Full* by default: the list of your notes in the system prompt gets 12% of
   the context window (18% with gists). *Short* gets half of that, so in a larger vault it shows

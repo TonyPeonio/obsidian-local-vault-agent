@@ -1,4 +1,5 @@
 import { answerLanguageLine } from "./i18n";
+import { ATTACHED_OPENING } from "./mentions";
 import type { ChatMessage } from "./types";
 
 /**
@@ -82,13 +83,13 @@ function clip(text: string): string {
 	return s.length > EARLIER_CHARS ? `${s.slice(0, EARLIER_CHARS)}…` : s;
 }
 
-/** The question and answer before this one, shortened, or nothing when there is no such pair. */
+/** The question and answer before this one, shortened and without the notes attached to it, or nothing when there is no such pair. */
 export function lastExchange(messages: ChatMessage[]): ChatMessage[] {
 	const said = messages.filter((m) => !m.aside && !m.about && !m.nudge);
 	const at = said.map((m) => m.role).lastIndexOf("user");
 	if (at < 0) return [];
 	const answer = said.slice(at + 1).reverse().find((m) => m.role === "assistant" && m.content.trim());
-	return answer ? [{ role: "user", content: clip(said[at].content) }, { role: "assistant", content: clip(answer.content) }] : [];
+	return answer ? [{ role: "user", content: clip(said[at].content.split(ATTACHED_OPENING)[0]) }, { role: "assistant", content: clip(answer.content) }] : [];
 }
 
 /**
@@ -104,8 +105,17 @@ export function bestLast(passages: string): string {
 
 /** The whole short request. `context` is the line with today's date and the open note. */
 export function quickMessages(system: string, earlier: ChatMessage[], passages: string, question: string, context: string): ChatMessage[] {
+	return shortRequest(system, earlier, bestLast(passages), question, context);
+}
+
+/** The same about the notes attached to the question: their text takes the place of the passages, and is left as it is. */
+export function quickNoteMessages(system: string, earlier: ChatMessage[], notes: string, question: string, context: string): ChatMessage[] {
+	return shortRequest(system, earlier, notes, question, context);
+}
+
+function shortRequest(system: string, earlier: ChatMessage[], material: string, question: string, context: string): ChatMessage[] {
 	const state = context ? `\n\n[State when this message was sent — ${context}]` : "";
-	return [{ role: "system", content: system }, ...earlier, { role: "user", content: `Passages from my notes:\n\n${bestLast(passages)}\n\nQuestion: ${question.trim()}${state}` }];
+	return [{ role: "system", content: system }, ...earlier, { role: "user", content: `Passages from my notes:\n\n${material}\n\nQuestion: ${question.trim()}${state}` }];
 }
 
 const bare = (text: string) => text.replace(/[\s*`"'_[\]().:-]/g, "").toUpperCase();

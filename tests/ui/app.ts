@@ -212,6 +212,7 @@ export class FakeApp {
 
 	readonly vault = {
 		configDir: ".obsidian",
+		getName: () => "Notes & more",
 		on: this.vaultEvents.on,
 		adapter: {
 			exists: async (p: string) => this.hidden.has(p) || Array.from(this.hidden.keys()).some((k) => k.startsWith(`${p}/`)),

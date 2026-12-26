@@ -5,13 +5,16 @@ import { effectiveContext } from "./openai";
 import { blockIdEdits, linkedTargets, planCitations, plainText, quotable, withPassages, type CitationMode } from "./citations";
 import { foundBlock } from "./found";
 import { buildOutline, outlineBudget, type OutlineSize } from "./outline";
-import { fitsQuickAnswer, keepAliveMs, lastExchange, mayBecomeNotInPassages, quickMessages, quickPaysOff, quickSystemPrompt, readingSpeed, saysNotInPassages } from "./quick";
-import { weakMatch } from "./retrieval";
+import { fitsQuickAnswer, keepAliveMs, lastExchange, mayBecomeNotInPassages, quickMessages, quickNoteMessages, quickPaysOff, quickSystemPrompt, readingSpeed, saysNotInPassages } from "./quick";
+import { folderLinksAsText, folderMentions, folderSentence, inFolders, withoutFolders } from "./folder-scope";
+import { meaningfulTerms, weakMatch } from "./retrieval";
 import { localDate } from "./note-lines";
 import { RISKY_WRITE_CAUTION, mayPassUnseen } from "./note-risks";
 import { ToolError, pathHasWords, toOllamaTools } from "./tools";
 import { INVALID_ARGUMENTS } from "./types";
-import { ATTACHED_OPENING } from "./mentions";
+import { ATTACHED_OPENING, attachedInFull } from "./mentions";
+import { namesOpenFile, namesOpenNote, withoutNoteNames } from "./open-note";
+import { hasReadableText } from "./readable";
 import { safeMarkdown } from "./safe-markdown";
 import type { UndoStack } from "./undo";
 import type {
@@ -149,6 +152,8 @@ function standaloneQuestion(text: string, firstTurn: boolean): boolean {
 	if (t.length < 8 || t.length > 400 || t.includes("\n") || t.startsWith("/")) return false;
 	if (/\[\[[^\]]{1,1000}\]\]|!\[/.test(t)) return false;
 	if (EDIT_REQUEST.test(t)) return false;
+	// About one note, and not one that a search could tell from the others.
+	if (namesOpenNote(t)) return false;
 	if (!firstTurn && POINTS_BACK.test(t)) return false;
 	return /\?\s*$/.test(t) || QUESTION_WORD.test(t);
 }
@@ -162,6 +167,32 @@ function standaloneQuestion(text: string, firstTurn: boolean): boolean {
 export function ownWords(message: string): string {
 	const at = message.indexOf(ATTACHED_OPENING);
 	return at < 0 ? message : message.slice(0, at);
+}
+
+/**
+ * A short message about the note that is open ("What does this note say about the budget?"), which is
+ * then attached to it. Not a request to change something, which the tools do from the note as it is
+ * then, and not a message with a link: the note it is about may be that one.
+ */
+export function asksAboutOpenNote(message: string): boolean {
+	return asksAboutOpen(message, namesOpenNote);
+}
+
+/** The same about a PDF or text file that is open in place of a note ("What is this paper's main result?"). */
+export function asksAboutOpenFile(message: string): boolean {
+	return asksAboutOpen(message, namesOpenFile);
+}
+
+function asksAboutOpen(message: string, names: (text: string) => boolean): boolean {
+	const text = typedWords(message).replace(/"[^"\n]*"|“[^”\n]*”/g, " ").trim();
+	return text.length <= 400 && !text.startsWith("/") && !ownWords(message).includes("[[") && names(text) && !asksForChange(message);
+}
+
+/** A question that the notes attached to it may answer alone: of the kind a quick answer is given to, and about no more than what they say. */
+function asksOfAttached(message: string, firstTurn: boolean): boolean {
+	const question = withoutNoteNames(ownWords(message)).trim();
+	// "About [[Plan]]: what does it cost?" (the right-click menu begins it so) says itself what "it" is.
+	return looksLikeVaultQuestion(question, firstTurn || /^about the note:/i.test(question)) && !asksForChange(message);
 }
 
 /** How a message that asks to be told something begins. Wider than `QUESTION_WORD`: "list", "compare" and "read" ask for an answer too. */
@@ -266,7 +297,7 @@ const ENDS_AS_QUESTION = /\?["”')\]]*$/;
  * not make the turn one in which a change was asked for. Triple quotes are taken from the first to
  * the last, so a `"""` inside the selection cannot end the block early.
  */
-function typedWords(message: string): string {
+export function typedWords(message: string): string {
 	return ownWords(message)
 		.replace(/"""[\s\S]*"""/g, QUOTED_BLOCK)
 		.replace(/(```|~~~)[\s\S]*?(?:\1|$)/g, QUOTED_BLOCK)
@@ -863,9 +894,11 @@ export interface RunOptions {
  */
 export function turnContext(vault: VaultAccess, now: Date, daily: { path: string; exists: boolean } | null = null): string {
 	const active = vault.getActiveNotePath();
+	const file = active ? null : vault.getActiveFilePath();
+	const open = file ? `The user currently has this file open: ${file} (not a note${hasReadableText(file) ? "; read_file reads it" : ""}).` : "No note is currently open in the editor.";
 	return [
 		`Today is ${localDate(now)}.`,
-		active ? `The user currently has this note open: ${active}` : "No note is currently open in the editor.",
+		active ? `The user currently has this note open: ${active}` : open,
 		daily ? `Today's daily note is ${daily.path}${daily.exists ? "" : " (it does not exist yet; create it if the user wants something added to today)"}.` : "",
 	]
 		.filter(Boolean)
@@ -1131,7 +1164,7 @@ export class Agent {
 	): Promise<void> {
 		// A warm-up still reading the prompt: let it finish, then start from what it read. A question
 		// that may get a quick answer does not wait: that is decided once its passages are found.
-		const quickAllowed = this.deps.readSpeed !== undefined && !opts.thorough && (this.deps.getConfig().quickAnswers ?? true) && fitsQuickAnswer(userText);
+		const quickAllowed = this.deps.readSpeed !== undefined && !opts.thorough && (this.deps.getConfig().quickAnswers ?? true) && fitsQuickAnswer(withoutNoteNames(ownWords(userText)));
 		if (this.warming) await (quickAllowed ? this.warmLoaded : this.warming.catch(() => undefined));
 		const readSpeed = this.deps.readSpeed?.();
 		const mayBeQuick = quickAllowed && readSpeed !== undefined;
@@ -1193,7 +1226,18 @@ export class Agent {
 		const frozen = this.frozenSystem(conversation, cfg, tools, conventions, written);
 		const earlier = firstTurn ? [] : lastExchange(conversation.messages);
 		const context = turnContext(vault, now, daily);
-		conversation.messages.push({ role: "user", content: userText, context: [context, frozen.drift].filter(Boolean).join(" ") });
+		// A folder named in the message ("in [[Clients/B/]]") is where this turn's searches look, and nowhere else. One that
+		// is not there is not dropped: a search that finds nothing is right, one of the whole vault is not what was asked.
+		const named = folderMentions(typedWords(userText), vault);
+		const folders = [...named.folders, ...named.missing];
+		const scoped = folders.length > 0;
+		const inside = inFolders(folders);
+		/** A provider of the searches, kept to those folders whatever it returns. */
+		const within = <T extends { path: string }>(find: (query: string, limit: number, folders?: string[]) => Promise<T[]>) =>
+			scoped ? async (query: string, limit: number) => (await find(query, limit, folders)).filter((hit) => inside(hit.path)) : find;
+		/** What a search made for the message looks for: its words, without the folder that says where. */
+		const question = scoped && ownWords(userText) === userText ? withoutFolders(userText) : userText;
+		conversation.messages.push({ role: "user", content: userText, context: [context, frozen.drift, scoped ? folderSentence(folders) : ""].filter(Boolean).join(" ") });
 
 		// Decided here, from the user's own words, before anything is read: nothing a tool returns can change it.
 		const askedAQuestion = asksOnlyAQuestion(userText);
@@ -1202,8 +1246,9 @@ export class Agent {
 		const changedPaths = new Set<string>();
 		const ctx: ToolContext = {
 			vault,
-			search: this.deps.search,
-			searchPassages: this.deps.searchPassages,
+			...(scoped ? { folders } : {}),
+			search: within(this.deps.search),
+			searchPassages: this.deps.searchPassages && within(this.deps.searchPassages),
 			weakMatchBelow: this.deps.weakMatchBelow?.(),
 			absentWords: this.deps.absentWords,
 			maxResultChars: cfg.maxToolResultChars,
@@ -1248,9 +1293,9 @@ export class Agent {
 		let writes = 0;
 		/** Notes the model read this turn, in order, for the sources footer. */
 		const readPaths: string[] = [];
-		// Notes attached to the message (and the passages from notes they link to) were read too.
-		for (const m of userText.matchAll(/^--- (?:Attached note: (.+?\.md)|From (.+?\.md)(?: › .*?)?, which the attached note links to) ---$/gm)) {
-			const path = m[1] ?? m[2];
+		// Notes and files attached to the message (and the passages from notes they link to) were read too.
+		for (const m of userText.matchAll(/^--- (?:Attached note: (.+?\.md)|From (.+?\.md)(?: › .*?)?, which the attached note links to|Attached file: (.+?)) ---$/gm)) {
+			const path = m[1] ?? m[2] ?? (hasReadableText(m[3]) ? vault.resolveFile(m[3]) : null);
 			if (path && !readPaths.includes(path)) readPaths.push(path);
 		}
 		/** Notes grep_vault matched this turn; an answer given straight from a grep cites these. */
@@ -1304,14 +1349,17 @@ export class Agent {
 			// the passages are often all the user wanted.
 			if (found) callbacks.onFound?.(found);
 		};
+		/** A reply as the chat shows it: a folder in link brackets, which the model takes over from the question, is no link. */
+		const readyToShow = (reply: string) => safeMarkdown(linkifyNotePaths(folderLinksAsText(reply, (path) => vault.folderAt(path) !== null), vault));
 		let handed = false;
 		/** The short request of a quick answer, until it was made. */
 		let quick: { messages: ChatMessage[]; systemChars: number } | null = null;
 		// A question about the tasks still open is answered by every unchecked box, not by the best
 		// few passages: make the exhaustive search, in the notes the question names when it names any.
-		if (!opts.thorough && (cfg.preSearch ?? true) && toolByName.has("grep_vault") && asksForOpenTasks(userText, firstTurn)) {
-			const name = nameInPaths(userText, this.deps.vault.listNotes().map((n) => n.path));
-			const call: ToolCall = { function: { name: "grep_vault", arguments: { pattern: OPEN_TASK_PATTERN, regex: true, ...(name ? { path_contains: name } : {}), limit: 200 } } };
+		if (!opts.thorough && (cfg.preSearch ?? true) && toolByName.has("grep_vault") && asksForOpenTasks(question, firstTurn)) {
+			const paths = this.deps.vault.listNotes().map((n) => n.path);
+			const name = nameInPaths(question, scoped ? paths.filter(inside) : paths);
+			const call: ToolCall = { function: { name: "grep_vault", arguments: { pattern: OPEN_TASK_PATTERN, regex: true, ...(folders.length === 1 ? { folder: folders[0] } : {}), ...(name ? { path_contains: name } : {}), limit: 200 } } };
 			const { result, ok } = await this.executeTool(call, toolByName, ctx, cfg.maxToolResultChars);
 			if (signal?.aborted) return;
 			// The count line, wherever it is: grep_vault puts a remark before it when a line was too long to search whole or the search ran out of time.
@@ -1323,11 +1371,11 @@ export class Agent {
 		}
 		// A question about the notes: make the search the model would make, and hand it the result
 		// as if it had asked. Only when it found passages; otherwise the model starts as usual.
-		if (!handed && !opts.thorough && (cfg.preSearch ?? true) && this.deps.searchPassages && toolByName.has("search_passages") && looksLikeVaultQuestion(userText, firstTurn) && !(toolByName.has("lecture_transcript") && LECTURE_QUESTION.test(userText))) {
-			const call: ToolCall = { function: { name: "search_passages", arguments: { query: userText.trim(), limit: preSearchLimit(cfg.preSearchPassages) } } };
+		if (!handed && !opts.thorough && (cfg.preSearch ?? true) && ctx.searchPassages && toolByName.has("search_passages") && looksLikeVaultQuestion(question, firstTurn) && !(toolByName.has("lecture_transcript") && LECTURE_QUESTION.test(question)) && (!scoped || meaningfulTerms(question).length > 0)) {
+			const call: ToolCall = { function: { name: "search_passages", arguments: { query: question.trim(), limit: preSearchLimit(cfg.preSearchPassages) } } };
 			// The tool makes the search; what it was given is kept, for the cards the chat shows.
 			let passages: Passage[] = [];
-			const provider = this.deps.searchPassages;
+			const provider = ctx.searchPassages;
 			const searching: ToolContext = { ...ctx, searchPassages: async (q, limit) => (passages = await provider(q, limit)) };
 			const { result, ok } = await this.executeTool(call, toolByName, searching, cfg.maxToolResultChars);
 			if (signal?.aborted) return;
@@ -1338,14 +1386,21 @@ export class Agent {
 				// passages for any message ("What can you do?"), and the tool has just told the model
 				// that none of these is close. The model still gets them; the chat does not show them
 				// under "Found in your notes".
-				const far = weakMatch(passages, ctx.weakMatchBelow, userText);
-				handOver(call, result, far ? null : foundBlock(passages.slice(0, Number(given[1])), userText.trim()));
+				const far = weakMatch(passages, ctx.weakMatchBelow, question);
+				handOver(call, result, far ? null : foundBlock(passages.slice(0, Number(given[1])), question.trim()));
 				notePassages(result);
 				if (mayBeQuick && !far) {
 					const prompt = quickSystemPrompt({ language: cfg.answerLanguage ?? "", extra: cfg.extraSystemPrompt, conventions });
 					quick = { messages: quickMessages(prompt, earlier, result, userText, context), systemChars: prompt.length };
 				}
 			}
+		}
+		// The notes attached to a question are what a search would have to find: they take its place in the short request.
+		// (What was said in a lecture is in its transcript, not in the note. "What does the note say" asks the note.)
+		const attached = !handed && mayBeQuick && (cfg.preSearch ?? true) && asksOfAttached(userText, firstTurn) ? attachedInFull(userText, vault) : null;
+		if (attached !== null && !(toolByName.has("lecture_transcript") && LECTURE_QUESTION.test(withoutNoteNames(ownWords(userText)).replace(/\bthe note says?\b/gi, "")))) {
+			const prompt = quickSystemPrompt({ language: cfg.answerLanguage ?? "", extra: cfg.extraSystemPrompt, conventions });
+			quick = { messages: quickNoteMessages(prompt, earlier, attached, ownWords(userText), context), systemChars: prompt.length };
 		}
 		if (quick) {
 			const tokens = (chars: number) => chars / this.charsPerToken;
@@ -1490,7 +1545,7 @@ export class Agent {
 			if (response.doneReason === "length" && !assistant.tool_calls?.length && assistant.content.trim()) assistant.content = `${assistant.content.trimEnd()}\n\n${CUT_OFF_NOTE}`;
 			if (response.doneReason === "broken" && !assistant.tool_calls?.length) assistant.content = `${assistant.content.trimEnd()}\n\n${BROKEN_NOTE}`;
 			// Nothing in a reply may make the chat fetch from the network when it is drawn (see safe-markdown.ts).
-			if (assistant.content) assistant.content = safeMarkdown(linkifyNotePaths(assistant.content, vault));
+			if (assistant.content) assistant.content = readyToShow(assistant.content);
 
 			const calls = assistant.tool_calls ?? [];
 			// A reply with no tool call either ends the turn or is sent back to the model with a line
@@ -1503,8 +1558,9 @@ export class Agent {
 						emptyNudges++;
 						nudge = "Your reply was empty. Answer now with what you have found so far; if a step is still missing, do it.";
 					}
-				} else if (groundingNudges < 1 && toolsUsed === 0 && !conversation.messages.some((m) => m.role === "tool") && claimsUnmadeSearch(assistant.content) && !looksLikePermissionQuestion(assistant.content)) {
-					// "I found this by searching…" when nothing was searched: send it back once. (A reply that
+				} else if (groundingNudges < 1 && toolsUsed === 0 && !conversation.messages.some((m) => m.role === "tool") && claimsUnmadeSearch(assistant.content) && (readPaths.length === 0 || /\bsearch/i.test(assistant.content)) && !looksLikePermissionQuestion(assistant.content)) {
+					// "I found this by searching…" when nothing was searched: send it back once. (Of a note attached
+					// to the message the model may well say that it read it. A reply that
 					// stops to ask "shall I proceed?" is answered below, and has to use the tools then.)
 					groundingNudges++;
 					nudge = UNMADE_SEARCH_NUDGE;
@@ -1699,7 +1755,7 @@ export class Agent {
 		delete message.tool_calls;
 		// Never end a turn on nothing: say where things stand.
 		if (!message.content.trim()) message.content = `I stopped before finishing${failure}${writes ? `; ${writes} change${writes === 1 ? " was" : "s were"} made this turn` : ""}. Ask me to continue and I will pick up from here.`;
-		else message.content = safeMarkdown(linkifyNotePaths([message.content.trimEnd(), unfinished].filter(Boolean).join("\n\n"), vault));
+		else message.content = readyToShow([message.content.trimEnd(), unfinished].filter(Boolean).join("\n\n"));
 		conversation.messages.push(message);
 		callbacks.onAssistantDone?.(message);
 	}
@@ -1715,7 +1771,8 @@ export class Agent {
 		if (/\[\[[^\]]{0,1000}#\^/.test(answer)) return answer;
 		const cited = linkedTargets(answer)
 			.map((t) => vault.resolve(t))
-			.filter((p): p is string => p !== null && grounded.includes(p));
+			// (Only notes: a mark is written into the paragraph it is for, and a PDF or a text file has none.)
+			.filter((p): p is string => p !== null && /\.md$/i.test(p) && grounded.includes(p));
 		const paths = Array.from(new Set(cited)).slice(0, 4);
 		if (paths.length === 0) return answer;
 		const contents = new Map<string, string>();

@@ -1,5 +1,6 @@
 import { chunkMarkdown } from "./chunker";
 import { linkedNotes } from "./linked-notes";
+import { EMPTY_PAGE, hasNoText, hasReadableText } from "./readable";
 import { hasTerm, lexQueryTerms, lexTokens } from "./retrieval";
 import type { NoteInfo, VaultAccess } from "./types";
 
@@ -23,13 +24,37 @@ const LINK = /\[\[([^\]|#]{1,500})(?:[#|][^\]]{0,500})?\]\]/g;
  * `ownWords` in agent.ts).
  */
 export const ATTACHED_OPENING = "\n\n(The user attached";
+const ATTACHED_NOTES = /^\n\n\(The user attached the following (?:notes?|files?|notes and files) to this message\./;
+/** What stands at the end of an attached note that was too long to attach whole. */
+const CUT = "\n[… truncated; use read_note with an offset for the rest]";
+/** The same of a file. Its reader stopped there, so how long the file is was never counted. */
+const fileCut = (at: number) => `\n[… truncated; use read_file with offset ${at} for the rest]`;
+const WAS_CUT = /\n\[… truncated; use read_(?:note|file) with /;
 
-/** Wikilinks in the user's text that resolve to notes, deduplicated, in order of appearance. */
+const isNote = (path: string) => /\.md$/i.test(path);
+
+/** Reads the text of the files that are no notes. */
+export interface AttachmentReader {
+	/** The text of a PDF or text file, or its beginning: at least `enough` characters where there are more. */
+	text(path: string, enough: number): Promise<string>;
+	/** Whether the read_image tool is there to read scanned pages. */
+	seesPages: boolean;
+}
+
+/** What a link in a message leads to: a note, or a file with text in it. ("[[Clients/B/]]" is a folder, see folder-scope.ts, also where a note Clients/B.md stands beside it. A picture has no text to attach.) */
+function linkedText(link: string, vault: VaultAccess): string | null {
+	if (link.endsWith("/")) return null;
+	const file = hasReadableText(link) ? vault.resolveFile(link) : null;
+	const path = file && hasReadableText(file) ? file : vault.resolve(link);
+	return path && (isNote(path) || hasReadableText(path)) ? path : null;
+}
+
+/** Wikilinks in the user's text that lead to notes, or to files with text in them, deduplicated, in order of appearance. */
 export function findMentions(text: string, vault: VaultAccess): Mention[] {
 	const out: Mention[] = [];
 	const seen = new Set<string>();
 	for (const m of text.matchAll(LINK)) {
-		const path = vault.resolve(m[1].trim());
+		const path = linkedText(m[1].trim(), vault);
 		if (!path || seen.has(path)) continue;
 		seen.add(path);
 		out.push({ raw: m[0], path });
@@ -37,30 +62,91 @@ export function findMentions(text: string, vault: VaultAccess): Mention[] {
 	return out;
 }
 
+/** Whether notes or files were attached to a message. */
+export function hasAttachedNotes(message: string): boolean {
+	const at = message.indexOf(ATTACHED_OPENING);
+	return at >= 0 && ATTACHED_NOTES.test(message.slice(at, at + 200));
+}
+
+/**
+ * The text of the notes and files attached to a message, or null when none is attached or something the
+ * message names is not there in full: a note that was cut or left out for its length, a link to a note
+ * that does not exist, a picture, a scanned page. Then the text alone may not hold the answer.
+ */
+export function attachedInFull(message: string, vault: VaultAccess): string | null {
+	if (!hasAttachedNotes(message)) return null;
+	const end = message.indexOf(ATTACHED_OPENING);
+	const text = /\n\n(--- Attached (?:note|file): [\s\S]*)$/.exec(message.slice(end))?.[1];
+	if (!text || WAS_CUT.test(text) || text.includes(ATTACHED_OPENING) || text.includes(NOT_READ) || (text.includes("--- Attached file: ") && EMPTY_PAGE.test(text))) return null;
+	const links = Array.from(message.slice(0, end).matchAll(LINK), (m) => linkedText(m[1].trim(), vault));
+	return links.every((path) => path !== null && text.includes(`--- Attached ${isNote(path) ? "note" : "file"}: ${path} ---\n`)) ? text : null;
+}
+
+const NOT_READ = "--- File without its text: ";
+
+export interface Attached {
+	message: string;
+	/** The notes and files whose text is in the message. */
+	attached: string[];
+	/** The files that are only named in it: no text could be read from them. */
+	unread: string[];
+}
+
 /**
  * Appends the contents of mentioned notes to the message so the model has them without a
- * tool call. `maxTotalChars` bounds the whole attachment block.
+ * tool call. `maxTotalChars` bounds the whole attachment block. `also` is a note or file the text means
+ * without a link to it ("this note"). PDFs and text files are attached when there is a `reader` for them.
  */
-export async function attachMentions(text: string, vault: VaultAccess, maxTotalChars: number): Promise<{ message: string; attached: string[] }> {
-	const mentions = findMentions(text, vault);
-	if (mentions.length === 0) return { message: text, attached: [] };
+export async function attachMentions(text: string, vault: VaultAccess, maxTotalChars: number, also?: string | null, reader?: AttachmentReader): Promise<Attached> {
+	const mentions = findMentions(text, vault).filter((m) => reader !== undefined || isNote(m.path));
+	if (also && (isNote(also) ? vault.exists(also) : reader !== undefined && vault.resolveFile(also) === also) && !mentions.some((m) => m.path === also)) mentions.push({ raw: "", path: also });
+	if (mentions.length === 0) return { message: text, attached: [], unread: [] };
 	let budget = maxTotalChars;
 	const parts: string[] = [];
 	const attached: string[] = [];
+	const unread: string[] = [];
 	for (const m of mentions) {
 		if (budget <= 200) break;
+		if (reader && !isNote(m.path)) {
+			let content = "";
+			const pdf = /\.pdf$/i.test(m.path);
+			let why = pdf ? "It has no text that can be taken out (it may be a scan)." : "It is empty.";
+			try {
+				content = await reader.text(m.path, budget);
+			} catch (err) {
+				why = `It could not be read: ${err instanceof Error ? err.message : String(err)}`;
+			}
+			if (hasNoText(content)) {
+				parts.push(`${NOT_READ}${m.path} ---\n${why}${reader.seesPages && pdf ? " read_image reads its pages (path, page)." : ""}`);
+				unread.push(m.path);
+				continue;
+			}
+			const body = content.length > budget ? content.slice(0, budget) + fileCut(budget) : content;
+			budget -= body.length;
+			parts.push(`--- Attached file: ${m.path} ---\n${body}`);
+			attached.push(m.path);
+			continue;
+		}
 		const content = await vault.read(m.path);
-		const body = content.length > budget ? content.slice(0, budget) + "\n[… truncated; use read_note with an offset for the rest]" : content;
+		const body = content.length > budget ? content.slice(0, budget) + CUT : content;
 		budget -= body.length;
 		parts.push(`--- Attached note: ${m.path} ---\n${body}`);
 		attached.push(m.path);
 	}
 	// What the question asks for and the attached notes do not say is often one link away ("the
-	// net is described in [[NNUE Training]]"): bring those passages along.
-	const linked = await linkedPassages(text, attached, vault, Math.min(budget, LINKED_BUDGET));
+	// net is described in [[NNUE Training]]"): bring those passages along. Not for the open note: what
+	// "this note" says is asked of it alone, and another note's budget would stand beside its own.
+	const named = attached.filter((path) => isNote(path) && mentions.some((m) => m.raw && m.path === path));
+	const linked = await linkedPassages(text, named, vault, Math.min(budget, LINKED_BUDGET));
 	for (const p of linked) parts.push(`--- From ${p.path}${p.crumb ? ` › ${p.crumb}` : ""}, which the attached note links to ---\n${p.text}`);
-	const message = `${text}${ATTACHED_OPENING} the following note${attached.length === 1 ? "" : "s"} to this message. They are already read; do not read them again. If they do not fully answer the question, find the rest in the vault with search_passages or by following their wikilinks before saying it is not recorded.)\n\n${parts.join("\n\n")}`;
-	return { message, attached };
+	if (parts.length === 0) return { message: text, attached, unread };
+	const notes = attached.filter(isNote).length;
+	const files = attached.length - notes + unread.length;
+	const what = notes && files ? "notes and files" : `${files ? "file" : "note"}${notes + files === 1 ? "" : "s"}`;
+	// (Of what could not be read, it cannot be said that it is read.)
+	if (attached.length === 0) return { message: `${text}${ATTACHED_OPENING} the following ${what} to this message.)\n\n${parts.join("\n\n")}`, attached, unread };
+	const message = `${text}${ATTACHED_OPENING} the following ${what} to this message. They are already read; do not read them again. If they do not fully answer the question, find the rest in the vault with search_passages or by following their wikilinks before saying it is not recorded.)\n\n${parts.join("\n\n")}`;
+	return { message, attached, unread };
 }
 
 /** Characters of passages from linked notes that may ride along with attached notes. */
@@ -380,7 +466,7 @@ const commandNames = (model: "chat" | "embedding" | null) =>
 export const HELP_TEXT = [
 	"**What I can do:** answer questions from your notes (with citations), compile topics into new notes, reformat, edit, move or delete notes and attachments, and clean up across many notes in one go. Every write is shown as a diff for approval and can be undone.",
 	"",
-	"**Mentions:** type `@` to pick a note; it is attached to your message as `[[Note]]` so I read it without a tool call.",
+	"**Mentions:** type `@` to pick a note; it is attached to your message as `[[Note]]` so I read it without a tool call; PDFs and text files are in the list too. A question about \"this note\" gets the open note attached. Pick a folder instead, and I search only there for that message.",
 	"",
 	"**Commands:** type `/` to pick one. A mistyped one is answered here, not sent to the model.",
 	"",
