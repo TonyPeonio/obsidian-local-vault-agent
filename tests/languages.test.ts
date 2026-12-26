@@ -214,8 +214,8 @@ describe("what else counts words", () => {
 		expect(await tool.execute({ query: "自行车要花多少钱？" }, ctx)).toMatch(/自行车改造.*103/s);
 	});
 
-	it("the nightly job, which takes signs one by one, is given whole words as before", () => {
-		expect(tellingWords("The gantry e-mail of แบตเตอรี่")).toEqual(["gantry", "e-mail", "mail", "แบตเตอร"]);
+	it("the nightly job, which takes signs one by one, is given whole words", () => {
+		expect(tellingWords("The gantry e-mail of แบตเตอรี่")).toEqual(["gantry", "e-mail", "mail", "แบตเตอรี่"]);
 	});
 });
 
