@@ -149,7 +149,7 @@ describe("the checklist without a server", () => {
 
 	it("tells them that the server there has to listen to the network, with the page that says how", () => {
 		for (const more of [{ mobile: true }, { remote: true }]) {
-			expect(down(more).detail).toContain("set OLLAMA_HOST=0.0.0.0 there");
+			expect(down(more).detail).toContain("set OLLAMA_HOST=0.0.0.0 and start");
 			expect(down(more).alt).toEqual({ kind: "network" });
 			// Another server has no such variable.
 			expect(down({ ...more, provider: "openai" }).detail).toContain("has to accept requests from the network");

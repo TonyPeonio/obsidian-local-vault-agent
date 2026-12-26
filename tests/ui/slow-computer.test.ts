@@ -30,6 +30,7 @@ describe("how long the first answers take", () => {
 
 	it.each([
 		["with a graphics card", RTX, null],
+		["with a small one, which was never measured", "ANGLE (NVIDIA, NVIDIA GeForce GTX 1650 (0x00001F82) Direct3D11 vs_5_0 ps_5_0, D3D11)", null],
 		["whose speed was measured and is not that slow", INTEL, 170],
 	])("is not said on a computer %s", async (_what, renderer, tokensPerSecond) => {
 		const p = await startPlugin({ notes });

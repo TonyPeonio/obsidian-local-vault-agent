@@ -46,6 +46,8 @@ npm run e2e:obsidian  # end-to-end tests in a real Obsidian; opens an Obsidian w
 | `tests/*-exact.test.ts` (`agent`, `gardener`, `index`, `quiz-and-quick`, `search`, `servers`) | The same for the large parts, as rules a person would notice when they break. |
 | `tests/never-hangs.test.ts` | Every exported function is given long awkward texts, in each of its first three places (as a text, a list, a note, or a vault with such a note), and four times as long ones when it took its time: what grows with the square of the text is seen. A new function is tried without a test of its own. Not tried: one that takes a report, a menu or a page (some 15 of 100), and one that is not exported but through those that call it. |
 | `tests/rules-source.test.ts` | Rules of the project, read from the code itself: where requests are made, where notes are written (through Obsidian, an editor or the file system), nothing of Node, no unused text or style. They look for the names of functions: they find what someone writes by habit, not what someone hides. |
+| `tests/diff-parts.test.ts`, `tests/ui/parts.test.ts` | A change of which only some parts are taken (`src/diff-parts.ts`): what is written, undone and told to the model is what was ticked. |
+| `tests/note-risks.test.ts` | What the diff warns of: every way in `tests/attacks.ts` to load or run something from a note is named, and an ordinary change is not. |
 | `tests/rules-docs.test.ts` | The documents and the version numbers against the code. |
 
 **A change to the interface** gets a test in `tests/ui`. `startPlugin` (in `tests/ui/app.ts`) starts the

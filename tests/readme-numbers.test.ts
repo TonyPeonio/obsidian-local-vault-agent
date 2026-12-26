@@ -110,7 +110,7 @@ describe("the wait without a graphics card", () => {
 		expect(t("set.warmUp.desc")).toContain(minutes);
 		expect(t("slow.ready")).toContain(minutes);
 		expect(t("slow.ready")).toContain(seconds);
-		for (const file of ["docs/settings.md", "docs/models.md"]) expect(readFileSync(file, "utf8").replace(/\s+/g, " "), file).toContain(minutes);
+		for (const file of ["docs/settings.md", "docs/models.md", "README.md"]) expect(readFileSync(file, "utf8").replace(/\s+/g, " "), file).toContain(minutes);
 		expect(readFileSync("docs/guide.md", "utf8").replace(/\s+/g, " ")).toContain(`took ${Math.round(quickLeast)} to ${Math.round(quickMost)} seconds instead of ${Math.round(wholeLeast)} to ${Math.round(wholeMost)}`);
 	});
 });

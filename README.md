@@ -56,8 +56,8 @@ time. On a phone or tablet the plugin needs a model server on a computer in your
 - **Read pictures and PDFs** in your notes, and work through your daily notes at night, for you to
   review in the morning.
 
-Every change is shown first unless you turn that off, stays in a history, and can be undone later,
-even after you have edited the note further:
+Every change is shown first unless you turn that off, and you can leave parts of it out. It stays in a
+history, and can be undone later, even after you have edited the note further:
 
 ![A diff that waits for approval: one line of a daily note gets a link](https://raw.githubusercontent.com/TonyPeonio/obsidian-local-vault-agent/main/docs/images/diff.png)
 

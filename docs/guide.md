@@ -92,12 +92,14 @@ empty everything under a heading), `replace_note`, `move_note` (links are update
 `list_lectures` and `lecture_transcript` when Lecture Companion is installed, `read_image` when a
 vision model is available. It calls
 them in a loop until the task is done, then reports. Every write opens an approval dialog with a
-line diff before touching the vault (Enter approves, Esc rejects; *Approve all in this chat* asks once more before it is granted, and the chat shows a bar with *Turn off* for as long as it is on).
+line diff before touching the vault (Enter approves, unless there is a warning over the diff; Esc rejects; *Approve all in this chat* asks once more before it is granted, and the chat shows a bar with *Turn off* for as long as it is on).
 When a change to a note has several parts, each has a box, and all of them are ticked: untick the
 one you do not want, and that place in the note stays as it is. The button then says how much is
 written (*Approve 6 of 7*). A part is a block of changed lines that stand together, so two changes
 in lines next to each other are taken or left as one. The box above the diff ticks or unticks all
-parts at once. The model is told which parts you left out, and not to make them again; the change
+parts at once. A paragraph that was moved is two parts, one that takes it out and one that puts it in:
+when only one of them is ticked, the dialog says that the text would be lost or stand there twice.
+The model is told which parts you left out, and not to make them again; the change
 history and **Undo** hold what was really written. A new note, a move, a deletion, an undo, the
 block ids for links, and the changes that the vault check and the scheduled jobs suggest are still
 taken or refused as a whole.
@@ -106,7 +108,8 @@ itself: a picture, frame or style from another computer, which would be asked fo
 is shown; a block that another plugin runs (`dataviewjs`, `js-engine` and any other language that
 is not only coloured); a query that can draw pictures, whose addresses can be made of your notes'
 names; Dataview's inline `$=`; Templater's `<% … %>`. Only what is *new* is named, and nothing is
-forbidden. Such a change is shown even when all others are approved without asking (unless the
+forbidden. A click on one of them leads to its line in the diff, and Enter alone does not approve such
+a change: press the button, or go to it with Tab. Such a change is shown even when all others are approved without asking (unless the
 address is one you typed yourself), and for such a text *Insert at cursor* under an answer shows a
 diff too.
 
@@ -697,7 +700,7 @@ stay English until they are.
 ## Accessibility and mobile
 
 - **Keyboard.** Everything in the chat is reachable with Tab and has a visible focus ring. In the
-  diff dialog Enter approves, Esc rejects, Ctrl/Cmd+Shift+A asks about approving all in this chat, and the diff itself is
+  diff dialog Enter approves (with a warning over the diff only once *Approve* has the focus), Esc rejects, Ctrl/Cmd+Shift+A asks about approving all in this chat, and the diff itself is
   focusable and scrolls with the arrow keys. The boxes for the parts of a change are reached with
   Tab and Shift+Tab, Space unticks one, and Enter approves from there what is ticked. `@` and `/` open pickers driven by the arrow keys
   and Enter.

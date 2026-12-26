@@ -47,6 +47,8 @@ without an approved diff, and an excluded folder is never read.
 - What does something by itself in a note (a picture from elsewhere, a block a plugin runs) is not forbidden there, but
   named over the diff: `newRisks` in `src/note-risks.ts`. Where changes are written without a dialog ("approve all"),
   `mayPassUnseen` is asked first (`rules-source` counts both).
+- A request for approval that has `onParts` lets the user leave parts of the change out. Pass it only where what is written
+  afterwards is the text handed to `onParts`, not the text that was asked for (`ui/parts`).
 - Requests only to the user's server, and only from `src/main.ts` and `src/ollama.ts`. `rules-source` sees who makes one,
   not where it goes: that is yours to check.
 - Nothing is drawn as HTML; markdown only through `forDrawing` (`rules-source`, `safe-markdown`, `ui/drawn-page`).

@@ -141,7 +141,7 @@ describe("the words of the interface", () => {
 		expect(counted(WORDS_IN_PLACE)).toEqual({
 			"src/feature-modals.ts": 15,
 			"src/help-modals.ts": 2,
-			"src/main.ts": 24,
+			"src/main.ts": 23,
 			"src/prompt-modals.ts": 19,
 			"src/settings-tab.ts": 3,
 			"src/view.ts": 18,

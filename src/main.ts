@@ -61,7 +61,7 @@ import { buildReport, chatTranscript, reportTitle, surveyUrl, withoutModelText, 
 import { SAMPLE_FOLDER, sampleNotes } from "./sample";
 import { findServers, type FoundServer } from "./find-servers";
 import { describeMachine, guessMachine, isThisComputer, littleMemory, readRenderer, type MachineGuess } from "./hardware";
-import { ASSUMED_SLOW_READING, firstReadingTakesMinutes, learnReadSpeed } from "./quick";
+import { ASSUMED_SLOW_READING, ASSUMED_SMALL_CARD_READING, firstReadingTakesMinutes, learnReadSpeed } from "./quick";
 import { bestInstalled, checksServerAtStartup, evaluateSetup, isEmbedding, serverProblem, type MachineTier } from "./setup";
 import { starters, type Starter } from "./starters";
 import { editSelectionPrompt, processDailyNotesPrompt, reformatPrompt, summarizePrompt } from "./prompts";
@@ -1719,13 +1719,14 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		return !Platform.isMobile && isThisComputer(url) ? `${url} ${describeMachine(this.machine())}`.trim() : url;
 	}
 
-	/** Tokens a second the chat model reads: measured, or assumed for a computer known to have no graphics card of its own. Undefined when nothing is known. */
+	/** Tokens a second the chat model reads: measured, or assumed for a computer known to have no graphics card of its own, or a small one. Undefined when nothing is known. */
 	private readSpeed(): number | undefined {
 		const known = this.settings.readSpeed;
 		if (known && sameModel(known.model, this.settings.model) && known.where === this.whereModelRuns()) return known.tokensPerSecond;
 		if (Platform.isMobile || !isThisComputer(this.client.baseUrl)) return undefined;
 		const machine = this.machine();
-		return machine.known && machine.tier === "cpu" ? ASSUMED_SLOW_READING : undefined;
+		if (!machine.known || machine.tier !== "cpu") return undefined;
+		return machine.gpu.kind === "integrated" || machine.gpu.kind === "none" ? ASSUMED_SLOW_READING : ASSUMED_SMALL_CARD_READING;
 	}
 
 	/** Whether what the whole assistant answers takes several minutes here until its first word, the first time. */

@@ -32,6 +32,9 @@ const FIRST_READING_TOKENS = 11_266;
  */
 export const ASSUMED_SLOW_READING = 40;
 
+/** The same for a small graphics card, or a Mac with little memory: slow, but it is not the processor that reads. A guess, not measured. */
+export const ASSUMED_SMALL_CARD_READING = 150;
+
 /** From this many seconds before the first word on, it is said before a person starts, not only while they wait. */
 const LONG_WAIT_SECONDS = 180;
 
