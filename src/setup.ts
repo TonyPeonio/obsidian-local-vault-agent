@@ -160,6 +160,8 @@ export interface SetupInput {
 	chatModel: string;
 	embeddingModel: string;
 	semanticSearch: boolean;
+	/** Semantic search is switched on, and this device does without the index (see this-device.ts): `semanticSearch` is false then. */
+	notHere?: boolean;
 	index: { indexedFiles: number; building: boolean; pending: number; lastError?: string | null; leftOut?: unknown[]; /** Made with another embedding model than the one chosen: not used until it is made again. */ outdated?: boolean };
 	notes: number;
 	tier: MachineTier;
@@ -223,14 +225,14 @@ function evaluateBasics(i: SetupInput): SetupStep[] {
 		steps.push({ id: "chat", state: "missing", detail: `${recommended} is recommended for this machine. You already have ${best.name}, which can call tools; the plugin was not measured with it.`, fix: pull, alt: { kind: "use", model: best.name, role: "chat" } });
 	} else steps.push({ id: "chat", state: "missing", detail: pullable ? `No chat model is installed yet. ${recommended} is recommended for this machine.` : "The server lists no chat model. Load one in it, then check again.", fix: pullable ? pull : { kind: "settings" } });
 
-	if (!i.semanticSearch) steps.push({ id: "embed", state: "warn", detail: "Semantic search is off; keyword search only.", fix: { kind: "settings" } });
+	if (!i.semanticSearch) steps.push({ id: "embed", state: "warn", detail: i.notHere ? t("setup.index.notHere") : "Semantic search is off; keyword search only.", fix: { kind: "settings" } });
 	else if (i.models.some((m) => sameModel(m.name, i.embeddingModel))) steps.push({ id: "embed", state: "ok", detail: `${i.embeddingModel} is installed.` });
 	else {
 		const other = i.models.find(isEmbedding);
 		steps.push({ id: "embed", state: "missing", detail: `${i.embeddingModel} is not installed; search falls back to keywords.`, fix: pullable ? { kind: "pull", model: i.embeddingModel || RECOMMENDED_EMBED, role: "embed" } : other ? { kind: "use", model: other.name, role: "embed" } : { kind: "settings" } });
 	}
 
-	if (!i.semanticSearch) steps.push({ id: "index", state: "warn", detail: "No index without semantic search." });
+	if (!i.semanticSearch) steps.push({ id: "index", state: "warn", detail: i.notHere ? t("setup.index.notHere") : "No index without semantic search." });
 	else if (i.index.lastError) steps.push({ id: "index", state: "missing", detail: `Index error: ${i.index.lastError}`, fix: { kind: "index" } });
 	else if (i.index.building) steps.push({ id: "index", state: "warn", detail: `Indexing… ${i.index.indexedFiles} of ${i.index.indexedFiles + i.index.pending} notes.` });
 	else if (i.index.outdated && i.index.indexedFiles > 0) steps.push({ id: "index", state: "missing", detail: "Your notes were indexed with another embedding model. Until they are indexed again they are found by their words only.", fix: { kind: "index" } });

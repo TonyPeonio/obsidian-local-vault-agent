@@ -317,6 +317,16 @@ export class SemanticIndex {
 	private abort: AbortController | null = null;
 	private dirty = false;
 	private dirtyShards = new Set<number>();
+	/**
+	 * What is saved has been read (or there is nothing saved, or it is broken). It is read when the
+	 * index is first needed, not at every start: it can be hundreds of megabytes. Until then nothing
+	 * is embedded and nothing is written, or the vault would be embedded again and the first notes of
+	 * that written over a good index.
+	 */
+	private loaded = false;
+	private loading: Promise<void> | null = null;
+	/** A comparison with the vault was asked for when the file could not be read: it is made as soon as it can. */
+	private compareLater = false;
 	private lastFlush = Date.now();
 	/** Model, dimensions and shard count of the manifest on disk, so an unchanged one is not written again. */
 	private manifestKey = "";
@@ -439,13 +449,17 @@ export class SemanticIndex {
 		this.refused.set(path, now);
 		// A note with an earlier text in the index is saved with that, and is tried again for its time.
 		if (this.files.has(path) || (before && before.reason === now.reason && sameVersion(before, now.mtime, now.size))) return;
-		this.dirty = true;
 		this.dirtyShards.add(shardOf(path));
+		// Before the first note is embedded there is nothing to save, and the index of another model may still be on the disk.
+		if (this.files.size === 0) return;
+		this.dirty = true;
 		this.scheduleSave();
 	}
 
 	private adopt(files: Record<string, StoredFile>): void {
 		for (const [path, f] of Object.entries(files)) {
+			// Renamed to this name while the index was being read: that is the newer one.
+			if (this.files.has(path)) continue;
 			if (typeof f.leftOut === "string") {
 				this.refused.set(path, { mtime: f.mtime, ...(typeof f.size === "number" ? { size: f.size } : {}), reason: f.leftOut });
 				continue;
@@ -460,10 +474,28 @@ export class SemanticIndex {
 		}
 	}
 
-	async load(): Promise<void> {
+	/** Reads what is saved, once. `syncAll` does it by itself when it has not been done. */
+	load(): Promise<void> {
+		if (this.loaded) return Promise.resolve();
+		this.loading ??= this.readSaved().finally(() => (this.loading = null));
+		return this.loading;
+	}
+
+	private async readSaved(): Promise<void> {
+		let loaded: IndexData | IndexManifest | null = null;
 		try {
-			const loaded = await this.store.load();
-			if (loaded && loaded.model === this.opts.getModel()) {
+			loaded = await this.store.load();
+		} catch (err) {
+			this.lastError = `Could not load index: ${(err as Error).message}`;
+			// Text that is no JSON is no index, and is made anew. A file that is only held by another
+			// program (a sync, a virus scanner) is left as it is, and read again the next time.
+			if (!(err instanceof SyntaxError)) return this.emit();
+		}
+		// The model set now, which may be another one than when the plugin was started. An index of
+		// yet another model is not taken over below, and stays on the disk until a note is embedded.
+		this.model = this.opts.getModel();
+		try {
+			if (loaded && loaded.model === this.model) {
 				this.files.clear();
 				this.refused.clear();
 				this.totalChunks = 0;
@@ -506,7 +538,9 @@ export class SemanticIndex {
 		} catch (err) {
 			this.lastError = `Could not load index: ${(err as Error).message}`;
 		}
-		this.emit();
+		this.loaded = true;
+		// Nothing was saved: there is nothing new to tell.
+		if (loaded || this.lastError) this.emit();
 	}
 
 	status(): IndexStatus {
@@ -569,6 +603,15 @@ export class SemanticIndex {
 	 */
 	async syncAll(force = false): Promise<void> {
 		if (!this.opts.isEnabled()) return;
+		if (!this.loaded) {
+			await this.load();
+			// Switched off while it was read.
+			if (!this.opts.isEnabled()) return;
+			// A rebuild needs nothing of what could not be read.
+			if (force) this.loaded = true;
+			this.compareLater = !this.loaded;
+			if (this.compareLater) return;
+		}
 		if (force || this.model !== this.opts.getModel()) this.clear();
 		const live = new Set<string>();
 		let sized = false;
@@ -985,11 +1028,17 @@ export class SemanticIndex {
 
 	/** Resolves when no note is being indexed. For scripts and tests (the benchmark waits for a planted note as a user's next question waits out the pause); the plugin never waits for the index. */
 	async idle(): Promise<void> {
+		await this.loading;
 		while (this.processing) await this.running;
 	}
 
 	/** Works through the queue. While a run is under way it takes what was queued since too, so that run is what there is to wait for; one that was cancelled takes nothing more, and another follows it. */
 	private process(): Promise<void> {
+		if (!this.loaded) {
+			return this.load().then(() => {
+				if (this.loaded && this.opts.isEnabled()) return this.compareLater ? this.syncAll() : this.process();
+			});
+		}
 		if (this.processing) return this.abort?.signal.aborted ? this.running.then(() => (this.opts.isEnabled() ? this.process() : undefined)) : this.running;
 		this.running = this.drain();
 		return this.running;
@@ -1139,7 +1188,8 @@ export class SemanticIndex {
 			window.clearTimeout(this.saveTimer);
 			this.saveTimer = null;
 		}
-		if (!this.dirty) return;
+		// (Read halfway, it would be written without the other half.)
+		if (!this.dirty || !this.loaded) return;
 		this.dirty = false;
 		this.lastFlush = Date.now();
 		const shards = Array.from(this.dirtyShards);

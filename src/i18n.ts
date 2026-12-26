@@ -57,6 +57,9 @@ const en = {
 	// Settings: search
 	"set.semantic.name": "Semantic search",
 	"set.semantic.desc": "Embed your notes with a local model so search understands meaning, not just keywords. Keyword search always works as a fallback.",
+	"set.indexHere.name": "Use the search index on this device",
+	"set.indexHere.computer": "For this computer only; a sync does not carry this choice to your other devices. When it is off, your notes are found by their words, and from the next start on the index takes no memory.",
+	"set.indexHere.phone": "For this phone or tablet only. It is off here until you switch it on, for the whole index is kept in memory, and that can be hundreds of megabytes. Without it your notes are found by their words, and scheduled jobs are left to your computers.",
 	"set.embed.name": "Embedding model",
 	"set.embed.desc": "Changing this rebuilds the index. nomic-embed-text is small and good.",
 	"set.index.name": "Index",
@@ -158,6 +161,7 @@ const en = {
 
 	// Settings: schedule
 	"set.schedule.about": "Obsidian has no background service, so a job runs when Obsidian is open at or after its time. A job never writes: what it would change waits until you review it (a notice when you are back, and a badge in the status bar), as ordinary diffs.",
+	"set.schedule.phone": "On a phone or tablet they run only while “Use the search index on this device” is on.",
 	"set.nightly.name": "Nightly: process my daily notes",
 	"set.nightly.desc": "Compiles the last two days' daily inboxes into topic notes, as the command does, and queues the changes for your review.",
 	"set.nightlyTime.name": "Nightly time",
@@ -357,6 +361,7 @@ const en = {
 	"view.approveAll.off": "Turn off",
 	"view.approveAll.offNote": "Approve all is off: the next change shows its diff first.",
 	"view.status.keyword": "Keyword search only",
+	"notice.index.off": "The search index is not in use here: switch it on in the settings, under Search.",
 	"index.leftOut": "{n} could not be indexed: the settings, under Search, say which and why.",
 	"view.status.indexing": "Indexing… {done} notes ({pending} left)",
 	"view.status.index": "Index: {notes} notes, {chunks} chunks",
@@ -435,6 +440,7 @@ const en = {
 	"setup.chat": "A chat model that can call tools",
 	"setup.embed": "Embedding model for semantic search",
 	"setup.index": "Notes indexed",
+	"setup.index.notHere": "The search index is not used on this device, so your notes are found by their words. The settings, under Search, switch it on.",
 	"setup.checking": "Checking…",
 	"setup.recheck": "Check again",
 	"setup.machine": "Seen on this computer: {machine}. Change it if that is wrong, for example when a laptop has a second, faster graphics chip.",

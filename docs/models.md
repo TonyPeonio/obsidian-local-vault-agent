@@ -112,3 +112,6 @@ tests against the wire format; if a server misbehaves, use *Report a problem*.
 Set the Ollama URL to a LAN address (e.g. `http://192.168.1.10:11434`) and start Ollama with
 `OLLAMA_HOST=0.0.0.0`. Modern Ollama already allows requests from Obsidian (`app://*`); if you
 see a CORS/network error, set `OLLAMA_ORIGINS=app://obsidian.md*` on the Ollama server.
+
+A phone or tablet does not load the search index until you switch on *Use the search index on this
+device* in the settings there; without it your notes are found by their words.

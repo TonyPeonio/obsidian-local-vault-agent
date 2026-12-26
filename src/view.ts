@@ -975,6 +975,10 @@ export class AgentView extends ItemView {
 				void this.plugin.gists.syncAll(true);
 				break;
 			case "index":
+				if (!this.plugin.usesIndex) {
+					new Notice(t("notice.index.off"));
+					break;
+				}
 				new Notice("Rebuilding the semantic index…");
 				void this.plugin.index.syncAll(true);
 				break;

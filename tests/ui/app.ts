@@ -19,7 +19,7 @@ import { AgentView, VIEW_TYPE } from "../../src/view";
 import type { LocalVaultAgentSettings } from "../../src/settings";
 import { byName, linkedFile, linksIn, type Names } from "../links";
 import { openedPages } from "../setup";
-import { FakeEditor, MarkdownView, Modal, Notice, TFile, TFolder, net, type FakeCommand, type ItemView } from "./obsidian";
+import { FakeEditor, MarkdownView, Modal, Notice, Platform, TFile, TFolder, net, type FakeCommand, type ItemView } from "./obsidian";
 
 /* eslint-disable */
 
@@ -116,6 +116,10 @@ export class FakeApp {
 	/** Notes the plugin asked Obsidian to open: link, source note, new tab. */
 	readonly opened: unknown[][] = [];
 	readonly trashed: string[] = [];
+	/** What stays on this device: the values of `saveLocalStorage`. */
+	readonly device = new Map<string, unknown>();
+	loadLocalStorage = (key: string): unknown => this.device.get(key) ?? null;
+	saveLocalStorage = (key: string, value: unknown): void => void (value ? this.device.set(key, value) : this.device.delete(key));
 	readonly plugins = { plugins: {} as Record<string, any>, enabledPlugins: new Set(["local-vault-agent", "dataview"]) };
 	private leaves: FakeLeaf[] = [];
 	private recent: FakeLeaf | null = null;
@@ -485,6 +489,10 @@ export interface StartOptions {
 	/** Files the plugin finds in `.obsidian`, by path. */
 	files?: Record<string, string>;
 	server?: Partial<Pick<FakeServer, "models" | "down" | "blocked">>;
+	/** A phone or tablet. */
+	mobile?: boolean;
+	/** What was chosen on this device before (see `FakeApp.device`). */
+	device?: Iterable<[string, unknown]>;
 	/** False: Obsidian is still starting; call `app.ready()`. */
 	ready?: boolean;
 }
@@ -625,6 +633,8 @@ export async function startPlugin(opts: StartOptions = {}): Promise<Started> {
 	Modal.opened = [];
 	openedPages.length = 0;
 	const app = new FakeApp(opts.notes);
+	for (const [key, value] of opts.device ?? []) app.device.set(key, value);
+	Platform.isMobile = opts.mobile ?? false;
 	const server = Object.assign(new FakeServer(), opts.server);
 	for (const [path, text] of Object.entries(opts.files ?? {})) app.hidden.set(path, text);
 	net.handle = server.plain;

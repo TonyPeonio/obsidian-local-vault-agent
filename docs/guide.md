@@ -478,7 +478,8 @@ another tab or its sidebar is folded, it does nothing.
 **Scheduled jobs.** In settings, a nightly *Process my daily notes* and a weekly digest note
 (the notes you created or changed that week, summarised by theme with links, plus the full list).
 Obsidian has no background service, so a job runs when Obsidian is open at or after its time,
-checked at start-up and every minute. A job never writes: it runs against an in-memory overlay of
+checked at start-up and every minute (on a phone or tablet only while *Use the search index on this
+device* is on there). A job never writes: it runs against an in-memory overlay of
 the vault, and what it would have written waits in `pending.json` until you are back at the
 keyboard, when a notice and a status-bar badge (*🤖 3 to review*) offer the review. Each change is
 then an ordinary diff; one whose note you edited in the meantime is carried over when the edits do
@@ -665,6 +666,13 @@ Obsidian starts and with *Update*. A text that is only too long for the server i
 beginning, and its words are found to the end. Search by meaning goes on while at most one note in
 twenty is left out; with more, notes are found by their words.
 
+**The search index on each device.** While it is used, the whole index is in memory: tens to
+hundreds of megabytes, depending on your vault. *Settings → Use the search index on this device* is
+on for a computer and off for a phone or tablet, and a sync does not carry this choice to your other
+devices. Where it is off, the index is neither read nor changed, and notes are found by their words.
+On a phone or tablet scheduled jobs then do not run either. Switched on later, there or with
+*Semantic search*, the saved index is read, and only notes that changed since are embedded.
+
 **Settings on several computers.** When a sync brings settings that were changed elsewhere, they are
 used at once, without a restart. A settings file that cannot be read (a sync that broke off) is kept
 beside the new one as `data-unreadable.json` (a second one as `data-unreadable-2.json`), and a notice says
@@ -695,7 +703,9 @@ stay English until they are.
 - **Mobile.** The plugin is not desktop-only: set the server URL to a machine on your network
   (see [Ollama from a different machine or on mobile](models.md#ollama-from-a-different-machine-or-on-mobile)). Buttons are sized for touch. Model download and streaming need the server to
   accept requests from Obsidian's origin, as on desktop. Voice input needs Lecture Companion,
-  which is desktop-only, and scanned-PDF reading uses the desktop PDF viewer.
+  which is desktop-only, and scanned-PDF reading uses the desktop PDF viewer. A phone or tablet
+  finds notes by their words, and runs no scheduled job, until you switch on *Use the search index
+  on this device* there.
 
 This was reviewed in the code and covered by the end-to-end tests for the dialogs' structure; it
 was not checked with a screen reader or on a phone for this release. If something is unreachable

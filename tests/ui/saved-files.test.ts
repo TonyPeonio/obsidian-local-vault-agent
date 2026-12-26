@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS, folderList } from "../../src/settings";
 import { t } from "../../src/i18n";
-import { PLUGIN_DIR, settle, startPlugin, stopPlugin, until } from "./app";
+import { PLUGIN_DIR, change, control, settle, startPlugin, stopPlugin, until, type StartOptions, type Started } from "./app";
 
 /**
  * The files the plugin keeps in its folder. People update from any version, and a file can be cut
@@ -51,6 +51,123 @@ describe("files of older versions", () => {
 			await until("the index", () => p.plugin.index.status().indexedFiles === 1 && !p.plugin.index.status().building);
 			expect(p.plugin.index.status().lastError).toBeUndefined();
 		}
+	});
+});
+
+describe("the search index, where it is not used", () => {
+	const NOTES = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`N${i}.md`, `Note ${i} is about the gantry and subject${i}.\n`]));
+	const embeds = (p: Started) => p.server.requests.filter((r) => r.endsWith("/api/embed")).length;
+
+	/** The same vault opened again somewhere, with the index another start made. `shards` counts the parts that were read. */
+	async function openAgain(opts: StartOptions): Promise<{ p: Started; shards: () => number; written: () => string[] }> {
+		const first = await startPlugin({ notes: NOTES, settings: { semanticSearch: true }, server: EMBED });
+		await until("the index", () => first.plugin.index.whole);
+		await first.plugin.index.flush();
+		const files = Object.fromEntries(Array.from(first.app.hidden).filter(([k]) => /index/.test(k)));
+		const times = first.app.paths().map((x) => [x, first.app.file(x).stat.mtime] as const);
+		const p = await startPlugin({ notes: NOTES, server: EMBED, files, ...opts, ready: false });
+		for (const [path, at] of times) p.app.file(path).stat.mtime = at;
+		let shards = 0;
+		const read = p.app.vault.adapter.read;
+		p.app.vault.adapter.read = async (path) => (path.includes("index-shards/") && shards++, read(path));
+		await p.app.ready();
+		await settle();
+		return { p, shards: () => shards, written: () => Object.keys(files).filter((k) => p.app.hidden.get(k) !== files[k]) };
+	}
+
+	function settingsPage(p: Started): HTMLElement {
+		const tab = (p.plugin as unknown as { settingTabs: { containerEl: HTMLElement; display(): void }[] }).settingTabs[0];
+		document.body.appendChild(tab.containerEl);
+		tab.display();
+		return tab.containerEl;
+	}
+
+	it("with semantic search off it is not read; switched on, it is, and no note that is in it is embedded again", async () => {
+		const { p, shards, written } = await openAgain({ settings: { semanticSearch: false } });
+		expect([shards(), embeds(p)]).toEqual([0, 0]);
+		// A note changes meanwhile.
+		p.app.edit("N3.md", "Now about marmots.\n");
+		const root = settingsPage(p);
+		change(control(root, t("set.semantic.name")), true);
+		await until("the index", () => p.plugin.index.whole);
+		expect(shards()).toBeGreaterThan(0);
+		expect(p.plugin.index.status()).toMatchObject({ indexedFiles: 30, lastError: undefined });
+		// The changed one, and nothing else.
+		expect(embeds(p)).toBe(1);
+		expect(root.textContent).toContain(t("set.index.name"));
+		await p.plugin.index.flush();
+		expect(written()).toHaveLength(1);
+	});
+
+	it("on a phone it is not read, a question is answered from the words, and scheduled jobs are left to the computer", async () => {
+		const { p, shards, written } = await openAgain({ mobile: true, settings: { semanticSearch: true, nightlyDaily: true, nightlyTime: "00:00", jobRuns: { daily: 1 } } });
+		const ran: string[] = [];
+		const jobs = p.plugin as unknown as { runJob(job: string): Promise<void>; tick(): Promise<void> };
+		jobs.runJob = async (job) => void ran.push(job);
+		await jobs.tick();
+		p.server.replies = [{ content: "It is note seven." }];
+		await p.ask("Which note is about subject7?");
+		await p.answered();
+		expect(JSON.stringify(p.server.chats[0])).toContain("is about the gantry and subject7.");
+		p.app.edit("N3.md", "Now about marmots.\n");
+		await settle();
+		await p.plugin.index.flush();
+		expect([shards(), embeds(p), written(), ran]).toEqual([0, 0, [], []]);
+		// No command and no list of the settings pretends that there is one.
+		p.run("rebuild-index");
+		expect(p.notices).toContain(t("notice.index.off"));
+		const root = settingsPage(p);
+		expect(root.textContent).toContain(t("set.indexHere.phone"));
+		expect(root.textContent).toContain(t("set.schedule.phone"));
+		expect(root.textContent).not.toContain(t("set.index.rebuild") + t("set.excluded.name"));
+		// Switched on there: read, brought up to date, and kept for the next start; the shared settings do not change.
+		change(control(root, t("set.indexHere.name")), true);
+		await until("the index", () => p.plugin.index.whole);
+		expect([embeds(p), p.plugin.index.status().indexedFiles]).toEqual([1, 30]);
+		await jobs.tick();
+		expect(ran).toEqual(["daily"]);
+		expect(JSON.stringify(p.saved)).not.toMatch(/index-?here/i);
+		const next = await openAgain({ mobile: true, settings: { semanticSearch: true }, device: p.app.device });
+		await until("the index", () => next.p.plugin.index.whole);
+		expect(next.shards()).toBeGreaterThan(0);
+	});
+
+	it("a computer can do without it too, and its jobs run all the same", async () => {
+		const { p, shards } = await openAgain({ settings: { semanticSearch: true } });
+		await until("the index", () => p.plugin.index.whole);
+		expect(shards()).toBeGreaterThan(0);
+		const root = settingsPage(p);
+		expect(root.textContent).not.toContain(t("set.schedule.phone"));
+		change(control(root, t("set.indexHere.name")), false);
+		await settle();
+		expect(p.saved.semanticSearch).toBe(true);
+		expect((await p.plugin.findPassages("subject7")).kind).toBe("words");
+		const without = await openAgain({ settings: { semanticSearch: true, nightlyDaily: true, nightlyTime: "00:00", jobRuns: { daily: Date.now() } }, device: p.app.device });
+		expect([without.shards(), embeds(without.p)]).toEqual([0, 0]);
+		const ran: string[] = [];
+		const jobs = without.p.plugin as unknown as { runJob(job: string): Promise<void>; tick(): Promise<void> };
+		jobs.runJob = async (job) => void ran.push(job);
+		without.p.plugin.settings.jobRuns = { daily: 1 };
+		await jobs.tick();
+		expect(ran).toEqual(["daily"]);
+	});
+
+	it("held by a sync for a moment it is read again, and not made anew", async () => {
+		const first = await openAgain({ settings: { semanticSearch: false } });
+		const { p } = first;
+		const read = p.app.vault.adapter.read;
+		let left = 2;
+		p.app.vault.adapter.read = async (path) => (path.includes("index") && left > 0 && left-- ? Promise.reject(new Error("EBUSY: resource busy or locked")) : read(path));
+		await p.settingsReplaced({ ...p.saved, semanticSearch: true });
+		await until("the index", () => p.plugin.index.whole);
+		expect([left, embeds(p), first.written()]).toEqual([0, 0, []]);
+	});
+
+	it("the setup checklist says that it is not used here, and does not offer to build it", async () => {
+		const { p } = await openAgain({ mobile: true, settings: { semanticSearch: true } });
+		p.plugin.openSetup();
+		await p.dialogWith(t("setup.index.notHere"));
+		expect(p.buttons()).not.toContain(t("setup.buildIndex"));
 	});
 });
 

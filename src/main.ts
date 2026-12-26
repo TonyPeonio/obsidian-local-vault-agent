@@ -34,6 +34,7 @@ import { dailyNoteTest } from "./gardener";
 import { isNotePath, registerMenus } from "./menus";
 import type { OrphanOffer } from "./view";
 import { GistCache, type GistData, type GistStatus } from "./gists";
+import { indexUsedHere, keepIndexUsedHere } from "./this-device";
 import { SemanticIndex, weakMatchThreshold, type IndexData, type IndexManifest, type IndexStatus, type StoredFile } from "./index";
 import { isOutside } from "./excluded";
 import { ObsidianVault, excludedMessage, findEditorView, vaultFile } from "./obsidian-vault";
@@ -87,6 +88,8 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	client!: OllamaClient;
 	vault!: ObsidianVault;
 	index!: SemanticIndex;
+	/** This device leaves the search index to the others (see this-device.ts). */
+	private indexNotHere = false;
 	/** Passage search by words for a vault without an embedding index; reads nothing until it is first asked (see `findPassages`). */
 	words!: WordIndex;
 	gists!: GistCache;
@@ -181,6 +184,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		);
 		this.vault = new ObsidianVault(this.app, (p) => isExcluded(p, this.settings.excludedFolders));
 
+		this.indexNotHere = !indexUsedHere(this.app, Platform.isMobile);
 		const pluginDir = this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`;
 		const indexPath = `${pluginDir}/index.json`;
 		const shardDir = `${pluginDir}/index-shards`;
@@ -190,7 +194,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			{
 				load: async () => {
 					if (!(await this.app.vault.adapter.exists(indexPath))) return null;
-					return JSON.parse(await this.app.vault.adapter.read(indexPath)) as IndexData | IndexManifest;
+					return JSON.parse(await this.readPatiently(indexPath)) as IndexData | IndexManifest;
 				},
 				save: async (data) => {
 					await this.app.vault.adapter.write(indexPath, JSON.stringify(data));
@@ -200,7 +204,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 				loadShard: async (i) => {
 					const p = `${shardDir}/${String(i).padStart(2, "0")}.json`;
 					if (!(await this.app.vault.adapter.exists(p))) return null;
-					return JSON.parse(await this.app.vault.adapter.read(p)) as Record<string, StoredFile>;
+					return JSON.parse(await this.readPatiently(p)) as Record<string, StoredFile>;
 				},
 				saveShard: async (i, files) => {
 					if (!(await this.app.vault.adapter.exists(shardDir))) await this.app.vault.adapter.mkdir(shardDir);
@@ -213,7 +217,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			{
 				getModel: () => this.settings.embeddingModel,
 				// (Unloaded in the middle of its start-up, the plugin would go on with an hour of work.)
-				isEnabled: () => !this.unloaded && this.settings.semanticSearch,
+				isEnabled: () => !this.unloaded && this.usesIndex,
 				shouldIndex: (p) => p.endsWith(".md") && !isExcluded(p, this.settings.excludedFolders),
 				onStatus: (s) => this.statusListeners.forEach((l) => l(s)),
 			},
@@ -525,6 +529,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			id: "rebuild-index",
 			name: t("cmd.index"),
 			callback: async () => {
+				if (!this.usesIndex) return void new Notice(t("notice.index.off"));
 				new Notice("Rebuilding the semantic index…");
 				await this.index.syncAll(true);
 				const s = this.index.status();
@@ -608,12 +613,13 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			// No notice at start-up: the server is checked aloud when the chat is opened or a command is run.
 			// With a scheduled job switched on it is looked at now, for the log only.
 			if (checksServerAtStartup(this.settings)) void this.checkOllamaOnce(true);
-			await this.index.load();
+			// Not when it is not used: it can be hundreds of megabytes (switched on later, it is read then).
+			if (this.usesIndex) await this.index.load();
 			await this.gists.load();
 			if (this.unloaded) return;
 			// Embeddings first (fast, small model), then gists (chat model), so they never run together.
 			void (async () => {
-				if (this.settings.semanticSearch) await this.index.syncAll();
+				if (this.usesIndex) await this.index.syncAll();
 				if (this.settings.gists) await this.gists.syncAll();
 			})();
 			void this.refreshVision();
@@ -914,7 +920,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			serverError = (err as Error).message ?? String(err);
 		}
 		const s = this.settings;
-		const problem = serverProblem({ provider: s.provider, baseUrl: this.client.baseUrl, models, serverError, chatModel: s.model, embeddingModel: s.embeddingModel, semanticSearch: s.semanticSearch });
+		const problem = serverProblem({ provider: s.provider, baseUrl: this.client.baseUrl, models, serverError, chatModel: s.model, embeddingModel: s.embeddingModel, semanticSearch: this.usesIndex });
 		if (!problem) return;
 		if (models) log.warn(problem.log);
 		else log.error(problem.log);
@@ -1374,7 +1380,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	/** Whether notes can be compared by meaning: yes, not set up, or how far the first reading is. */
 	meaningSearch(): "on" | "off" | { done: number; total: number } {
 		const s = this.index.status();
-		if (!this.settings.semanticSearch || (s.indexedFiles === 0 && !s.building)) return "off";
+		if (!this.usesIndex || (s.indexedFiles === 0 && !s.building)) return "off";
 		// Made with another model than the one set now, and that one is not at work.
 		if (this.index.outdated && !s.building) return "off";
 		return this.index.whole ? "on" : { done: s.indexedFiles, total: s.indexedFiles + s.pending + (s.leftOut?.length ?? 0) };
@@ -1667,7 +1673,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			visionModel: s.visionModel,
 			installedModels: installed,
 			notes: this.vault.listNotes().length,
-			index: !s.semanticSearch ? "semantic search off" : idx.building ? `building (${idx.indexedFiles} done, ${idx.pending} pending)` : idx.lastError ? `error: ${idx.lastError}` : `${idx.indexedFiles} notes, ${idx.totalChunks} chunks${idx.leftOut ? `, ${idx.leftOut.length} left out` : ""}`,
+			index: !s.semanticSearch ? "semantic search off" : !this.usesIndex ? "not used on this device" : idx.building ? `building (${idx.indexedFiles} done, ${idx.pending} pending)` : idx.lastError ? `error: ${idx.lastError}` : `${idx.indexedFiles} notes, ${idx.totalChunks} chunks${idx.leftOut ? `, ${idx.leftOut.length} left out` : ""}`,
 			otherPlugins: plugins ? Array.from(plugins).filter((id) => id !== this.manifest.id).sort() : [],
 			settings: { ...s } as unknown as Record<string, unknown>,
 			log: log.tail(50),
@@ -1743,7 +1749,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 					// Someone who has LM Studio or Jan running needs no Ollama. (A phone runs no server.)
 					if (!Platform.isMobile) found = await findServers(async (url) => requestUrl({ url, throw: false }), this.client.baseUrl);
 				}
-				return evaluateSetup({ provider: this.settings.provider, models, serverError, chatModel: this.settings.model, embeddingModel: this.settings.embeddingModel, semanticSearch: this.settings.semanticSearch, index: { ...this.index.status(), outdated: this.index.outdated }, notes: this.vault.listNotes().length, tier, found, mobile: Platform.isMobile, remote: !isThisComputer(this.client.baseUrl), slow: this.settings });
+				return evaluateSetup({ provider: this.settings.provider, models, serverError, chatModel: this.settings.model, embeddingModel: this.settings.embeddingModel, semanticSearch: this.usesIndex, notHere: this.indexNotHere && this.settings.semanticSearch, index: { ...this.index.status(), outdated: this.index.outdated }, notes: this.vault.listNotes().length, tier, found, mobile: Platform.isMobile, remote: !isThisComputer(this.client.baseUrl), slow: this.settings });
 			},
 			slowMachine: (apply) => (apply ? this.setUpForSlowMachine() : this.putBackSlowMachine()),
 			useServer: (server) => this.useServer(server),
@@ -2064,8 +2070,10 @@ export default class LocalVaultAgentPlugin extends Plugin {
 
 	/** Runs due scheduled jobs (at most one at a time) and reminds a present user of waiting changes. */
 	private async tick(): Promise<void> {
+		// A phone that got the settings by a sync leaves the jobs to the computer they were set on, as it does the index.
+		const mayRun = !(this.indexNotHere && Platform.isMobile);
 		// A job that comes due while a chat turn or a quiz step runs waits for the next check (a minute later).
-		if (!this.jobRunning && !this.jobWaiting && !this.busy.busy) {
+		if (mayRun && !this.jobRunning && !this.jobWaiting && !this.busy.busy) {
 			const due = dueJobs(new Date(), this.settings, this.settings.jobRuns, this.jobRetries);
 			for (const job of due) {
 				// Nor while Lecture Companion records or runs something the user asked for (10 minutes at most).
@@ -2758,13 +2766,49 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		if (s.provider !== before.provider || s.ollamaUrl !== before.ollamaUrl || s.openaiUrl !== before.openaiUrl || s.model !== before.model || s.visionModel !== before.visionModel) void this.refreshVision();
 		const scope = s.excludedFolders.join("\n") !== before.excludedFolders.join("\n");
 		if (scope) this.index.scopeChanged();
-		if (!s.semanticSearch) this.index.cancel();
+		if (!this.usesIndex || !before.semanticSearch) void this.indexSwitched();
 		else if (this.index.outdated) void this.embeddingModelChanged();
-		else if (scope || !before.semanticSearch) void this.index.syncAll();
+		else if (scope) void this.index.syncAll();
 		if (!s.gists) this.gists.cancel();
 		else if (scope || !before.gists) void this.gists.syncAll();
 		// Last: a write that fails must not keep the rest from being done. Runs of a job that are newer here belong into the file as well.
 		if (save || mine.length) await this.saveData(s).catch((e) => log.error(`The settings could not be saved after a sync had replaced them: ${(e as Error).message}`));
+	}
+
+	/** Whether the notes are searched by meaning on this device: switched on, and the index is used here. */
+	get usesIndex(): boolean {
+		return this.settings.semanticSearch && !this.indexNotHere;
+	}
+
+	/** The choice for this device alone; it is not in the settings file, which a sync carries to the others. */
+	get indexHere(): boolean {
+		return !this.indexNotHere;
+	}
+
+	async setIndexHere(used: boolean): Promise<void> {
+		this.indexNotHere = !used;
+		keepIndexUsedHere(this.app, used);
+		await this.indexSwitched();
+	}
+
+	/** Semantic search, or the index on this device, was switched on or off. What is saved is read first; then only what changed since is embedded, in the background. */
+	async indexSwitched(): Promise<void> {
+		if (!this.usesIndex) return this.index.cancel();
+		await this.index.load();
+		if (this.index.outdated) void this.embeddingModelChanged();
+		else void this.index.syncAll();
+	}
+
+	/** One of the index's files. Another program (a sync, a virus scanner) may hold it for a moment, and must not cost the notes in it their place. */
+	private async readPatiently(path: string): Promise<string> {
+		for (let i = 1; ; i++) {
+			try {
+				return await this.app.vault.adapter.read(path);
+			} catch (err) {
+				if (i === 5) throw err;
+				await new Promise((r) => window.setTimeout(r, 200));
+			}
+		}
 	}
 
 	/**
@@ -2773,7 +2817,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	 * index, searches go by words.
 	 */
 	async embeddingModelChanged(): Promise<void> {
-		if (!this.settings.semanticSearch) return;
+		if (!this.usesIndex) return;
 		if (!this.index.outdated) {
 			// The name was changed and changed back while notes were read: that stopped at the first note that saw the other one.
 			if (this.index.status().pending > 0) await this.index.syncAll();
