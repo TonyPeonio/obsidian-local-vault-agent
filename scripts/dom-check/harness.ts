@@ -14,6 +14,7 @@ import { sampleAnswer, standInRender } from "../bench-render";
 import { quietPage } from "../../src/drawn-page";
 import { KNOWN_SERVERS } from "../../src/find-servers";
 import { SetupModal, type SetupActions } from "../../src/help-modals";
+import { SetupRun } from "../../src/model-download";
 import type { ChatRequest, ChatResponse, ModelInfo } from "../../src/ollama";
 import { evaluateSetup, type SetupInput } from "../../src/setup";
 import type { Starter } from "../../src/starters";
@@ -136,6 +137,7 @@ export async function mount(title: string): Promise<Mounted> {
 		gists: { status: () => ({ enabled: false }), syncAll: async () => undefined },
 		onIndexStatus: () => () => undefined,
 		onGistStatus: () => () => undefined,
+		setupRun: { download: null, onChange: () => () => undefined },
 		loadChat: async () => null,
 		saveChat: () => undefined,
 		leaveChat: () => undefined,
@@ -995,14 +997,7 @@ export function checklist(title: string, start: Partial<SetupInput>, shown: Part
 	/** Ends the download in progress. */
 	let finish: (() => void) | null = null;
 	let progress: ((f: number | null, status: string, bytes?: { done: number; total: number }) => void) | null = null;
-	const actions: SetupActions = {
-		initialTier: "8",
-		machineNote: "Seen on this computer: NVIDIA GeForce RTX 4060, 8 GB.",
-		evaluate: async (tier) => {
-			evaluations++;
-			await sleep(5);
-			return evaluateSetup({ ...state, tier });
-		},
+	const run = new SetupRun({
 		pull: (model, onProgress, signal) =>
 			new Promise<void>((res, rej) => {
 				did.push(`pull ${model}`);
@@ -1019,6 +1014,17 @@ export function checklist(title: string, start: Partial<SetupInput>, shown: Part
 			else state.index = { indexedFiles: 40, building: true, pending: 174 };
 		},
 		buildIndex: async () => void did.push("index"),
+		tell: (text) => void new Notice(text, 0),
+	});
+	const actions: SetupActions = {
+		initialTier: "8",
+		machineNote: "Seen on this computer: NVIDIA GeForce RTX 4060, 8 GB.",
+		evaluate: async (tier) => {
+			evaluations++;
+			await sleep(5);
+			return evaluateSetup({ ...state, tier });
+		},
+		run,
 		openSettings: () => void did.push("settings"),
 		trySample: async () => void did.push("sample"),
 		slowMachine: async () => [],
@@ -1037,7 +1043,7 @@ export function checklist(title: string, start: Partial<SetupInput>, shown: Part
 	const modal = new SetupModal({} as any, actions);
 	modal.open();
 	Modal.host = null;
-	return { panel, state, did, modal, evaluations: () => evaluations, finish: () => finish?.(), progress: (...a: Parameters<NonNullable<typeof progress>>) => progress?.(...a) };
+	return { panel, state, did, modal, actions, evaluations: () => evaluations, finish: () => finish?.(), progress: (...a: Parameters<NonNullable<typeof progress>>) => progress?.(...a) };
 }
 
 /** 7. The setup checklist: no server, a server that appears, everything with one button, Cancel, and another server found. */
@@ -1095,7 +1101,16 @@ async function setup(): Promise<void> {
 	await until("the list", () => button(leftList, "Download qwen3.5:4b (3.3 GB)") !== null);
 	button(leftList, "Download qwen3.5:4b (3.3 GB)")!.click();
 	await until("the download", () => left.did.length === 1);
+	left.progress(0.36, "pulling", { done: 1.2e9, total: 3.3e9 });
 	left.modal.close();
+	Modal.host = left.panel;
+	const again = new SetupModal({} as any, left.actions);
+	again.open();
+	Modal.host = null;
+	const againList = left.panel.querySelector(".lva-setup-list") as HTMLElement;
+	await until("the list of the checklist opened again", () => button(left.panel, "Cancel the download") !== null);
+	check("opened again, the checklist shows the same download and begins no second one", (left.panel.textContent ?? "").includes("Downloading qwen3.5:4b: 1.2 GB of 3.3 GB (36%)") && buttons(againList).filter((b) => !b.disabled).map((b) => b.textContent).join() === "Cancel the download" && left.did.length === 1, left.panel.textContent);
+	again.close();
 	const asked = left.evaluations();
 	const said = Notice.shown.length;
 	left.finish();

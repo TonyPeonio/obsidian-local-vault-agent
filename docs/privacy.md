@@ -4,11 +4,14 @@ This plugin makes HTTP requests only to the model server URL you configure (defa
 `http://localhost:11434`), with one exception: while the setup checklist is open and that server
 does not answer, it asks the usual addresses of Ollama, LM Studio, Jan and llama.cpp **on this
 computer** (ports 11434, 1234, 1337 and 8080) for their list of models, to offer the one you
-already have. *Report a problem* and the feedback question open a GitHub page in
+already have. *Report a problem*, the feedback question and *How to do that* in the setup checklist open a GitHub page in
 your browser when you click them; the plugin itself sends nothing there. It sends your prompts and the contents of notes the agent reads to
 that server. It contacts nothing outside those addresses and collects no telemetry. (Ollama itself can
 download models, when you press a download button, and offers models whose name ends in `cloud` that
-run on its servers; the plugin never picks one of those and marks them in the list.)
+run on its servers; the plugin never picks one of those and marks them in the list.) When you set
+the address of another computer, your questions and what the agent reads go to it through your network,
+unencrypted when the address begins with `http://`, and everybody in that network can use the server too: see
+[Ollama from a different machine or on mobile](models.md#ollama-from-a-different-machine-or-on-mobile).
 
 What a reply shows loads nothing and runs nothing. A page you clipped into your vault could contain
 text that tells the model to put a picture into its answer, with something from your notes in the

@@ -4,12 +4,13 @@ import { log } from "../../src/log";
 import { localDate } from "../../src/note-lines";
 import { NEAR_VIEW_TYPE } from "../../src/near-view";
 import { MANIFEST, PLUGIN_DIR, settle, startPlugin, stopPlugin, until, type StartOptions, type Started } from "./app";
-import { Menu, Notice, versions, type MenuItem } from "./obsidian";
+import { Menu, Notice, Platform, versions, type MenuItem } from "./obsidian";
 
 /** What surrounds the chat: right-click menus, the interface for other plugins, the checklist's actions, quizzes, the report's buttons, the status bar. */
 
 afterEach(async () => {
 	vi.restoreAllMocks();
+	Platform.isMobile = false;
 	await stopPlugin();
 });
 
@@ -119,6 +120,132 @@ describe("the setup checklist, with its actions", () => {
 		await until("the models", () => p.server.models.length === 2, 6000);
 		await until("the setting", () => p.server.models.some((m) => m.name === p.saved.model));
 		expect(p.server.requests.filter((r) => r.includes("/api/pull"))).toHaveLength(2);
+	});
+
+	it("a download that ends after it was closed is told in a notice that stays, with the way back", async () => {
+		const p = await open({ server: { models: [] }, settings: { model: "qwen3.5:9b" } });
+		(await until("the button", () => Array.from(p.dialog!.modalEl.querySelectorAll<HTMLButtonElement>(".lva-setup-step button")).find((b) => b.textContent?.startsWith("Download")))).click();
+		p.dialog!.close();
+		const notice = await until("the notice", () => Notice.shown.find((n) => n.text.includes("is downloaded and ready")));
+		expect(notice.duration).toBe(0);
+		notice.el.querySelector("a")!.click();
+		await p.dialogWith(t("setup.title"));
+	});
+
+	describe("the chat behind it shows the model that is used from then on", () => {
+		const picker = (p: Started) => p.panel.querySelector<HTMLSelectElement>(".lva-model-select")!;
+		const picked = (p: Started) => picker(p).selectedOptions[0]?.textContent ?? "";
+
+		it("after 'Set everything up', on the first opening", async () => {
+			const p = await startPlugin({ notes: { [NOTE]: "alpha\n" }, server: { models: [] }, settings: { model: "qwen3.5:9b", semanticSearch: true, setupShown: false } });
+			await p.chat();
+			await until("the first look", () => picked(p).includes("not installed"));
+			const all = await until("the button", () => p.dialog?.modalEl.querySelector<HTMLButtonElement>(".lva-setup-all button"));
+			all.click();
+			await p.dialogWith(t("setup.done"));
+			await until("the model", () => picker(p).value === "qwen3.5:4b");
+			expect(picked(p)).not.toContain("not installed");
+		});
+
+		it("when the download was of the very model that was set", async () => {
+			const p = await startPlugin({ server: { models: [] }, settings: { model: "qwen3.5:9b" } });
+			await p.chat();
+			await until("the first look", () => picked(p).includes("not installed"));
+			await p.plugin.setupRun.run([{ kind: "pull", model: "qwen3.5:9b", role: "chat" }]);
+			await until("the model", () => picker(p).value === "qwen3.5:9b" && !picked(p).includes("not installed"));
+		});
+
+		it("after another server is used, and when the server is started only now", async () => {
+			const p = await startPlugin({ settings: { model: "gone" } });
+			p.server.down = true;
+			await p.chat();
+			await until("the picker without a server", () => picked(p) === "gone");
+			p.run("setup-checklist");
+			await p.dialogWith(t("setup.noModel"));
+			p.server.down = false;
+			await p.click(t("setup.recheck"));
+			await until("the list", () => Array.from(picker(p).options).some((o) => o.value === "test-model"));
+			p.dialog!.close();
+			p.server.models = [{ name: "lm-model" }];
+			await p.plugin.useServer({ provider: "openai", name: "LM Studio", url: "http://localhost:1234/v1", models: ["lm-model"] } as never);
+			await until("its model", () => picker(p).value === "lm-model" && !picked(p).includes("not installed"));
+		});
+
+		it("after it was changed in the settings, once they are closed, or by a sync", async () => {
+			const p = await startPlugin({ server: { models: [{ name: "test-model", capabilities: ["completion", "tools"] }, { name: "other", capabilities: ["completion", "tools"] }] } });
+			await p.chat();
+			await until("the picker", () => picker(p).options.length === 2);
+			p.plugin.settings.model = "other";
+			(p.plugin as unknown as { settingTabs: { hide(): void }[] }).settingTabs[0].hide();
+			await until("the other", () => picker(p).value === "other");
+			await p.settingsReplaced({ ...p.saved, model: "test-model" });
+			await until("the synced one", () => picker(p).value === "test-model");
+		});
+	});
+
+	it("a download goes on when it is closed: the chat shows how far it is, says so to whoever asks meanwhile, and asks for no second one", async () => {
+		const p = await startPlugin({ notes: { [NOTE]: "alpha\n" }, server: { models: [] }, settings: { model: "qwen3.5:9b" } });
+		let go: () => void = () => undefined;
+		p.server.pulling = new Promise<void>((r) => (go = r));
+		await p.chat();
+		p.run("setup-checklist");
+		await p.dialogWith(t("setup.title"));
+		(await until("the button", () => Array.from(p.dialog!.modalEl.querySelectorAll<HTMLButtonElement>(".lva-setup-step button")).find((b) => b.textContent?.startsWith("Download")))).click();
+		p.dialog!.close();
+		const status = () => p.panel.querySelector(".lva-status")!.textContent ?? "";
+		await until("the status line", () => status().includes("Downloading qwen3.5:4b: 1.2 GB of 3.3 GB (36%)"));
+		p.server.replies = [{ error: 'model "qwen3.5:9b" not found, try pulling it first', status: 404 }];
+		await p.ask("Hello?");
+		await p.answered();
+		expect(p.bubbles.at(-1)).toBe(t("view.stillDownloading", { model: "qwen3.5:4b", pct: "1.2 GB of 3.3 GB (36%)" }));
+		expect(p.buttons(p.panel.querySelector<HTMLElement>(".lva-error")!)).toEqual([t("view.welcome.setup")]);
+		await p.click(t("view.welcome.setup"));
+		await p.dialogWith("(36%)");
+		expect(p.buttons()).toContain(t("setup.cancel"));
+		p.dialog!.close();
+		go();
+		await until("the model in use", () => p.saved.model === "qwen3.5:4b");
+		await until("the end in the status line", () => !status().includes("Downloading"));
+		expect(p.server.requests.filter((r) => r.includes("/api/pull"))).toHaveLength(1);
+		// Without a download on its way the server's words are shown as they are.
+		p.server.replies = [{ error: 'model "x" not found, try pulling it first', status: 404 }];
+		await p.ask("And now?");
+		await p.answered();
+		expect(p.bubbles.at(-1)).toContain('model "x" not found');
+	});
+
+	it("while the index is built, which can take an hour, a model can be downloaded", async () => {
+		const p = await startPlugin({ server: { models: [] }, settings: { semanticSearch: true } });
+		vi.spyOn(p.plugin.index, "syncAll").mockReturnValue(new Promise(() => undefined));
+		await p.plugin.setupRun.run([{ kind: "index" }]);
+		await p.plugin.setupRun.run([{ kind: "pull", model: "qwen3.5:4b", role: "chat" }]);
+		expect(p.saved.model).toBe("qwen3.5:4b");
+	});
+
+	it("a plugin that is switched off lets go of its download, so that the next start does not begin one beside it", async () => {
+		const p = await open({ server: { models: [] }, settings: { model: "qwen3.5:9b" } });
+		p.server.pulling = new Promise(() => undefined);
+		(await until("the button", () => Array.from(p.dialog!.modalEl.querySelectorAll<HTMLButtonElement>(".lva-setup-step button")).find((b) => b.textContent?.startsWith("Download")))).click();
+		await until("the download", () => p.plugin.setupRun.download?.progress.includes("36%"));
+		p.dialog!.close();
+		(p.plugin as unknown as { unload(): void }).unload();
+		await until("its end", () => !p.plugin.setupRun.running);
+		expect([p.saved.model, p.plugin.setupRun.failed]).toEqual(["qwen3.5:9b", null]);
+	});
+
+	it("on a phone it does not take the phone for the computer that runs the model, and says how one is reached", async () => {
+		Platform.isMobile = true;
+		const p = await open({ server: { down: true } });
+		const shown = () => p.dialog!.modalEl.textContent ?? "";
+		await until("the list", () => shown().includes("OLLAMA_HOST"));
+		expect(shown()).toContain(t("setup.machine.none"));
+		expect(shown()).not.toContain("another computer (");
+		await p.click(t("setup.network"));
+		expect(p.opened).toEqual([expect.stringContaining("/docs/models.md#ollama-from-a-different-machine-or-on-mobile")]);
+		p.dialog!.close();
+		p.plugin.settings.ollamaUrl = "http://192.168.1.10:11434";
+		p.run("setup-checklist");
+		await p.dialogWith(t("setup.machine.remote", { url: "http://192.168.1.10:11434" }));
 	});
 
 	it("goes to a chat without the model from there: the vault check, and /find", async () => {

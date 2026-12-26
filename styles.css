@@ -936,6 +936,7 @@ button.lva-said-play:hover {
 .lva-setup-checking {
 	color: var(--text-muted);
 	font-size: var(--font-ui-small);
+	overflow-wrap: anywhere;
 }
 .lva-setup-buttons {
 	display: flex;

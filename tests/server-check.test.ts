@@ -40,6 +40,7 @@ describe("what is wrong with the server, in one sentence", () => {
 function plugin(listModels: () => Promise<ModelInfo[]>) {
 	const p = {
 		ollamaChecked: false,
+		setupRun: { download: null as object | null },
 		settings: { provider: "ollama" as const, model: "qwen3.5:9b", embeddingModel: "nomic-embed-text", semanticSearch: true },
 		client: { baseUrl: "http://localhost:11434", listModels, requests: 0 },
 		notices: [] as string[],
@@ -87,5 +88,15 @@ describe("the server check", () => {
 		await check(p);
 		await check(p);
 		expect(p.notices).toEqual(["Local Vault Agent: model not installed: qwen3.5:9b. Open the setup checklist to download it, or pick another model in settings."]);
+	});
+
+	it("does not send anyone to download a model that is being downloaded, and keeps the notice for later", async () => {
+		const p = plugin(async () => []);
+		p.setupRun.download = { model: "qwen3.5:9b", role: "chat", progress: "36%" };
+		await check(p);
+		expect([p.notices, p.client.requests]).toEqual([[], 0]);
+		p.setupRun.download = null;
+		await check(p);
+		expect(p.notices).toHaveLength(1);
 	});
 });

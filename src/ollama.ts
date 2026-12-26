@@ -391,7 +391,8 @@ export class OllamaClient {
 
 	/**
 	 * Downloads a model into Ollama (`/api/pull`), reporting progress as a fraction (0–1, or null while
-	 * the size is not known yet) and the status line Ollama sends.
+	 * the size is not known yet) and the status line Ollama sends. Rejects when it breaks off, also
+	 * when the stream only ends early.
 	 */
 	async pull(model: string, onProgress: (fraction: number | null, status: string, bytes?: { done: number; total: number }) => void, signal?: AbortSignal): Promise<void> {
 		if (this.provider !== "ollama") throw new OllamaError("Downloading models works with Ollama only; load the model in your server's own app.");
@@ -404,14 +405,18 @@ export class OllamaClient {
 		}
 		if (!response.ok) throw new OllamaError(extractError(await response.text(), response.status), response.status);
 		if (!response.body) throw new OllamaError("Ollama returned an empty response body");
+		// Ollama's last word when all of it is there. A connection that is closed early ends the stream in the same way, without it.
+		let complete = false;
 		for await (const chunk of ndjson(response.body, signal)) {
 			if (chunk.error) throw new OllamaError(typeof chunk.error === "string" ? chunk.error : JSON.stringify(chunk.error));
 			const total = typeof chunk.total === "number" ? chunk.total : 0;
 			const done = typeof chunk.completed === "number" ? chunk.completed : 0;
 			const status = typeof chunk.status === "string" ? chunk.status : "";
+			if (status === "success") complete = true;
 			if (total > 0) onProgress(Math.min(1, done / total), status, { done, total });
 			else onProgress(null, status);
 		}
+		if (!complete) throw new OllamaError("The download ended before it was complete.");
 	}
 
 	/** Set once a server has refused `chat_template_kwargs`: it is then left out for the rest of the session. */

@@ -6,6 +6,7 @@ import { ReportModal, SetupModal, type SetupActions } from "../../src/help-modal
 import { t } from "../../src/i18n";
 import { PastChatsModal } from "../../src/past-chats-modal";
 import { InstructionModal, ProcessDailyModal, TuneModal } from "../../src/prompt-modals";
+import { SetupRun, type SetupJobs } from "../../src/model-download";
 import type { SetupStep } from "../../src/setup";
 import type { ApprovalRequest, ChangeRecord } from "../../src/types";
 import { change, control, settle, until } from "./app";
@@ -230,14 +231,13 @@ describe("the setup checklist", () => {
 		{ id: "embed", state: "ok", detail: "e" },
 		{ id: "index", state: "ok", detail: "3 notes" },
 	];
-	function make(steps: SetupStep[], over: Partial<SetupActions> = {}) {
+	function make(steps: SetupStep[], over: Partial<SetupActions & SetupJobs> = {}) {
 		const calls: string[] = [];
 		const note = (name: string) => async (...a: unknown[]) => void calls.push([name, ...a.filter((x) => typeof x !== "function" && !(x instanceof AbortSignal))].join(" "));
+		const { pull = note("pull") as SetupJobs["pull"], use = note("use"), buildIndex = note("index"), tell = (words) => void calls.push(`tell ${words}`), ...rest } = over;
 		const actions: SetupActions = {
 			evaluate: async () => steps,
-			pull: note("pull") as SetupActions["pull"],
-			use: note("use"),
-			buildIndex: note("index"),
+			run: new SetupRun({ pull, use, buildIndex, tell }),
 			openSettings: () => void calls.push("settings"),
 			trySample: note("sample"),
 			slowMachine: async (apply) => (calls.push(`slow ${apply}`), ["Outline: full → short"]),
@@ -247,7 +247,7 @@ describe("the setup checklist", () => {
 			useServer: async (s) => void calls.push(`server ${s.name}`),
 			checkVault: () => void calls.push("garden"),
 			findPassage: () => void calls.push("find"),
-			...over,
+			...rest,
 		};
 		return { m: open(new SetupModal(app, actions)), calls, actions };
 	}
@@ -281,6 +281,59 @@ describe("the setup checklist", () => {
 		await until("the notice", () => Notice.shown.some((n) => n.text === "no space left on device"));
 		await until("the button again", () => Array.from(el(m).querySelectorAll<HTMLButtonElement>(".lva-setup-step button")).some((b) => !b.disabled));
 		expect(calls).toEqual([]);
+		// The notice is gone after ten seconds; the row says it until the next try.
+		const row = el(m).querySelector(".lva-setup-missing")!;
+		expect(row.textContent).toContain("qwen3.5:4b broke off (no space left on device). What has arrived is kept");
+		expect(row.getAttribute("aria-label")).toContain("no space left on device");
+		expect(button(m, t("setup.goOn")).classList).toContain("mod-cta");
+	});
+
+	const CHAT: SetupStep = { id: "chat", state: "missing", detail: "No chat model yet", fix: { kind: "pull", model: "qwen3.5:4b", role: "chat" }, alt: { kind: "use", model: "old", role: "chat" } };
+	const EMBED: SetupStep = { id: "embed", state: "missing", detail: "", fix: { kind: "pull", model: "nomic-embed-text", role: "embed" } };
+	const failing = (error: string) => ({ pull: () => Promise.reject(new Error(error)) });
+
+	it("a download that broke off is not offered with its full size again, and the next try takes the note away", async () => {
+		let error: string | null = "network error";
+		let steps = [OK[0], CHAT, EMBED, OK[3]];
+		const { m, calls } = make([], { evaluate: async () => steps, pull: async () => (error ? Promise.reject(new Error(error)) : undefined) });
+		(await until("the button", () => el(m).querySelector<HTMLButtonElement>(".lva-setup-all button"))).click();
+		await until("the reason", () => text(m).includes("broke off (network error)"));
+		expect(button(m, t("setup.all")).disabled).toBe(false);
+		// Another model is wanted meanwhile, or the server is gone: the note stands only where it says something true.
+		steps = [OK[0], { ...CHAT, fix: { kind: "pull", model: "qwen3.5:9b", role: "chat" } }, EMBED, OK[3]];
+		button(m, t("setup.recheck")).click();
+		await until("the other model", () => text(m).includes("Download qwen3.5:9b"));
+		expect(text(m)).not.toContain("broke off");
+		steps = [{ id: "server", state: "missing", detail: "" }, { id: "chat", state: "unknown", detail: "Waiting" }];
+		button(m, t("setup.recheck")).click();
+		await until("the note without a server", () => text(m).includes("broke off (network error)"));
+		steps = [OK[0], CHAT, OK[2], OK[3]];
+		button(m, t("setup.recheck")).click();
+		error = null;
+		(await until("the next try", () => Array.from(el(m).querySelectorAll("button")).find((b) => b.textContent === t("setup.goOn")))).click();
+		await until("its end", () => calls.includes("use qwen3.5:4b chat"));
+		await until("the list", () => text(m).includes("Download qwen3.5:4b"));
+		expect(text(m)).not.toContain("broke off");
+	});
+
+	it("an Ollama that is too old for the model is said in plain words, with where to get the new one", async () => {
+		const { m } = make([OK[0], CHAT], failing("pull model manifest: 412: \n\nThe model you are attempting to pull requires a newer version of Ollama.\n\nPlease download the latest version at:\n\n\thttps://ollama.com/download\n\n"));
+		(await until("the button", () => el(m).querySelector<HTMLButtonElement>(".lva-setup-step button"))).click();
+		await until("the reason", () => text(m).includes(t("setup.failed.oldOllama", { model: "qwen3.5:4b" })));
+		expect(Array.from(el(m).querySelectorAll(".lva-setup-step button"), (b) => b.textContent)).toEqual([t("setup.getOllama"), "Download qwen3.5:4b (3.3 GB)", t("setup.useModel", { model: "old" })]);
+	});
+
+	it("whoever closed it is told how the download ended, once, and not in a notice that goes away", async () => {
+		for (const [error, told] of [["The download ended before it was complete.", "Local Vault Agent: The download of qwen3.5:4b broke off (The download ended before it was complete). What has arrived is kept"], [null, t("setup.ready", { model: "qwen3.5:4b" })]]) {
+			let end: () => void = () => undefined;
+			const { m, calls } = make([OK[0], CHAT], { pull: () => new Promise((res, rej) => (end = () => (error ? rej(new Error(error)) : res()))) });
+			(await until("the button", () => el(m).querySelector<HTMLButtonElement>(".lva-setup-step button"))).click();
+			(m as unknown as Modal).close();
+			end();
+			await until("the word", () => calls.some((c) => c.startsWith("tell ")));
+			expect(calls.filter((c) => c.startsWith("tell "))).toEqual([expect.stringContaining(told!)]);
+			expect(Notice.shown).toEqual([]);
+		}
 	});
 
 	it("a download can be cancelled, and then its model is not used", async () => {
@@ -296,6 +349,56 @@ describe("the setup checklist", () => {
 		button(m, t("setup.cancel")).click();
 		await until("the notice", () => Notice.shown.some((n) => n.text === t("setup.cancelled")));
 		expect(calls).toEqual([]);
+	});
+
+	it("closed and opened again during a download, it shows the same one, which can be cancelled there, and begins no second", async () => {
+		let pulls = 0;
+		let report: Parameters<SetupJobs["pull"]>[1] = () => undefined;
+		const first = make([OK[0], CHAT, EMBED, OK[3]], {
+			pull: (_model, onProgress, signal) => {
+				pulls++;
+				report = onProgress;
+				return new Promise((_res, rej) => signal.addEventListener("abort", () => rej(new Error("aborted"))));
+			},
+		});
+		(await until("the button", () => el(first.m).querySelector<HTMLButtonElement>(".lva-setup-all button"))).click();
+		report(0.36, "pulling", { done: 1.2e9, total: 3.3e9 });
+		expect(text(first.m)).toContain(t("setup.leaveOpen"));
+		(first.m as unknown as Modal).close();
+		const m = open(new SetupModal(app, first.actions));
+		await until("the download", () => text(m).includes("Downloading qwen3.5:4b: 1.2 GB of 3.3 GB (36%)"));
+		report(0.5, "pulling", { done: 1.65e9, total: 3.3e9 });
+		expect(text(m)).toContain("(50%)");
+		// Nothing else can be begun: no "Set everything up", and the other steps wait.
+		expect(Array.from(el(m).querySelectorAll<HTMLButtonElement>(".lva-setup-list button")).filter((b) => !b.disabled).map((b) => b.textContent)).toEqual([t("setup.cancel")]);
+		expect(el(m).querySelector(".lva-setup-all")).toBeNull();
+		await first.actions.run.run([{ kind: "pull", model: "other", role: "chat" }]);
+		expect(pulls).toBe(1);
+		button(m, t("setup.cancel")).click();
+		await until("the notice", () => Notice.shown.some((n) => n.text === t("setup.cancelled")));
+		await until("the button again", () => el(m).querySelector<HTMLButtonElement>(".lva-setup-all button")?.disabled === false);
+		expect(first.calls).toEqual([]);
+	});
+
+	it("shows in one opened since how a download ended, with no second word about it, and shows the next one while it runs", async () => {
+		const ends: Record<string, { ok(): void; fail(e: Error): void }> = {};
+		let steps = [OK[0], CHAT, EMBED, OK[3]];
+		const first = make([], { evaluate: async () => steps, pull: (model) => new Promise((ok, fail) => (ends[model] = { ok, fail })) });
+		(await until("the button", () => el(first.m).querySelector<HTMLButtonElement>(".lva-setup-all button"))).click();
+		(first.m as unknown as Modal).close();
+		const m = open(new SetupModal(app, first.actions));
+		await until("the download", () => text(m).includes("Downloading qwen3.5:4b"));
+		steps = [OK[0], OK[1], EMBED, OK[3]];
+		ends["qwen3.5:4b"].ok();
+		await until("the next", () => text(m).includes("Downloading nomic-embed-text") && el(m).querySelectorAll(".lva-setup-ok").length === 3);
+		ends["nomic-embed-text"].fail(new Error("network error"));
+		await until("the reason", () => text(m).includes("nomic-embed-text broke off (network error)"));
+		expect(first.calls).toEqual(["use qwen3.5:4b chat"]);
+		expect(Notice.shown).toEqual([]);
+		// And it is still said in the one opened after that.
+		(m as unknown as Modal).close();
+		const third = open(new SetupModal(app, first.actions));
+		await until("the reason again", () => text(third).includes("nomic-embed-text broke off (network error)"));
 	});
 
 	it("without a server it offers what works without one, and looks again by itself until it is there", async () => {

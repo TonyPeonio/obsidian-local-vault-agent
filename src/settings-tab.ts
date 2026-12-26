@@ -82,6 +82,8 @@ export class LocalVaultAgentSettingTab extends PluginSettingTab {
 	hide(): void {
 		super.hide();
 		void this.plugin.embeddingModelChanged();
+		// Once and here, not at every key: an address or a name half typed is nothing to ask a server about.
+		this.plugin.modelsChanged();
 	}
 
 	private scopeSync: number | null = null;

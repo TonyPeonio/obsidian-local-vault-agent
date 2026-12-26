@@ -30,9 +30,9 @@ and link counts Obsidian already has; no note is read and no model is asked to m
 computer that reads slowly, a line under the last two says that they take several minutes the first
 time. Below
 them stands what needs no model at all: *Check my vault* and *Find a passage in my notes*. A
-message that fails because there is no server or no model leads to the setup checklist; one that
-fails because the model does not fit into the memory has a button that makes the context window
-smaller and asks again.
+message that fails because there is no server or no model leads to the setup checklist; while the
+model is still being downloaded, it says how far the download is. One that fails because the model
+does not fit into the memory has a button that makes the context window smaller and asks again.
 
 ### Commands
 
@@ -706,8 +706,11 @@ stay English until they are.
   the conversation is a live region, so new messages are announced; a reply that is being written
   is kept out of it and announced once, when it is finished, instead of with every word; errors
   are alerts; the setup checklist reads each step with its state.
-- **Mobile.** The plugin is not desktop-only: set the server URL to a machine on your network
-  (see [Ollama from a different machine or on mobile](models.md#ollama-from-a-different-machine-or-on-mobile)). Buttons are sized for touch. Model download and streaming need the server to
+- **Mobile.** The plugin is not desktop-only, but a phone cannot run the model: a computer in your
+  network does, once you have let Ollama there listen to the network and set the computer's address
+  as the server URL
+  ([Ollama from a different machine or on mobile](models.md#ollama-from-a-different-machine-or-on-mobile)
+  has the steps, and says who can use the server then). Buttons are sized for touch. Model download and streaming need the server to
   accept requests from Obsidian's origin, as on desktop. Voice input needs Lecture Companion,
   which is desktop-only, and scanned-PDF reading uses the desktop PDF viewer.
 

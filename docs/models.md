@@ -14,8 +14,13 @@
    button for all that is missing, *Set everything up*, with the size of the download on it.
    Each step also has its own button, and a model you already have that can do the job is offered
    beside the download. The download shows how far it is and can be cancelled; what has arrived is
-   kept, and the next try goes on from there. You can close the checklist meanwhile: a notice
-   says when the model is ready. It is also the command **Setup checklist**.
+   kept, and the next try goes on from there. (Ollama keeps it until it is started again; it can
+   then clear what was not finished.) When a download breaks off, its step says why until you try
+   again. You can close the checklist meanwhile, but leave Obsidian open: Ollama ends a download
+   when the program that asked for it is gone. The line under the message box shows how far the
+   download is, and so does the checklist when you open it again, with the button to cancel it. A
+   notice says when the model is ready, or that the download broke off, and stays until you click
+   it. The checklist is also the command **Setup checklist**.
 3. Click **Try it on sample notes**: it creates a small folder (`Local Vault Agent sample`, five
    linked notes: a project with a decision in it, a person, a lecture with a timestamped
    transcript, a daily note) and shows three questions to click. You get a cited answer about
@@ -122,6 +127,63 @@ tests against the wire format; if a server misbehaves, use *Report a problem*.
 
 ## Ollama from a different machine or on mobile
 
-Set the Ollama URL to a LAN address (e.g. `http://192.168.1.10:11434`) and start Ollama with
-`OLLAMA_HOST=0.0.0.0`. Modern Ollama already allows requests from Obsidian (`app://*`); if you
-see a CORS/network error, set `OLLAMA_ORIGINS=app://obsidian.md*` on the Ollama server.
+A phone or tablet cannot run the model itself, and a small laptop may leave it to a stronger
+computer. The model then runs on that computer, and the plugin asks it over your own network.
+
+**1. On the computer with the model, let Ollama listen to the network.** By itself Ollama answers
+only the computer it runs on. Set the environment variable `OLLAMA_HOST` to `0.0.0.0` and start
+Ollama again:
+
+- **Windows.** Quit Ollama (its icon in the taskbar). Open *Settings* (Windows 10: the *Control
+  Panel*), search for *environment variables* and choose *Edit environment variables for your
+  account*. Add a variable with the name `OLLAMA_HOST` and the value `0.0.0.0`, and press *OK*.
+  Start Ollama from the Start menu.
+- **macOS.** Type this in the Terminal, then quit Ollama and open it again. After a restart of the
+  Mac it has to be typed again:
+
+  ```sh
+  launchctl setenv OLLAMA_HOST "0.0.0.0:11434"
+  ```
+- **Linux**, when Ollama runs as a service (its installer sets it up that way). Type
+  `sudo systemctl edit ollama.service`, add these two lines in the editor that opens, and save:
+
+  ```ini
+  [Service]
+  Environment="OLLAMA_HOST=0.0.0.0:11434"
+  ```
+
+  Then `sudo systemctl daemon-reload` and `sudo systemctl restart ollama`.
+- **Started by hand in a terminal:** `OLLAMA_HOST=0.0.0.0 ollama serve` (macOS and Linux).
+
+Newer versions of the Ollama app also have a switch for this in their settings, *Expose Ollama to
+the network*. LM Studio has one too, *Serve on Local Network*; llama.cpp's `llama-server` is
+started with `--host 0.0.0.0`.
+
+**2. Find the address of that computer in your network.** It often begins with `192.168.` or
+`10.`. Windows: type `ipconfig` in a terminal and look for *IPv4 Address*. macOS: *System
+Settings → Network*, your connection, *Details*. Linux: `hostname -I`. Your router may give the
+computer another address some day; most routers can be told to keep it.
+
+**3. Set it in the plugin**, on the phone or the other computer: *Settings → Local Vault Agent →
+Ollama URL*, for example `http://192.168.1.10:11434`, with your computer's address in it. When a
+sync carries the plugin's settings to your other devices, they all get this address; it works on
+the computer with Ollama too.
+
+To see whether it works, open that address in the browser of the phone: it answers *Ollama is
+running*. When it does not:
+
+- Both have to be in the same network. A guest Wi-Fi often keeps its devices apart. The computer
+  must be on and not asleep.
+- The firewall of the computer may be in the way. Windows may ask about Ollama when it starts:
+  allow it for private networks. Otherwise allow incoming connections to TCP port 11434; on Linux
+  with `ufw`, for a network whose addresses begin with `192.168.1.`:
+  `sudo ufw allow from 192.168.1.0/24 to any port 11434 proto tcp`.
+- Ollama already accepts requests from Obsidian (`app://*`). If you still see a CORS or network
+  error, set `OLLAMA_ORIGINS=app://obsidian.md*` on the computer with Ollama, in the same way as
+  `OLLAMA_HOST`.
+
+**Who can use it then: everybody in the same network.** Ollama asks for no password. Whoever is in
+your Wi-Fi can ask your models questions, and download and delete models. Your notes are not stored
+there, but your questions and the passages sent with them go through the network unencrypted. So do
+this in a network you trust, not on a laptop you take to other networks, and never open the port to
+the internet in your router. To undo it, remove the variable and start Ollama again.
