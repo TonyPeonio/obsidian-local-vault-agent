@@ -27,7 +27,7 @@ describe("tool descriptions", () => {
 	it("do not grow: they are sent to the model with every call", () => {
 		// 10,732 characters at 0.8.0. A new parameter or sentence has to be paid for by cutting words elsewhere.
 		const total = TOOLS.reduce((n, t) => n + descriptionChars(t), 0);
-		expect(total).toBeLessThanOrEqual(10732);
+		expect(total, "Every message pays for these characters. Do not shorten another tool, whose words were measured, and do not raise the number: ask the owner, who runs `npm run e2e:large` before and after.").toBeLessThanOrEqual(10732);
 	});
 
 	it("list_files no longer says attachments cannot be read: read_file reads them", () => {

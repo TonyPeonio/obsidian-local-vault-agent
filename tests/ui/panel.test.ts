@@ -213,14 +213,28 @@ describe("under an answer", () => {
 		expect(p.notices.at(-1)).toBe(t("notice.insert.done", { note: "Plan" }));
 	});
 
-	it("'Insert' shows no diff, so it says when the text does something by itself in a note", async () => {
+	it("'Insert' shows a diff first when the text does something by itself in a note", async () => {
+		const block = "```dataviewjs\ndv.pages()\n```";
 		const p = await startPlugin({ notes: { [NOTE]: "alpha beta\n" } });
 		p.app.open(NOTE, "alpha");
-		p.server.replies = [{ content: "```dataviewjs\ndv.pages()\n```" }];
+		p.server.replies = [{ content: block }];
 		await p.ask("Which block lists my notes?");
 		await p.answered();
 		await p.click(t("view.insert"));
-		expect(p.notices.at(-1)).toContain(t("approve.risk.script", { language: "dataviewjs" }));
+		await p.dialogWith(t("approve.risk.script", { language: "dataviewjs" }));
+		expect(p.app.text(NOTE)).toBe("alpha beta\n");
+		await p.click(t("approve.reject"));
+		await settle(20);
+		expect(p.app.text(NOTE)).toBe("alpha beta\n");
+		await p.click(t("view.insert"));
+		await p.dialogWith(NOTE);
+		await p.click(t("approve.approve"));
+		await until("the block", () => p.app.text(NOTE) === `${block} beta\n`);
+		// In a block that shows markdown it is only shown.
+		p.app.edit(NOTE, "````md\nhere\n````\n");
+		p.app.open(NOTE, "here");
+		await p.click(t("view.insert"));
+		await until("the block", () => p.app.text(NOTE) === "````md\n" + block + "\n````\n");
 	});
 
 	it("'Save as a note' shows the new note as a diff, writes it under a free name and opens it", async () => {

@@ -91,6 +91,7 @@ export class ApprovalModal extends Modal {
 		const list = box.createEl("ul");
 		for (const risk of risks.slice(0, RISKS_SHOWN)) list.createEl("li", { text: riskText(risk) });
 		if (risks.length > RISKS_SHOWN) list.createEl("li", { text: t("approve.risks.more", { count: risks.length - RISKS_SHOWN }) });
+		if (risks.some((r) => r.kind === "loads")) box.createDiv({ text: t("approve.risks.address") });
 	}
 
 	/** The buttons for the stage the dialog is in: the three choices, or the question about approving everything. */

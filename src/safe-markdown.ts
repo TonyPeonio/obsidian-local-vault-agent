@@ -34,7 +34,7 @@ const MANY = 100;
 
 const NAMED: Record<string, string> = { colon: ":", sol: "/", bsol: "\\", tab: "", newline: "", amp: "&", quot: '"', apos: "'", lt: "<", gt: ">", lpar: "(", rpar: ")", num: "#", percnt: "%" };
 
-function decoded(s: string): string {
+export function decoded(s: string): string {
 	return s
 		.replace(/&#(?:x([0-9a-f]+)|(\d+));?/gi, (_, hex: string | undefined, dec: string) => {
 			const n = hex ? parseInt(hex, 16) : Number(dec);
@@ -353,10 +353,10 @@ const TAKES_ALL = /^<(?:script|style|pre|textarea|[!?])/i;
 
 /**
  * `drawn`: the text is drawn now, and does not go into a note. `stepwise`: what comes after a tag that takes all is left for the
- * next time, when that tag is words and the code after it is code. `found`: nothing is changed, and the address is told of each
- * thing that would be, "" when it has none that can be read.
+ * next time, when that tag is words and the code after it is code. `found`: nothing is changed; it is told of each thing that
+ * would be, with its place and the address it has, "" when none can be read. It ends the search by returning false.
  */
-function defuseOnce(text: string, drawn: boolean, stepwise: boolean, found?: (address: string) => void): string {
+function defuseOnce(text: string, drawn: boolean, stepwise: boolean, found?: (at: number, address: string) => boolean): string {
 	const code = new Code(text);
 	const remote = remoteNames(text, drawn ? isShownHere : isLocal);
 	const named = Array.from(remote.keys()).some((name) => !name.startsWith("^"));
@@ -402,7 +402,7 @@ function defuseOnce(text: string, drawn: boolean, stepwise: boolean, found?: (ad
 		else change = command(part, macros);
 		if (change && kind === "doubt") change = m[0] === "![" ? { length: 1, by: "! " } : m[0] === "<" ? SPACED : change;
 		// (In raw HTML a tag can go on after a blank line, and a style reaches to its end.)
-		if (change) found?.(addressOf(m[0] === "<" ? text.slice(at, Math.max(end, code.nextBlock(at))) : part, remote));
+		if (change && found && !found(at, addressOf(text.slice(at, Math.min(at + 5 * LONG, m[0] === "<" ? Math.max(end, code.nextBlock(at)) : end)), remote))) return text;
 		// (Where only the addresses are wanted, a picture in a tag that would go as a whole is one of them.)
 		if (!change || found) {
 			starts.lastIndex = at + 1;
@@ -456,6 +456,8 @@ function addressOf(part: string, remote: Map<string, string>): string {
 	if (part.startsWith("<")) {
 		const t = parseTag(part.replace("</", "<"));
 		if (t.name === "style") return addressIn(part.slice(t.length, t.length + LONG).split(/<\/style/i)[0]);
+		// After these, and after a tag that never ends, tags are words, until something closes them that can stand in a title.
+		if (!t.ended || /^<[!?]/.test(part) || SWALLOWS.has(t.name)) return /(?:src|srcset|href|data|poster|background|style)[\s"'>]*=/i.test(decoded(part)) ? addressIn(part) : "";
 		for (const { name, value } of t.attributes) {
 			if (!value || (name === "href" && (t.name === "a" || t.name === "area"))) continue;
 			if (name === "srcset") return far(decoded(value).split(/[\s,]+/).find((u) => !isLocal(u))) || "";
@@ -467,14 +469,23 @@ function addressOf(part: string, remote: Map<string, string>): string {
 	return addressIn(part.slice(0, LONG).split("$")[0]);
 }
 
+/** So many places are looked at in a note. A model that got stuck writes the same mark thousands of times. */
+const PLACES = 300;
+
 /**
- * The addresses from which a note with this text would load something when it is opened: of pictures, frames, sound, styles.
- * For a note nothing is taken out (see note-risks.ts), so it is read as it stands, once.
+ * The addresses from which a note with this text would load something when it is opened, and where: of pictures, frames, sound,
+ * styles. For a note nothing is taken out (see note-risks.ts), so it is read as it stands, once. When there are more places than
+ * anyone looks at, the last one has the address "".
  */
-export function whatLoads(text: string): string[] {
+export function whatLoads(text: string): { at: number; address: string }[] {
 	if (!/!\[|<[a-z/!?]/i.test(text) && !RAW_COMMANDS.test(text)) return [];
-	const out: string[] = [];
-	defuseOnce(text.replace(/^\ufeff+/, "").replace(/\r(?!\n)/g, "\n"), false, false, (address) => address && out.push(address));
+	const out: { at: number; address: string }[] = [];
+	let places = 0;
+	defuseOnce(text.replace(/^\ufeff/, " ").replace(/\r(?!\n)/g, "\n"), false, false, (at, address) => {
+		const last = ++places > PLACES;
+		if (address || last) out.push({ at, address: last ? "" : address });
+		return !last;
+	});
 	return out;
 }
 
@@ -568,7 +579,7 @@ export const COMMAND = /<(?=%[-_]?\s*[*~]?\s*\+)/g;
 const PERHAPS_COMMAND = /(?:<|&lt;?|&#(?:0*60|x0*3c);?)(?=\\?(?:%|&percnt;|&#(?:0*37|x0*25);?)(?![-_]?[*~]?\s*[=#@a-z0-9"'(/.])|<[a-z/!?])/gi;
 
 /** A character without width parts the "<" of such a command from its "%". */
-function commandsAsText(text: string): string {
+export function commandsAsText(text: string): string {
 	if (!/%|&percnt;|&#(?:0*37|x0*25)/i.test(text)) return text;
 	const code = new Code(text);
 	return text.replace(COMMAND, "<\u200b").replace(PERHAPS_COMMAND, (less, at: number) => (code.kind(at) === "code" ? less : `${less}\u200b`));

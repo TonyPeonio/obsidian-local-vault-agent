@@ -92,9 +92,11 @@ line diff before touching the vault (Enter approves, Esc rejects; *Approve all i
 Above the diff the dialog names what the change would bring into the note that does something by
 itself: a picture, frame or style from another computer, which would be asked for each time the note
 is shown; a block that another plugin runs (`dataviewjs`, `js-engine` and any other language that
-is not only coloured); Dataview's inline `$=`; Templater's `<% … %>`. Only what is *new* is named, and
-nothing is forbidden. Such a change is shown even when all others are approved without asking. *Insert
-at cursor* under an answer has no diff, so it says the same in its notice.
+is not only coloured); a query that can draw pictures, whose addresses can be made of your notes'
+names; Dataview's inline `$=`; Templater's `<% … %>`. Only what is *new* is named, and nothing is
+forbidden. Such a change is shown even when all others are approved without asking (unless the
+address is one you typed yourself), and for such a text *Insert at cursor* under an answer shows a
+diff too.
 
 **What it sees on every message.** Besides your question, the model gets an outline of the whole
 vault — every note's folder, name, headings and tags, budgeted to the context window — and, when

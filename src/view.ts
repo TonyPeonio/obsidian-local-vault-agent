@@ -29,7 +29,8 @@ import { StreamRenderer, nextRenderDelay } from "./stream-blocks";
 import { describeCall, describePassage, describeResult, iconFor } from "./tool-cards";
 import { copyAsWritten, copyBlockAsWritten, drawnApart } from "./drawn-page";
 import { withoutModelText } from "./report";
-import { newRisks, riskText } from "./note-risks";
+import { ApprovalModal } from "./approval-modal";
+import { newRisks } from "./note-risks";
 import { forDrawing } from "./safe-markdown";
 import { linkNoteTimestamps, modelTurn, playAt, turnNotes, type Timestamp } from "./timestamps";
 import { TurnProgress, formatDuration, formatTokens, phaseText, shouldNotify, summaryText } from "./turn-progress";
@@ -2228,18 +2229,33 @@ export class AgentView extends ItemView {
 		return this.plugin.saveAnswer(question, answer, this.chatId, this.conversation.messages.length);
 	}
 
-	/** Puts `text` at the cursor (over the selection) of the note the user was last in; the chat has the focus when this is clicked. */
-	insertAtCursor(text: string): void {
+	/**
+	 * Puts `text` at the cursor (over the selection) of the note the user was last in; the chat has the focus when this is clicked.
+	 * One click, for the user has read the answer. But in the chat a block for another plugin was shown as text, and in an open
+	 * note it runs at once: what does something by itself there is shown as a diff first.
+	 */
+	async insertAtCursor(text: string): Promise<void> {
 		const view = this.plugin.activeEditorView();
 		if (!view) {
 			new Notice(t("notice.insert.noNote"));
 			return;
 		}
-		view.editor.replaceSelection(text);
+		const { editor, file } = view;
+		const note = file?.basename ?? "";
+		const before = editor.getValue();
+		const after = before.slice(0, editor.posToOffset(editor.getCursor("from"))) + text + before.slice(editor.posToOffset(editor.getCursor("to")));
+		if (newRisks(before, after).length > 0) {
+			const modal = new ApprovalModal(this.app, { tool: "edit_note", path: file?.path ?? note, before, after, summary: t("insert.summary", { note }) });
+			modal.open();
+			if ((await modal.result) === "reject") return;
+			if (view.file !== file || editor.getValue() !== before) {
+				new Notice(t("notice.changedMeanwhile", { note }), 8000);
+				return;
+			}
+		}
+		editor.replaceSelection(text);
 		// Named, because the note is not the panel the user is looking at.
-		// No diff was shown, so what does something by itself in a note is named here.
-		const risks = newRisks("", text).slice(0, 3).map(riskText);
-		new Notice([t("notice.insert.done", { note: view.file?.basename ?? "" }), ...risks].join("\n"), risks.length ? 12000 : undefined);
+		new Notice(t("notice.insert.done", { note }));
 	}
 }
 
@@ -2477,7 +2493,7 @@ function addAnswerActions(view: AgentView, root: HTMLElement, content: string, q
 	});
 	const insert = actions.createEl("button", { cls: "clickable-icon lva-icon-btn", attr: { "aria-label": t("view.insert") } });
 	setIcon(insert, "file-input");
-	insert.addEventListener("click", () => view.insertAtCursor(content));
+	insert.addEventListener("click", () => void view.insertAtCursor(content));
 	const save = actions.createEl("button", { cls: "clickable-icon lva-icon-btn", attr: { "aria-label": t("view.saveNote") } });
 	setIcon(save, "file-plus");
 	save.addEventListener("click", () => {

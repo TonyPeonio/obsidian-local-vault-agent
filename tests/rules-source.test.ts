@@ -38,6 +38,10 @@ const LOADS = /\.(?:src|srcset|poster|background|backgroundImage)\s*=(?!=)|new (
 const WRITE = /\bvault\)?\.(?:create|createBinary|createFolder|modify|modifyBinary|process|append|appendBinary|delete|trash|rename|copy)\(|fileManager\.\w+\(|\beditor\)?\??\.setValue\(|\.(?:replaceSelection|replaceRange|setLine|transaction)\(/i;
 /** The same by the file system, where neither the vault nor its excluded folders are asked. */
 const ADAPTER = /\badapter\)?\.(?:write|writeBinary|append|appendBinary|process|remove|rmdir|rename|copy|mkdir|trashLocal|trashSystem)\(/;
+/** Reads that go to Obsidian itself, which knows nothing of the folders the user excluded. */
+const READ = /\bgetMarkdownFiles\(|\.getFiles\(|\bgetAllLoadedFiles\(|\bcachedRead\(|\bapp\.vault\.(?:read|readBinary|getResourcePath)\(|\bmetadataCache\.(?:getFileCache|getCache|getFirstLinkpathDest|resolvedLinks|unresolvedLinks)\b|\bgetActiveFile\(/;
+/** A sentence for the user that stands in the code and not in i18n.ts. */
+const WORDS_IN_PLACE = /new Notice\(\s*["`][A-Z]|\.(?:setName|setDesc|setButtonText|setPlaceholder|setTooltip|setTitle)\(\s*["`][A-Z]|\btext:\s*["`][A-Z]/;
 const NODE = /from "(?:node:[a-z/_]+|fs|fs\/promises|path|os|child_process|worker_threads|net|https?|crypto|url|electron|@electron\/\w+)"|\brequire\(|\bimport\(|\bprocess\.(?:env|platform|cwd)|\bBuffer\./;
 const SWITCHED_OFF = /\b(?:it|describe|test)\b(?:\.\w+)*\.(?:only|skip|todo|fails|skipIf|runIf)\b/;
 
@@ -50,6 +54,8 @@ describe("the rules see what they are for", () => {
 		["addresses", LOADS, ["img.src = url;", "new Image()", 'el.setAttribute("src", url)', 'createEl("img", { attr: { src: `https://${host}` } })', "el.style.background = x;"], ["if (a.src === b) c();", "{ src: string }", 'a.setAttribute("aria-label", x)']],
 		["writes", WRITE, ["await this.app.vault.modify(file, text);", "app.vault.process(file, f)", 'editor.setValue("")', "view.editor.replaceRange(a, b)", "view.editor.replaceSelection(a)", "e.setLine(1, a)", "editor.transaction({})", "app.fileManager.trashFile(file)"], ["tx.setValue(s.model)", "vault.read(path)", "this.vault.createdAt(x)"]],
 		["the file system", ADAPTER, ['app.vault.adapter.process("A.md", f)', 'adapter.trashLocal("A.md")', "adapter.write(a, b)", "adapter.copy(a, b)"], ["adapter.exists(p)", "adapter.read(p)", "adapter.stat(p)"]],
+		["reads", READ, ["this.app.vault.getMarkdownFiles()", "await this.app.vault.cachedRead(file)", "app.metadataCache.getFileCache(file)", "app.workspace.getActiveFile()"], ["this.vault.read(path)", "this.vault.listNotes()", "adapter.read(p)"]],
+		["words in place", WORDS_IN_PLACE, ['new Notice("Open a note first.")', '.setName("Topic")', 'createEl("p", { text: "Nothing found." })'], ['new Notice(t("notice.busy"))', ".setName(t(key))", '{ text: "·" }', "{ text: name }"]],
 		["Node", NODE, ['import { readFile } from "fs/promises";', 'await import("node:fs")', 'require("fs")', "process.env.HOME"], ['import { Notice } from "obsidian";', "vault.process(x)", "this.process()"]],
 		["tests that do not run", SWITCHED_OFF, ["it.skip(", "it.skip.each([[1]])(", "describe.only.each(x)(", 'it.todo("x")', "it.skipIf(true)(", "test.fails("], ["it.each([1])(", "plan.skipped", "it('is the only one', f)"]],
 	])("%s", (_what, rule, caught, left) => {
@@ -89,6 +95,14 @@ describe("nothing leaves the computer unasked", () => {
 describe("nothing outside the vault is read", () => {
 	it("Obsidian is asked for a file by its path in one place, which leaves out those that are not in the vault", () => {
 		expect(found(/\bgetFileByPath\(|\bgetAbstractFileByPath\w*\(|\bresolveFileUrl\(|\bresolveFilePath\(/).map((l) => l.replace(/:\d+ .*/, ""))).toEqual(["src/obsidian-vault.ts"]);
+	});
+});
+
+describe("an excluded folder is never read", () => {
+	it("the number of places that ask Obsidian itself is known: use `vault.listNotes()` and `vault.read()`, which leave those folders out", () => {
+		// A place that cannot do without asks `commandAllowedOn` or `stopsOnExcluded` first, gets a test with an
+		// excluded folder (tests/excluded-commands.test.ts), and is only then counted here.
+		expect(counted(READ)).toEqual({ "src/main.ts": 13, "src/obsidian-vault.ts": 16 });
 	});
 });
 

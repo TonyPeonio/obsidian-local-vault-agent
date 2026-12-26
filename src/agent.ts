@@ -1225,8 +1225,8 @@ export class Agent {
 				// always shown, even when changes are otherwise approved without asking.
 				const unasked = askedAQuestion && (cfg.autoApprove || conversation.approveAll);
 				const unattended = cfg.autoApprove || conversation.approveAll;
-				// The user cannot have meant a picture from a stranger's server, or code for another plugin, when approving what was still to come.
-				if (unattended && !unasked && mayPassUnseen(req)) return "approve";
+				// The user cannot have meant a picture from a stranger's server, or code for another plugin, when approving what was still to come. (One whose address they typed, they meant.)
+				if (unattended && !unasked && mayPassUnseen(req, typedWords(userText))) return "approve";
 				const decision = await this.deps.approve(unattended ? { ...req, caution: unasked ? UNASKED_WRITE_CAUTION : RISKY_WRITE_CAUTION } : req);
 				if (decision === "approve-all") conversation.approveAll = true;
 				if (decision === "reject") rejected = true;

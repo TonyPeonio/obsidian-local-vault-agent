@@ -346,6 +346,12 @@ export class FakeEditor {
 	getSelection(): string {
 		return this.readText().slice(this.from, this.to);
 	}
+	getValue(): string {
+		return this.readText();
+	}
+	posToOffset(at: { line: number; ch: number }): number {
+		return this.readText().split("\n").slice(0, at.line).reduce((n, l) => n + l.length + 1, 0) + at.ch;
+	}
 	replaceSelection(text: string): void {
 		const all = this.readText();
 		this.writeText(all.slice(0, this.from) + text + all.slice(this.to));

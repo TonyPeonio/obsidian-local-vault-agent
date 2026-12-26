@@ -58,11 +58,11 @@ describe("the approval dialog", () => {
 		const picture = "![a](https://evil.example/x.png)";
 		const program = "```dataviewjs\ndv.pages()\n```";
 		expect(list("one\n", `one\n${picture}\n\n${program}\n\n<% x %> \`$= y\`\n\n\`\`\`plantuml\nA\n\`\`\`\n`)).toEqual([
-			t("approve.risk.loads", { host: "evil.example" }),
+			t("approve.risk.loads", { host: "evil.example", address: "https://evil.example/x.png" }),
 			t("approve.risk.script", { language: "dataviewjs" }),
-			t("approve.risk.block", { language: "plantuml" }),
-			t("approve.risk.inline"),
 			t("approve.risk.templater"),
+			t("approve.risk.inline"),
+			t("approve.risk.block", { language: "plantuml" }),
 		]);
 		expect(list(`${picture}\n`, `${picture}\nmore\n`)).toEqual([]);
 		expect(list("a.md", "<% x %>.md", "move_note")).toEqual([]);

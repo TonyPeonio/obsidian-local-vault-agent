@@ -2002,6 +2002,9 @@ export const deleteFile: ToolDefinition = {
 	},
 };
 
+/** ".txt" of "Clippings/page.TXT ", "" when the name has none. */
+const extensionOf = (path: string) => /[^\\/](\.[^.\\/\s]+)\s*$/.exec(path)?.[1].toLowerCase() ?? "";
+
 export const moveNote: ToolDefinition = {
 	name: "move_note",
 	description:
@@ -2023,6 +2026,10 @@ export const moveNote: ToolDefinition = {
 		let wanted = str(args, "new_path");
 		// "Archive/" is a folder, and "/" the vault itself: the file keeps its name.
 		if (/[\\/]\s*$/.test(wanted)) wanted = wanted.trimEnd() + path.slice(path.lastIndexOf("/") + 1);
+		// A saved page, "page.txt", is never drawn. As "page.md" it would be: with its pictures, and with the blocks other plugins run.
+		const kind = isNote ? "" : extensionOf(path);
+		if (kind && !extensionOf(wanted)) wanted = wanted.trimEnd() + kind;
+		else if (kind && extensionOf(wanted) !== kind) throw new ToolError(`Keep the file's extension (${kind}): a move does not change what kind of file it is.`);
 		const newPath = inKnownFolder(ctx.vault, isNote ? normalizeNotePath(wanted, ctx.configDir) : normalizeFilePath(wanted, ctx.configDir));
 		if (newPath === path) return "The new path is the same as the current one; nothing moved.";
 		const there = ctx.vault.fileAt(newPath);

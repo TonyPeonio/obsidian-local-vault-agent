@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
+import { buildSystemPrompt } from "../src/agent";
 import { LECTURE_TOOLS } from "../src/lecture-companion";
+import { conventionsTemplate, editSelectionPrompt, processDailyNotesPrompt, reformatPrompt, summarizePrompt } from "../src/prompts";
+import { quickSystemPrompt } from "../src/quick";
 import { redact, safeSettings } from "../src/report";
 import { keywordSearch } from "../src/search";
 import { DEFAULT_SETTINGS, SETTINGS_VERSION, migrateSettings, type LocalVaultAgentSettings } from "../src/settings";
 import { ALL_TOOLS } from "../src/tools";
+import { planRevert } from "../src/undo";
 import type { ApprovalDecision, ApprovalRequest, ChangeRecord, ToolContext, ToolDefinition } from "../src/types";
 import { readImage } from "../src/vision";
 import { FakeVault } from "./fakes";
@@ -82,6 +86,40 @@ const READS: Record<string, Record<string, unknown>> = {
 	read_image: { path: "a.png" },
 };
 
+/** Length and check number of each text (see "the words the model reads"). */
+const MEASURED_WORDS: Record<string, string> = {
+	append_to_note: "294 6r06hz",
+	create_note: "369 9naebb",
+	delete_file: "457 1lpkn1j",
+	"edit the selection": "526 quvc3s",
+	edit_note: "770 19msyjb",
+	edit_notes: "1415 1u4io20",
+	find_in_note: "732 8lrnqx",
+	get_active_note: "229 wccwso",
+	grep_vault: "1176 5q3taf",
+	lecture_transcript: "604 1h3ewzd",
+	list_files: "826 14528i7",
+	list_lectures: "772 116pfm8",
+	list_notes: "1045 131nmbx",
+	list_sections: "1368 gqevtr",
+	move_note: "470 rylmfn",
+	"process the daily notes": "1952 pslztv",
+	read_file: "424 1gfxeii",
+	read_image: "650 70b9d8",
+	read_note: "534 1xf6n2z",
+	read_section: "622 5n2eg9",
+	"reformat a note": "446 160revw",
+	replace_note: "477 13qed88",
+	replace_section: "742 1alu396",
+	search_notes: "510 11e5cvp",
+	search_passages: "675 wr5rkx",
+	"summarize a note": "91 lezxig",
+	"the conventions note": "677 1a8ofjy",
+	"the instructions": "7517 1ubtvzd",
+	"the instructions of a quick answer": "871 8e6gx0",
+	vault_overview: "166 ha3dl8",
+};
+
 function context(decision: ApprovalDecision = "approve", over: Partial<ToolContext> = {}) {
 	const vault = new FakeVault({ [NOTE]: TEXT, "Other.md": "see [[Plan]]\n" });
 	vault.seedFile("a.txt");
@@ -103,6 +141,33 @@ function context(decision: ApprovalDecision = "approve", over: Partial<ToolConte
 	const all = async () => Object.fromEntries(await Promise.all(vault.listNotes().map(async (n) => [n.path, await vault.read(n.path)])));
 	return { ctx, vault, asked, recorded, all };
 }
+
+/** The number of characters, and a number that is another one when a single character is. */
+function fingerprint(text: string): string {
+	let h = 5381;
+	for (let i = 0; i < text.length; i++) h = (Math.imul(h, 33) ^ text.charCodeAt(i)) >>> 0;
+	return `${text.length} ${h.toString(36)}`;
+}
+
+describe("the words the model reads", () => {
+	it("are the measured ones", () => {
+		// A better sentence can make the answers worse, and only a model shows it. So this is a stop sign, not a ban: the owner runs
+		// `npm run e2e:large` (or the workflow bench-quick, for the short request) before and after, and then the line here changes too.
+		const vault = new FakeVault({ [NOTE]: TEXT, "Other.md": "see [[Plan]]\n" });
+		const config = { model: "m", numCtx: 32768, temperature: 0.2, keepAlive: "5m", maxIterations: 12, maxToolResultChars: 12000, autoApprove: false, autoContinue: true, extraSystemPrompt: "" };
+		const now: Record<string, string> = {
+			"the instructions": fingerprint(buildSystemPrompt(vault, config, "Be kind.")),
+			"the instructions of a quick answer": fingerprint(quickSystemPrompt({ language: "", extra: "", conventions: null })),
+			"reformat a note": fingerprint(reformatPrompt(NOTE, TEXT)),
+			"summarize a note": fingerprint(summarizePrompt(NOTE)),
+			"edit the selection": fingerprint(editSelectionPrompt(NOTE, "alpha", "shorter")),
+			"process the daily notes": fingerprint(processDailyNotesPrompt({ folder: "Daily", heading: "Capture", destination: "Topics", move: true })),
+			"the conventions note": fingerprint(conventionsTemplate()),
+			...Object.fromEntries(TOOLS.map((tool) => [tool.name, fingerprint(JSON.stringify([tool.description, tool.parameters]))])),
+		};
+		expect(now).toEqual(MEASURED_WORDS);
+	});
+});
 
 describe("the tools", () => {
 	it("have the names and parameters they had", () => {
@@ -149,6 +214,9 @@ describe("the tools", () => {
 		const after = await yes.all();
 		expect(after).not.toEqual(before);
 		if (name !== "delete_file" && name !== "move_note") expect(after[yes.asked[0].path]).toBe(yes.asked[0].after);
+		// A tool that makes a note under another name than create_note would leave an empty one behind here: it needs a case in planRevert.
+		await (await planRevert({ ...yes.recorded[0], id: 1, time: 0, turn: 0, summary: "" }, yes.vault)).apply();
+		expect(await yes.all()).toEqual(before);
 	});
 
 	it.each(Object.entries(WRITES).filter(([n]) => n !== "create_note" && n !== "move_note"))("%s writes nothing over a note that changed while its diff was open", async (name, args) => {

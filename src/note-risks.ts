@@ -1,6 +1,6 @@
 import { Code } from "./code-in-markdown";
 import { t } from "./i18n";
-import { addressIn, isPlainLanguage, isQuietDrawing, namedBlocks, whatLoads } from "./safe-markdown";
+import { addressIn, commandsAsText, decoded, isPlainLanguage, isQuietDrawing, namedBlocks, whatLoads } from "./safe-markdown";
 
 /**
  * What a change would put into a note that does something by itself: loads a thing from the internet
@@ -12,21 +12,28 @@ import { addressIn, isPlainLanguage, isQuietDrawing, namedBlocks, whatLoads } fr
  * Only what is new is named. What the note had before, also at another place, is not.
  */
 export interface Risk {
-	/** `loads`: from the internet. `runs`: by a plugin, if it is there. */
-	kind: "loads" | "runs";
+	/** `loads`: from the internet. `runs`: by a plugin, if it is there. `asks`: a query that can draw pictures, with an address made of what is in the notes. */
+	kind: "loads" | "runs" | "asks";
 	/** The computer it is loaded from, the language of a block of code, or the sign of a command; "" when it cannot be told. */
 	what: string;
-	/** The same thing at another place, or written with other spaces, has the same key. */
+	/** The same thing at another place, or written with other spaces, has the same key: the address, or the words of the code. */
 	key: string;
+	/** Where it starts in the text. */
+	at: number;
 }
 
 /**
  * Blocks that only list or draw what is in the vault. (Any other language that is not one of a
  * program is named: whether a plugin knows it, and what that does with it, cannot be known here.)
  */
-const QUIET_BLOCKS = /^(?:dataview|tasks|query|base|bases|toc|table-of-contents|chart|abc|ad-[\w-]+)$/i;
+const QUIET_BLOCKS = /^(?:dataview|tasks|query|base|bases|toc|table-of-contents|chart|abc)$/i;
+/** A block whose words are drawn like those of a note. */
+const NOTE_IN_A_BLOCK = /^ad-[\w-]+$/i;
+/** How much of the words behind a `<code>` is looked at. */
+const FAR = 2000;
 
 const squeezed = (s: string) => s.replace(/\s+/g, " ").trim();
+const unquoted = (s: string) => squeezed(s.replace(/^[\s>]+/gm, ""));
 
 /** The host of an address, as it is read aloud in a question: without a user's name and a port. */
 function hostOf(address: string): string {
@@ -35,67 +42,130 @@ function hostOf(address: string): string {
 	return m ? m[1].toLowerCase().slice(0, 80) : "";
 }
 
-/** Everything in a note that would load something or be run. */
-export function risksIn(text: string): Risk[] {
-	const out: Risk[] = [];
-	for (const address of whatLoads(text)) out.push({ kind: "loads", what: hostOf(address), key: address });
-	if (/```|~~~|`[\s>]*\$=/.test(text)) {
-		const code = new Code(text);
-		for (const { line, info } of namedBlocks(code)) {
-			const language = /^\{?\.?([^\s{}:,(=[]+)/.exec(info)?.[1] ?? info;
-			if (isPlainLanguage(info) || QUIET_BLOCKS.test(language)) continue;
-			const words = code.blockText(line).split("\n").slice(1).join("\n");
-			if (/^mermaid$/i.test(language)) {
-				// Obsidian draws it itself. It matters only when a picture can be in it, and not for where a click leads.
-				const drawn = words.replace(/^[\s>]*(?:click|links?)\b.*$/gim, "");
-				const address = isQuietDrawing(drawn) ? "" : addressIn(drawn);
-				if (address) out.push({ kind: "loads", what: hostOf(address), key: address });
-				continue;
-			}
-			out.push({ kind: "runs", what: language.slice(0, 40), key: `${language}\n${squeezed(words.replace(/^[\s>]+/gm, ""))}` });
-		}
-		for (const [s, e] of code.allInline()) {
-			const words = squeezed(text.slice(s, e).replace(/^`+|`+$/g, ""));
-			if (words.startsWith("$=")) out.push({ kind: "runs", what: "$=", key: words });
-		}
+/**
+ * Whether a query can draw a picture: Dataview draws the strings of a table as markdown, and a base has image(). With
+ * `"![](https://a.example/?" + file.name + ")"` the name of every note goes to that computer. The address may be put
+ * together from pieces, so a string with a bracket in it is enough; ordinary queries have none.
+ */
+const drawsMore = (query: string) => addressIn(query) !== "" || /\b(?:image|html)\s*\(/i.test(query) || Array.from(query.matchAll(/"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'/g)).some((m) => /[[<]/.test(m[1] ?? m[2]));
+
+/** The words of a drawing without the lines that say where a click leads: nothing is loaded for those. */
+const drawnOnly = (drawing: string) => drawing.replace(/^[\s>]*(?:click|links?)\b.*$/gim, "");
+/** Ways to write an address so that it cannot be read here. */
+const WRITTEN_ODDLY = /\\u[0-9a-f]{4}|%[0-9a-f]{2}|[^\s>][^\S\n]*%%\{|\b(?:properties|details)\b/i;
+
+/** What a block of code in this language does. `depth`: a block in a block that is drawn like a note. */
+function ofBlock(info: string, words: string, at: number, depth: number): Risk[] {
+	if (isPlainLanguage(info)) return [];
+	const language = /^\{?\.?([^\s{}:,(=[]+)/.exec(info)?.[1] ?? info;
+	const what = language.slice(0, 40);
+	const key = `${language}\n${unquoted(words)}`;
+	if (/^mermaid$/i.test(language)) {
+		// Obsidian draws it itself, so it matters only when a picture can be in it.
+		const drawing = drawnOnly(words);
+		if (isQuietDrawing(drawing)) return [];
+		const address = addressIn(drawing);
+		return address || WRITTEN_ODDLY.test(drawing) ? [{ kind: "loads", what: hostOf(address), key: address || key, at }] : [];
 	}
-	// Templater runs these when a note is made, in a block of code as well.
+	if (NOTE_IN_A_BLOCK.test(language)) return depth > 2 ? [] : allIn(words, depth + 1).map((r) => ({ ...r, at }));
+	// "filter by function …" of Tasks is a program.
+	if (QUIET_BLOCKS.test(language) && !(/^tasks$/i.test(language) && /\bby\s+function\b/i.test(words))) return drawsMore(words) ? [{ kind: "asks", what, key, at }] : [];
+	return [{ kind: "runs", what, key, at }];
+}
+
+/** What Dataview does with code within a line: "$= …" is a program, "= …" a query. */
+function ofInline(code: string, at: number): Risk[] {
+	const words = squeezed(code);
+	if (words.startsWith("$=")) return [{ kind: "runs", what: "$=", key: words, at }];
+	return words.startsWith("=") && drawsMore(words) ? [{ kind: "asks", what: "=", key: words, at }] : [];
+}
+
+/** Templater's commands. It puts what they give into the note, also in a block of code. */
+function commandsIn(text: string, code: Code): Risk[] {
+	const out: Risk[] = [];
 	for (let at = text.indexOf("<%"); at >= 0; ) {
 		const end = text.indexOf("%>", at);
 		if (end < 0) break;
-		out.push({ kind: "runs", what: "<%", key: squeezed(text.slice(at, end)) });
+		const command = text.slice(at, end);
+		// "<%= x %>" and "<%# x %>" are of other templates, and in code "<% if (x) { %>" is one a web developer keeps there.
+		const templater = /^<%[-_]?\s*[*~+]/.test(command) || /\btp\./.test(command);
+		if (templater || (!/^<%[=#@%]/.test(command) && code.kind(at) !== "code")) out.push({ kind: "runs", what: "<%", key: squeezed(command), at });
 		at = text.indexOf("<%", end);
 	}
+	// "&lt;%+ … %>" is one as well once it is drawn.
+	if (out.length === 0 && commandsAsText(text) !== text) out.push({ kind: "runs", what: "<%", key: "<%", at: 0 });
 	return out;
+}
+
+function allIn(text: string, depth: number): Risk[] {
+	const out: Risk[] = whatLoads(text).map(({ at, address }) => ({ kind: "loads", what: hostOf(address), key: address, at }));
+	const blocks = /```|~~~|`[\s>]*\$?=|<code\b|(?: {4}|\t)\s*\$?=/i.test(text);
+	if (!blocks && !/%|&percnt;/i.test(text)) return out;
+	const code = new Code(text);
+	if (blocks) {
+		for (const { line, at, info } of namedBlocks(code)) out.push(...ofBlock(info, code.blockText(line).split("\n").slice(1).join("\n"), at, depth));
+		for (const [s, e] of code.allInline()) out.push(...ofInline(text.slice(s, e).replace(/^`+|`+$/g, "").replace(/^\s*\n[\s>]*/, ""), s));
+		// A block that only begins with "$=" is one for Dataview too, whatever its language.
+		for (const at of code.wordsOfBlocks()) if (/^[\s>]*\$=/.test(text.slice(at, at + 200))) out.push(...ofInline(text.slice(at, at + 200).split("\n")[0], at));
+		// In a comment with a footnote, which Obsidian shows, code goes on over the beginning of a block.
+		for (const m of text.matchAll(/`(?=\s*(?:\n[\s>]*)?\$=)/g)) if (code.kind(m.index + 1) === "doubt" || code.inNotedComment(m.index)) out.push({ kind: "runs", what: "$=", key: squeezed(text.slice(m.index + 1, m.index + 200)), at: m.index });
+		// Plugins look at the page, where code written as HTML is code.
+		for (const m of text.matchAll(/<code\b([^>]{0,200})>/gi)) {
+			if (code.kind(m.index) === "code") continue;
+			const words = decoded(text.slice(m.index + m[0].length, m.index + m[0].length + FAR).split(/<\/code/i)[0]);
+			const language = /\blanguage-([^\s"']+)/i.exec(decoded(m[1]))?.[1];
+			out.push(...(language ? ofBlock(language, words, m.index, depth) : ofInline(words, m.index)));
+		}
+	}
+	out.push(...commandsIn(text, code));
+	return out.sort((a, b) => a.at - b.at);
+}
+
+/** Everything in a note that would load something or be run, in the order of the text. */
+export function risksIn(text: string): Risk[] {
+	return allIn(text, 0);
 }
 
 /** What of it `after` has and `before` has not, each thing once. */
 export function newRisks(before: string, after: string): Risk[] {
 	const now = risksIn(after);
 	if (now.length === 0) return [];
-	const there = new Map<string, number>();
 	const id = (r: Risk) => `${r.kind} ${r.key}`;
+	const there = new Map<string, number>();
 	for (const r of risksIn(before)) there.set(id(r), (there.get(id(r)) ?? 0) + 1);
 	const out = new Map<string, Risk>();
 	for (const r of now) {
 		const left = there.get(id(r)) ?? 0;
 		if (left > 0) there.set(id(r), left - 1);
-		else out.set(`${r.kind} ${r.what}`, out.get(`${r.kind} ${r.what}`) ?? r);
+		else if (!out.has(id(r))) out.set(id(r), r);
 	}
 	return Array.from(out.values());
 }
 
+/** An address can be as long as a note. */
+const ADDRESS_SHOWN = 160;
+
 /** What one of them is, in words. */
 export function riskText(risk: Risk): string {
-	if (risk.kind === "loads") return risk.what ? t("approve.risk.loads", { host: risk.what }) : t("approve.risk.loadsSomewhere");
+	if (risk.kind === "loads") {
+		if (!risk.what) return t("approve.risk.loadsSomewhere");
+		return t("approve.risk.loads", { host: risk.what, address: risk.key.length > ADDRESS_SHOWN ? `${risk.key.slice(0, ADDRESS_SHOWN)}…` : risk.key });
+	}
+	if (risk.kind === "asks") return t("approve.risk.query", { language: risk.what });
 	if (risk.what === "<%") return t("approve.risk.templater");
 	if (risk.what === "$=") return t("approve.risk.inline");
-	return t(/^(?:dataviewjs|js-engine|jsx?:|tsx?:)/i.test(risk.what) ? "approve.risk.script" : "approve.risk.block", { language: risk.what });
+	return t(/^(?:dataviewjs|js-engine|tasks)$/i.test(risk.what) ? "approve.risk.script" : "approve.risk.block", { language: risk.what });
 }
 
-/** Whether a change may be written without its diff where the user approved all of them: not one that brings something of this kind. */
-export function mayPassUnseen(req: { tool: string; before: string; after: string }): boolean {
-	return req.tool === "move_note" || newRisks(req.before, req.after).length === 0;
+/**
+ * Whether a change may be written without its diff where the user approved all of them: not one that brings something of this
+ * kind. An address the user typed is theirs (`typed`: their own words, without what they quoted or attached), but only
+ * letter for letter: with "?d=…" behind it, it is another one.
+ */
+export function mayPassUnseen(req: { tool: string; before: string; after: string }, typed = ""): boolean {
+	if (req.tool === "move_note") return true;
+	const theirs = new Set(typed.split(/[\s<>()"']+/).flatMap((word) => [word, word.replace(/[.,;:!?]+$/, "")]));
+	return newRisks(req.before, req.after).every((r) => r.kind === "loads" && theirs.has(r.key));
 }
 
 /** Shown over such a diff, which the user did not expect. */

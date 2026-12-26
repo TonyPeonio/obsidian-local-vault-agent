@@ -750,6 +750,16 @@ describe("read_section / extractSection", () => {
 });
 
 describe("move_note", () => {
+	it("a file stays the kind of file it is: a saved page does not become a note", async () => {
+		const vault = new FakeVault({ "Clippings/page.txt": "<%* x %>", "Recordings/rec.webm": "x" });
+		const { ctx, approvals } = makeCtx(vault);
+		await expect(moveNote.execute({ path: "Clippings/page.txt", new_path: "Clippings/page.md" }, ctx)).rejects.toThrow("Keep the file's extension (.txt)");
+		expect(approvals).toEqual([]);
+		// A small model leaves it out.
+		await moveNote.execute({ path: "Recordings/rec.webm", new_path: "Recordings/Talk" }, ctx);
+		expect(vault.exists("Recordings/Talk.webm")).toBe(true);
+	});
+
 	it("moves a note after approval, creating folders, and records the change", async () => {
 		const vault = freshVault();
 		const { ctx, approvals } = makeCtx(vault);
