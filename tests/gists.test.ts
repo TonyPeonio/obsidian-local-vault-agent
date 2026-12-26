@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { GistCache, cleanGist, gistPrompt, type GistData } from "../src/gists";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { GistCache, cleanGist, gistPrompt, type GistData, type GistStatus } from "../src/gists";
 import { FakeOllama, FakeVault } from "./fakes";
 
 class MemoryStore {
@@ -94,6 +94,95 @@ describe("GistCache", () => {
 		const off = setup([{ content: "never" }], { enabled: false });
 		await off.gists.syncAll();
 		expect(off.ollama.requests).toHaveLength(0);
+	});
+
+	describe("a folder of many notes is deleted or renamed", () => {
+		afterEach(() => vi.useRealTimers());
+
+		/** 100 short notes (their own gist, so no model is asked), and how often the vault was gone through. */
+		function many(enabled: boolean) {
+			const vault = new FakeVault(Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`N/${i}.md`, `Short ${i}.`])));
+			const walks = { n: 0 };
+			const list = vault.listNotes.bind(vault);
+			vault.listNotes = () => (walks.n++, list());
+			const state = { enabled };
+			const heard: GistStatus[] = [];
+			const gists = new GistCache(new FakeOllama([]).asClient(), vault, new MemoryStore(), { getModel: () => "fake", isEnabled: () => state.enabled, shouldIndex: (p) => p.endsWith(".md"), onStatus: (s) => heard.push(s) });
+			const folder = async () => {
+				for (let i = 0; i < 50; i++) {
+					await vault.trash(`N/${i}.md`);
+					gists.remove(`N/${i}.md`);
+					// The chat's status line asks at each event of the index too.
+					gists.status();
+				}
+				for (let i = 50; i < 100; i++) {
+					await vault.rename(`N/${i}.md`, `Moved/${i}.md`);
+					gists.rename(`N/${i}.md`, `Moved/${i}.md`);
+					gists.status();
+				}
+			};
+			return { vault, gists, walks, heard, state, folder };
+		}
+
+		it("gists switched off: the vault is not gone through once, and nobody is told anything", async () => {
+			vi.useFakeTimers();
+			const s = many(false);
+			await s.folder();
+			await vi.advanceTimersByTimeAsync(5000);
+			expect(s.walks.n).toBe(0);
+			expect(s.heard).toEqual([]);
+		});
+
+		it("switched on: a few times, and what is told in the end is right", async () => {
+			vi.useFakeTimers();
+			const s = many(true);
+			await s.gists.syncAll();
+			expect(s.gists.status()).toMatchObject({ done: 100, total: 100, pending: 0 });
+			s.walks.n = s.heard.length = 0;
+			await s.folder();
+			await vi.advanceTimersByTimeAsync(5000);
+			expect(s.walks.n).toBeLessThan(5);
+			expect(s.heard.length).toBeLessThan(5);
+			expect(s.heard.at(-1)).toMatchObject({ done: 50, total: 50, pending: 0 });
+			expect(s.gists.get("Moved/70.md")).toBe("Short 70.");
+			// One more, just after the notes were counted: told as well.
+			s.gists.status();
+			await s.vault.trash("Moved/70.md");
+			s.gists.remove("Moved/70.md");
+			await vi.advanceTimersByTimeAsync(5000);
+			expect(s.heard.at(-1)).toMatchObject({ done: 49, total: 49 });
+			// And one without a gist yet, which was counted too.
+			s.vault.seed("New.md", "Made and thrown away.");
+			await vi.advanceTimersByTimeAsync(5000);
+			expect(s.gists.status().total).toBe(50);
+			await s.vault.trash("New.md");
+			s.gists.remove("New.md");
+			await vi.advanceTimersByTimeAsync(5000);
+			expect(s.heard.at(-1)).toMatchObject({ done: 49, total: 49 });
+		});
+
+		it("switched off with gists from before: they follow the notes, so that they are right when it is switched on again", async () => {
+			vi.useFakeTimers();
+			const s = many(true);
+			await s.gists.syncAll();
+			s.state.enabled = false;
+			s.walks.n = 0;
+			await s.folder();
+			await vi.advanceTimersByTimeAsync(5000);
+			expect(s.walks.n).toBe(0);
+			expect([s.gists.get("Moved/70.md"), s.gists.get("N/70.md"), s.gists.get("N/7.md")]).toEqual(["Short 70.", undefined, undefined]);
+			s.state.enabled = true;
+			await s.gists.syncAll();
+			expect(s.gists.status()).toMatchObject({ done: 50, total: 50, pending: 0 });
+		});
+
+		it("while gists are written the vault is not counted for each one", async () => {
+			vi.useFakeTimers();
+			const s = many(true);
+			// One look at each note for its time is made by the writing itself.
+			await s.gists.syncAll();
+			expect(s.walks.n).toBeLessThan(100 + 5);
+		});
 	});
 
 	it("records an error instead of throwing", async () => {

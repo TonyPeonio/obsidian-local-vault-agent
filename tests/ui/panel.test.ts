@@ -15,6 +15,19 @@ afterEach(async () => {
 const NOTE = "Ideas/Plan.md";
 const suggestions = (p: Started) => Array.from(p.panel.querySelectorAll(".lva-suggest-title"), (e) => e.textContent);
 
+describe("a folder is renamed or deleted while the panel is open", () => {
+	it("the vault is not gone through for each of its notes", async () => {
+		const p = await startPlugin({ notes: Object.fromEntries(Array.from({ length: 80 }, (_, i) => [`N/${i}.md`, `Note ${i}.\n`])) });
+		await p.chat();
+		await settle();
+		const walks = vi.spyOn(p.app.vault, "getMarkdownFiles");
+		for (let i = 0; i < 40; i++) await p.app.fileManager.renameFile(p.app.file(`N/${i}.md`), `Moved/${i}.md`);
+		for (let i = 40; i < 80; i++) await p.app.fileManager.trashFile(p.app.file(`N/${i}.md`));
+		await settle();
+		expect(walks.mock.calls.length).toBeLessThan(10);
+	});
+});
+
 describe("the / list", () => {
 	it("every command in it does something of its own; none is unknown", async () => {
 		for (const c of SLASH_COMMANDS) {

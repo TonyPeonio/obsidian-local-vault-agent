@@ -24,6 +24,7 @@ export interface GistStatus {
 	enabled: boolean;
 	building: boolean;
 	done: number;
+	/** The notes there are to write gists for; 0 while gists are switched off. */
 	total: number;
 	pending: number;
 	lastError?: string;
@@ -43,6 +44,8 @@ export interface GistOptions {
 }
 
 export const MAX_GIST_CHARS = 240;
+/** How long the count of the notes serves: a folder of 500 notes that is renamed is 500 events, and counting goes through the whole vault. */
+const COUNT_MS = 1000;
 const EMPTY = (model: string): GistData => ({ version: 1, model, files: {} });
 
 export function gistPrompt(path: string, content: string, maxChars: number): string {
@@ -74,6 +77,8 @@ export class GistCache {
 	private saveTimer: number | null = null;
 	private abort: AbortController | null = null;
 	private think: boolean | undefined = false;
+	private counted = { total: 0, at: -Infinity };
+	private emitTimer: number | null = null;
 
 	constructor(
 		private client: OllamaClient,
@@ -96,15 +101,22 @@ export class GistCache {
 	}
 
 	status(): GistStatus {
-		const total = this.vault.listNotes().filter((n) => this.opts.shouldIndex(n.path)).length;
 		return {
 			enabled: this.opts.isEnabled(),
 			building: this.processing,
 			done: Object.keys(this.data.files).length,
-			total,
+			total: this.total(),
 			pending: this.queue.size,
 			lastError: this.lastError,
 		};
+	}
+
+	private total(): number {
+		if (!this.opts.isEnabled()) return 0;
+		const now = Date.now();
+		// (Or the clock was set back.)
+		if (now - this.counted.at >= COUNT_MS || now < this.counted.at) this.counted = { total: this.vault.listNotes().filter((n) => this.opts.shouldIndex(n.path)).length, at: now };
+		return this.counted.total;
 	}
 
 	/** The cached gist for a note, if it is current. */
@@ -133,6 +145,7 @@ export class GistCache {
 		for (const path of Object.keys(this.data.files)) {
 			if (!live.has(path)) this.remove(path);
 		}
+		this.counted = { total: live.size, at: Date.now() };
 		this.emit();
 		await this.process();
 	}
@@ -150,7 +163,7 @@ export class GistCache {
 			this.scheduleSave();
 		}
 		this.queue.delete(path);
-		this.emit();
+		this.emitSoon();
 	}
 
 	rename(oldPath: string, newPath: string): void {
@@ -161,7 +174,6 @@ export class GistCache {
 			this.dirty = true;
 			this.scheduleSave();
 		}
-		this.emit();
 	}
 
 	cancel(): void {
@@ -259,6 +271,16 @@ export class GistCache {
 			this.lastError = `Could not save gists: ${(err as Error).message}`;
 			this.emit();
 		}
+	}
+
+	/** Once for all the notes that are deleted or renamed within a second, with the notes counted anew. Switched off, there is nothing to tell. */
+	private emitSoon(): void {
+		if (this.emitTimer !== null || !this.opts.isEnabled()) return;
+		this.emitTimer = window.setTimeout(() => {
+			this.emitTimer = null;
+			this.counted.at = -Infinity;
+			this.emit();
+		}, COUNT_MS);
 	}
 
 	private emit(): void {
