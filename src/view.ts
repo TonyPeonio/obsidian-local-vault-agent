@@ -27,7 +27,7 @@ import { ScrollFollow } from "./scroll-follow";
 import { isSetupProblem } from "./setup";
 import { StreamRenderer, nextRenderDelay } from "./stream-blocks";
 import { describeCall, describePassage, describeResult, iconFor } from "./tool-cards";
-import { copyAsWritten, copyBlockAsWritten, markReply } from "./drawn-page";
+import { copyAsWritten, copyBlockAsWritten, drawnApart } from "./drawn-page";
 import { withoutModelText } from "./report";
 import { forDrawing } from "./safe-markdown";
 import { linkNoteTimestamps, modelTurn, playAt, turnNotes, type Timestamp } from "./timestamps";
@@ -2207,9 +2207,7 @@ export class AgentView extends ItemView {
 		// Everything the chat draws goes through here, a reply still streaming and a chat saved by an
 		// earlier version included: none of it may load a remote image or frame, or be run by another
 		// plugin (see safe-markdown.ts).
-		// The page Obsidian makes of it is looked at once more (see drawn-page.ts).
-		markReply(el);
-		await MarkdownRenderer.render(this.app, forDrawing(markdown), el, this.plugin.vault.getActiveNotePath() ?? "", this);
+		await this.drawPage(forDrawing(markdown), el);
 		el.querySelectorAll<HTMLAnchorElement>("a.internal-link").forEach((a) => {
 			a.addEventListener("click", (e) => {
 				e.preventDefault();
@@ -2217,6 +2215,11 @@ export class AgentView extends ItemView {
 				void this.app.workspace.openLinkText(href, "", e.ctrlKey || e.metaKey);
 			});
 		});
+	}
+
+	/** The page Obsidian makes of a text, looked at once more (see drawn-page.ts). `renderMarkdown` is what to call: here nothing is taken out of the text before. */
+	private drawPage(text: string, el: HTMLElement): Promise<void> {
+		return drawnApart(el, () => MarkdownRenderer.render(this.app, text, el, this.plugin.vault.getActiveNotePath() ?? "", this));
 	}
 
 	/** An answer as a new note, with the question it answers. */

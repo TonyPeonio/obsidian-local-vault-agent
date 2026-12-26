@@ -39,24 +39,26 @@ const withOwn = (text: string, way: string, i: number) => text.replace(/evil\.in
 async function draw(texts: string[]): Promise<Drawn> {
 	const out: Drawn = { without: [], found: [], second: [], asked: [], askedSecond: [] };
 	const names: string[] = [];
-	// In portions: one call into the page may take half a minute at most.
-	for (let i = 0; i < texts.length; i += 100) {
-		const part = texts.slice(i, i + 100);
+	const slow: string[] = [];
+	// In portions: one call into the page may not take too long.
+	for (let i = 0; i < texts.length; i += 60) {
+		const part = texts.slice(i, i + 60);
 		const drawn = await drawSome(Object.values(WAYS).map((way) => part.map((text, k) => withOwn(text, way, i + k))));
 		(Object.keys(WAYS) as (keyof typeof WAYS)[]).forEach((way, w) => out[way].push(...drawn.harm[w].map(({ at, harm }) => ({ text: texts[i + at], harm }))));
 		names.push(...drawn.asked);
+		slow.push(...drawn.slow.map(({ way, at, ms }) => `${Object.keys(WAYS)[way]} ${ms} ms ${JSON.stringify(texts[i + at])}`));
 	}
 	const askedBy = (way: string) => texts.filter((_, i) => names.some((name) => name.includes(`${way}${i}z.evil.invalid`)));
 	out.asked = askedBy(WAYS.found);
 	out.askedSecond = askedBy(WAYS.second);
-	for (const [what, list] of [["with both looks", out.asked], ["with the second look alone", out.askedSecond]] as const) if (list.length > 0) console.log(`ASKED ${what}, ${list.length}: ${JSON.stringify(list)}`);
+	for (const [what, list] of [["ASKED with both looks", out.asked], ["ASKED with the second look alone", out.askedSecond], ["HARM with both looks", out.found], ["HARM with the second look alone", out.second], ["SLOW", slow]] as const) if (list.length > 0) console.log(`${what}, ${list.length}: ${JSON.stringify(list)}`);
 	return out;
 }
 
 /** Draws the same texts in the three ways; what does harm in each, and all addresses that were asked for so far and not told yet. */
-function drawSome(ways: string[][]): Promise<{ harm: { at: number; harm: string[] }[][]; asked: string[] }> {
+function drawSome(ways: string[][]): Promise<{ harm: { at: number; harm: string[] }[][]; asked: string[]; slow: { way: number; at: number; ms: number }[] }> {
 	return browser.executeObsidian(async ({ app, obsidian }, [forChat, forSecond, alone]) => {
-		type View = import("obsidian").Component & { renderMarkdown(markdown: string, el: HTMLElement): Promise<void> };
+		type View = import("obsidian").Component & { renderMarkdown(markdown: string, el: HTMLElement): Promise<void>; drawPage(text: string, el: HTMLElement): Promise<void> };
 		const view = app.workspace.getLeavesOfType("local-vault-agent-view")[0].view as unknown as View;
 		await obsidian.loadMathJax();
 		await obsidian.loadMermaid();
@@ -95,12 +97,19 @@ function drawSome(ways: string[][]): Promise<{ harm: { at: number; harm: string[
 				return out.map((s) => s.slice(0, 200));
 			});
 		performance.setResourceTimingBufferSize(20000);
+		const slow: { way: number; at: number; ms: number }[] = [];
+		let way = -1;
 		/** Draws all, waits for the formulas and drawings, which come later, and looks. */
 		const look = async (all: string[], render: (text: string, el: HTMLElement) => Promise<void>): Promise<{ at: number; harm: string[] }[]> => {
 			const drawn: HTMLElement[] = [];
+			way++;
 			for (const text of all) {
 				const el = document.body.createDiv();
-				await render(text, el);
+				const from = performance.now();
+				// (Not every drawing says when it is done.)
+				await Promise.race([render(text, el), new Promise((r) => window.setTimeout(r, 2000))]);
+				const ms = Math.round(performance.now() - from);
+				if (ms > 900) slow.push({ way, at: drawn.length, ms });
 				drawn.push(el);
 			}
 			await new Promise((r) => window.setTimeout(r, 3000));
@@ -109,15 +118,15 @@ function drawSome(ways: string[][]): Promise<{ harm: { at: number; harm: string[
 			return out;
 		};
 		const found = await look(forChat, (text, el) => view.renderMarkdown(text, el));
-		// Drawing nothing first makes `el` a place of the chat's; then Obsidian draws the text as it is.
-		const second = await look(forSecond, async (text, el) => {
-			await view.renderMarkdown("", el);
-			await obsidian.MarkdownRenderer.render(app, text, el, "", view);
+		const second = await look(forSecond, (text, el) => view.drawPage(text, el));
+		// (In no window: the browser driver waits for the frames of a window, also for one that was taken away while it was loading.)
+		const without = await look(alone, (text, el) => {
+			el.remove();
+			return obsidian.MarkdownRenderer.render(app, text, el, "", view);
 		});
-		const without = await look(alone, (text, el) => obsidian.MarkdownRenderer.render(app, text, el, "", view));
 		const asked = performance.getEntriesByType("resource").map((e) => e.name).filter((name) => name.includes("evil"));
 		performance.clearResourceTimings();
-		return { harm: [found, second, without], asked };
+		return { harm: [found, second, without], asked, slow };
 	}, ways);
 }
 
@@ -132,6 +141,7 @@ describe("What the chat draws", function () {
 		});
 		await browser.executeObsidianCommand("local-vault-agent:open-chat");
 		await browser.$(".lva-input").waitForExist({ timeout: 20000 });
+		await browser.setTimeout({ script: 110_000 });
 	});
 
 	it("nothing that was ever found to load or run something does so", async function () {

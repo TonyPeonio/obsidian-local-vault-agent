@@ -18,9 +18,33 @@ export function isReply(el: HTMLElement): boolean {
 	return false;
 }
 
+/** What was looked at since Obsidian was last asked to draw into it. */
+const lookedAt = new WeakSet<Node>();
+
 /** From now on what Obsidian draws into `el` is looked at. */
 export function markReply(el: HTMLElement): void {
 	replies.add(el);
+	lookedAt.delete(el);
+}
+
+/**
+ * Lets `draw` make a page in `el` while that stands in no window, and puts it back when the page was looked at.
+ * A picture is only loaded when the program that is running has ended, but a frame at once where it stands in a window.
+ */
+export async function drawnApart(el: HTMLElement, draw: () => Promise<void>): Promise<void> {
+	markReply(el);
+	const place = el.ownerDocument.createComment("");
+	el.replaceWith(place);
+	try {
+		const drawn = draw();
+		// Obsidian draws and has it looked at in one go, and only what comes later (a picture, a drawing) has to be waited for.
+		// So nobody sees that it was away. An Obsidian that takes a break in between is waited for here.
+		if (!lookedAt.has(el)) await drawn;
+		place.replaceWith(el);
+		await drawn;
+	} finally {
+		place.replaceWith(el);
+	}
 }
 
 /** Attributes from which a browser loads something, for a picture also when it stands in no page. */
@@ -98,6 +122,7 @@ const ADDRESSES = /^(?:src|srcset|poster|background|data|action|formaction|ping|
  * it. Gives back what there was to do: nothing, when the first look has seen everything.
  */
 export function quietPage(root: HTMLElement, isNote: (link: string) => boolean): string[] {
+	lookedAt.add(root);
 	const found: string[] = [];
 	const link = (el: Element, href: string, cls: string, words: string) => {
 		found.push(`${el.tagName.toLowerCase()} ${href}`);

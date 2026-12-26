@@ -1,7 +1,7 @@
 import { marked } from "marked";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { postProcessors } from "../../scripts/dom-check/obsidian-shim";
-import { asWritten, isReply, markReply, quietPage } from "../../src/drawn-page";
+import { asWritten, drawnApart, isReply, markReply, quietPage } from "../../src/drawn-page";
 import { ATTACKS } from "../attacks";
 import { harmIn, type Node as Drawn } from "../drawn";
 import { settle, startPlugin, stopPlugin } from "./app";
@@ -251,6 +251,52 @@ describe("copying out of the chat", () => {
 
 	it("takes out only those signs", () => {
 		expect(asWritten("\u200b=A1 <\u200b%+ x %> \u200b$= y \u200bz a\u200bb")).toBe("=A1 <%+ x %> $= y \u200bz a\u200bb");
+	});
+});
+
+describe("while a page is made", () => {
+	const chat = () => {
+		const list = document.body.appendChild(document.createElement("div"));
+		for (const name of ["before", "reply", "after"]) list.appendChild(document.createElement("div")).className = name;
+		return { list, reply: list.querySelector<HTMLElement>(".reply")!, order: () => Array.from(list.children, (e) => e.className).join(" ") };
+	};
+	afterEach(() => document.body.replaceChildren());
+
+	it("it stands in no window until it was looked at, for a frame begins to load at once there; nobody sees it leave", async () => {
+		const { list, reply, order } = chat();
+		const stood: boolean[] = [];
+		let late = () => {};
+		const done = drawnApart(reply, () => {
+			reply.innerHTML = '<iframe src="https://evil.invalid/x"></iframe>';
+			stood.push(reply.isConnected);
+			quietPage(reply, () => false);
+			// (A picture of the vault that takes a while.)
+			return new Promise<void>((r) => (late = r));
+		});
+		expect([stood, order(), list.querySelector("iframe")]).toEqual([[false], "before reply after", null]);
+		late();
+		await done;
+		expect([order(), list.childNodes.length]).toEqual(["before reply after", 3]);
+	});
+
+	it("one that is looked at only later comes back later, one that fails comes back too, and one whose place is gone does not", async () => {
+		const { list, reply, order } = chat();
+		const slow = drawnApart(reply, async () => {
+			await Promise.resolve();
+			quietPage(reply, () => false);
+		});
+		expect(order()).toBe("before after");
+		await slow;
+		expect(order()).toBe("before reply after");
+		// (That it was looked at the last time says nothing of this one.)
+		const again = drawnApart(reply, () => Promise.reject(new Error("no page")));
+		expect(order()).toBe("before after");
+		await expect(again).rejects.toThrow("no page");
+		expect([order(), list.childNodes.length]).toEqual(["before reply after", 3]);
+		const cleared = drawnApart(reply, () => Promise.resolve());
+		list.replaceChildren();
+		await cleared;
+		expect([list.childNodes.length, reply.isConnected]).toEqual([0, false]);
 	});
 });
 
