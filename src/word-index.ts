@@ -1,6 +1,7 @@
 import { chunkMarkdown, unchunkedText, type Chunk } from "./chunker";
 import type { NearNote } from "./index";
 import { LexicalIndex, lexTokens, wordForms, wordPassages } from "./retrieval";
+import { hasSigns, signsOf } from "./search";
 import type { Passage, VaultAccess } from "./types";
 
 /**
@@ -130,11 +131,25 @@ export class WordIndex {
 			if (!chunk) continue;
 			// As the passage shown writes them, so that they are found in it.
 			const there = wordForms(chunk.text);
-			const shared = h.shared.map((form) => there.get(form) ?? written.get(form) ?? form);
+			const shared = joinSigns(h.shared.map((form) => there.get(form) ?? written.get(form) ?? form), chunk.text);
 			out.push({ path: h.path, score: h.score, heading: chunk.heading, crumb: chunk.crumb, text: chunk.text, shared });
 		}
 		return out;
 	}
+}
+
+/** Pairs of signs that run into each other in the passage as the one word they are of: "锂电" and "电池" as "锂电池". */
+function joinSigns(words: string[], text: string): string[] {
+	for (const [i, first] of words.entries()) {
+		for (const [k, second] of words.entries()) {
+			if (i === k || !hasSigns(first) || !hasSigns(second)) continue;
+			const [shared, ...rest] = signsOf(second);
+			const both = first + rest.join("");
+			if (rest.length === 0 || !first.endsWith(shared) || !text.includes(both)) continue;
+			return joinSigns(words.flatMap((w, n) => (n === Math.min(i, k) ? [both] : n === Math.max(i, k) ? [] : [w])), text);
+		}
+	}
+	return words;
 }
 
 function noteTitle(path: string): string {

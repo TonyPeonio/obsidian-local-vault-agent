@@ -1,4 +1,4 @@
-import { STOP, queryTerms, tokenize } from "./search";
+import { STOP, hasSigns, queryTerms, signsOf, tokenize, wholeWords } from "./search";
 import type { Passage } from "./types";
 
 /**
@@ -125,16 +125,20 @@ export function meaningfulTerms(query: string): string[] {
 /** How many letters of a word decide whether the notes have it (see `LexicalIndex.absentWords`). */
 const ABSENT_PREFIX = 4;
 
+/** Arabic and Hebrew put "the", "and" and "in" before a word without a space: "البطارية" is in no note that says "بطارية". */
+const NO_KNOWN_BEGINNING = /[\p{Script=Arabic}\p{Script=Hebrew}]/u;
+
 /**
  * The beginnings an index term has when a note contains this word of a question, or null for a
- * word that is never called absent: a short one, a number, an identifier, and a word whose index
- * form is under four letters. The index holds plural-stemmed terms, so the word is looked for by
+ * word that is never called absent: a short one, a number, an identifier, a word whose index
+ * form is under four letters, and one of a language in which a word does not begin where its
+ * letters do (`NO_KNOWN_BEGINNING`). The index holds plural-stemmed terms, so the word is looked for by
  * its own beginning and by its stem's: "bodies" is indexed as "body", and "logs" as "log", which
  * four letters cannot tell from nothing (before this, "logs" was called absent from a vault full
  * of logs).
  */
 function absenceKeys(word: string): string[] | null {
-	if (word.length < ABSENT_PREFIX || !/^\p{L}+$/u.test(word)) return null;
+	if (word.length < ABSENT_PREFIX || !/^\p{L}+$/u.test(word) || hasSigns(word) || NO_KNOWN_BEGINNING.test(word)) return null;
 	const s = stem(word);
 	if (s.length < ABSENT_PREFIX) return null;
 	const forms = [word, s];
@@ -213,9 +217,18 @@ export interface NearHit {
 /** The words that say nothing about a subject, in the form the index has them ("does" is "doe" there). */
 const TELLS_NOTHING = new Set([...STOP, ...FILLER].map(stem));
 
-/** The words of a text that say something about its subject, in the form `stem` gives them. */
+/** The words of a text that say something about its subject, in the form `stem` gives them. Whole ones only: what takes signs one by one does so itself. */
 export function tellingWords(text: string): string[] {
-	return lexTokens(text).filter((t) => !TELLS_NOTHING.has(t));
+	return wholeWords(text).flatMap((t) => [t, ...partsOf(t)]).map(stem).filter((t) => !TELLS_NOTHING.has(t));
+}
+
+/** Of a language without spaces: a sign alone, one behind a number ("3月"), and two Hiragana, which are endings and small words. They say as little about a subject as a number does. */
+const smallSigns = (term: string) => hasSigns(term) && (signsOf(term).length < 2 || /^\p{Script=Hiragana}+$/u.test(term));
+
+/** How many words these are. Two signs are about one, however many pairs they make: "锂电" and "电池" are the one word "锂电池". */
+function wordsAmong(terms: string[]): number {
+	const signs = new Set(terms.flatMap(signsOf));
+	return terms.filter((t) => !hasSigns(t)).length + Math.floor(signs.size / 2);
 }
 
 /** The share of the notes in either that are in both. */
@@ -398,6 +411,20 @@ export class LexicalIndex {
 		return words.filter((w) => !(absenceKeys(w) ?? []).some((k) => found.has(k)));
 	}
 
+	/** The chunks that have a word, as `postings` holds them. A sign alone ("猫") stands there within pairs ("黒猫"), and each of them has it. */
+	private listOf(term: string): number[] | undefined {
+		if (!hasSigns(term) || signsOf(term)[0] !== term) return this.postings.get(term);
+		const most = new Map<number, number>();
+		for (const [other, list] of this.postings) {
+			if (!other.includes(term)) continue;
+			for (const packed of list) {
+				const id = Math.floor(packed / TF_BASE);
+				most.set(id, Math.max(most.get(id) ?? 0, packed % TF_BASE));
+			}
+		}
+		return Array.from(most, ([id, tf]) => id * TF_BASE + tf);
+	}
+
 	/** In how many chunks a word is: those that were removed and not yet dropped from its list do not count. Counted, or in a very long list estimated. */
 	private liveIn(list: number[]): number {
 		if (this.dead === 0) return list.length;
@@ -418,7 +445,7 @@ export class LexicalIndex {
 		const own = new Set(this.byPath.get(path) ?? []);
 		const telling: { term: string; weight: number; list: number[] }[] = [];
 		for (const [term, n] of words) {
-			if (TELLS_NOTHING.has(term) || /^\d{1,3}$/.test(term)) continue;
+			if (TELLS_NOTHING.has(term) || /^\d{1,3}$/.test(term) || smallSigns(term)) continue;
 			const list = this.postings.get(term);
 			const df = list ? this.liveIn(list) : 0;
 			if (!list || df === 0) continue;
@@ -456,7 +483,7 @@ export class LexicalIndex {
 			// "E-mail" and the "mail" in it are one word in common.
 			const within = new Set(note.terms.flatMap((w) => partsOf(w.term).map(stem)));
 			if (within.size > 0) note.terms = note.terms.filter((w) => !within.has(w.term));
-			if (note.terms.length < NEAR_SHARED) continue;
+			if (note.terms.length < NEAR_SHARED || wordsAmong(note.terms.map((w) => w.term)) < NEAR_SHARED) continue;
 			const sections = this.byPath.get(other)?.length ?? 1;
 			let id = -1;
 			let most = 0;
@@ -511,7 +538,7 @@ export class LexicalIndex {
 		/** What each chunk that has a term gets for it. */
 		const scores = (term: string): Map<number, number> => {
 			const out = new Map<number, number>();
-			const list = this.postings.get(term);
+			const list = this.listOf(term);
 			const df = list ? this.liveIn(list) : 0;
 			if (!list || df === 0) return out;
 			const idf = Math.log(1 + (this.live - df + 0.5) / (df + 0.5));
@@ -556,7 +583,8 @@ export class LexicalIndex {
 			}
 		}
 		const phrase = query.trim().toLowerCase().replace(/\s+/g, " ");
-		if (textOf && phrase.length > 5 && terms.length > 1) {
+		// Three signs are as much of a phrase as six letters.
+		if (textOf && phrase.length > (hasSigns(phrase) ? 2 : 5) && terms.length > 1) {
 			for (const h of top) {
 				const text = textOf(h.path, h.idx);
 				if (text && text.toLowerCase().replace(/\s+/g, " ").includes(phrase)) h.score *= 2;

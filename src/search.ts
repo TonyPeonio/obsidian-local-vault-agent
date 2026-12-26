@@ -14,12 +14,66 @@ export const STOP = new Set([
 	"notes", "note",
 ]);
 
-export function tokenize(text: string): string[] {
+/** What stands between spaces and marks, in small letters. `tokenize` says what a word is where no spaces are written. */
+export function wholeWords(text: string): string[] {
 	return text
 		.toLowerCase()
 		.split(/[^\p{L}\p{N}_#-]+/u)
 		.map((t) => withoutAtEnd(t.replace(/^[-_#]+/, ""), "-_#"))
 		.filter((t) => t.length > 1);
+}
+
+/**
+ * A sign of the languages that write no spaces between words (Chinese, Japanese, Thai, Lao, Khmer, Burmese) or
+ * hang endings on them (Korean), with the marks above and below it. "ー", "〆" and the narrow marks belong to several scripts.
+ */
+const SIGN = "(?=[\\p{L}\\p{N}])[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}〆ー\\uff70\\uff9e\\uff9f\\p{Script=Hangul}\\p{Script=Thai}\\p{Script=Lao}\\p{Script=Khmer}\\p{Script=Myanmar}]\\p{M}*";
+const HAS_SIGN = new RegExp(SIGN, "u");
+const SIGNS = new RegExp(SIGN, "gu");
+/** All of them lie here. Asked first, because it costs an English text next to nothing. */
+const PERHAPS_SIGN = /[\u0e00-\u1fff\u2e80-\uffff]/;
+
+/** The signs of a text one by one; none in a language that writes spaces. */
+export function signsOf(text: string): string[] {
+	return text.match(SIGNS) ?? [];
+}
+
+/** Whether a text has signs of a language without spaces. A word of such a language, as `tokenize` gives it, is only a pair of signs. */
+export function hasSigns(text: string): boolean {
+	return PERHAPS_SIGN.test(text) && HAS_SIGN.test(text);
+}
+
+/**
+ * The words of a text, in small letters. Where no spaces are written nobody can say where a word ends
+ * without a dictionary, and a whole clause taken for one word is never found. There every two signs that
+ * stand together are a word: "锂电池" is "锂电" and "电池", which are in every text with "锂电池". A sign alone
+ * stays as it is, and one behind a number goes with it: "3月5日" is "3月" and "5日".
+ */
+export function tokenize(text: string): string[] {
+	if (!hasSigns(text)) return wholeWords(text);
+	const out: string[] = [];
+	let at = 0;
+	let last = "";
+	/** The sign before has no word yet: it stands alone when no other follows it. */
+	let alone = false;
+	for (const m of text.matchAll(SIGNS)) {
+		const between = text.slice(at, m.index);
+		if (last && !between) {
+			out.push(last + m[0]);
+			alone = false;
+		} else {
+			if (alone) out.push(last);
+			for (const w of wholeWords(between)) out.push(w);
+			const number = /(?:^|[^\p{L}\p{N}_#-])(\p{N}+)$/u.exec(between)?.[1];
+			if (number) out.push(number + m[0]);
+			alone = !number;
+		}
+		last = m[0];
+		at = m.index + m[0].length;
+	}
+	if (alone) out.push(last);
+	for (const w of wholeWords(text.slice(at))) out.push(w);
+	return out;
 }
 
 export function queryTerms(query: string): string[] {

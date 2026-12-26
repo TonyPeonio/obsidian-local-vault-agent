@@ -7,6 +7,7 @@ import { foundBlock } from "./found";
 import { buildOutline, outlineBudget, type OutlineSize } from "./outline";
 import { fitsQuickAnswer, keepAliveMs, lastExchange, mayBecomeNotInPassages, quickMessages, quickPaysOff, quickSystemPrompt, readingSpeed, saysNotInPassages } from "./quick";
 import { weakMatch } from "./retrieval";
+import { hasSigns } from "./search";
 import { localDate } from "./note-lines";
 import { RISKY_WRITE_CAUTION, mayPassUnseen } from "./note-risks";
 import { ToolError, pathHasWords, toOllamaTools } from "./tools";
@@ -131,6 +132,12 @@ const QUESTION_WORD = /^(what|what's|when|where|who|whom|whose|why|how|which|did
 const LECTURE_QUESTION = /\b(lectures?|class|professor|lecturer|instructor|said|say|recording|meeting|transcript|talk)\b/i;
 /** Words that point back into the conversation: such a message is answered from it, and is a poor search query. */
 const POINTS_BACK = /\b(that|this|those|these|it|its|them|they|he|she|there|then|same|above|previous|earlier|again)\b/i;
+/** The same in the languages whose questions end in a sign of their own: "this", "that", "it", "then", "above" in Chinese, Japanese, Korean and Arabic. */
+const POINTS_BACK_ELSEWHERE = /[这這那它她]|他们|他們|刚才|剛才|上面|之前|これ|それ|あれ|この|その|あの|ここ|そこ|さっき|이거|그거|이건|그건|이게|그게|이것|그것|그때|거기|아까|هذا|هذه|ذلك|تلك/;
+/** The end of a question: "?", and the sign other scripts have for it. Greek writes ";". */
+const ENDS_IN_QUESTION_MARK = /(?:[?？؟﹖፧]|\p{Script=Greek}[;\u037e])\s*$/u;
+/** Shorter than this a message is no question about the notes ("why?"). One sign of Chinese, Japanese or Korean says about as much as two letters. */
+const SHORTEST_QUESTION = { letters: 8, signs: 5 };
 
 /**
  * A message that will be answered from the content of notes: a question, not a request to change
@@ -146,11 +153,11 @@ export function looksLikeVaultQuestion(text: string, firstTurn = true): boolean 
 /** A one-line question that asks for no change and (after the first turn) does not lean on the conversation. */
 function standaloneQuestion(text: string, firstTurn: boolean): boolean {
 	const t = text.trim();
-	if (t.length < 8 || t.length > 400 || t.includes("\n") || t.startsWith("/")) return false;
+	if (t.length < (hasSigns(t) ? SHORTEST_QUESTION.signs : SHORTEST_QUESTION.letters) || t.length > 400 || t.includes("\n") || t.startsWith("/")) return false;
 	if (/\[\[[^\]]{1,1000}\]\]|!\[/.test(t)) return false;
 	if (EDIT_REQUEST.test(t)) return false;
-	if (!firstTurn && POINTS_BACK.test(t)) return false;
-	return /\?\s*$/.test(t) || QUESTION_WORD.test(t);
+	if (!firstTurn && (POINTS_BACK.test(t) || POINTS_BACK_ELSEWHERE.test(t))) return false;
+	return ENDS_IN_QUESTION_MARK.test(t) || QUESTION_WORD.test(t);
 }
 
 /**
@@ -576,7 +583,7 @@ export const REJECTION_QUESTION = "The change was not applied. What would you li
 
 /** After a rejection the reply must hand the decision back; add the question when the model did not. */
 export function withRejectionQuestion(content: string): string {
-	return /\?\s*$/.test(content.trim()) || content.includes(REJECTION_QUESTION) ? content : `${content.trimEnd()}\n\n${REJECTION_QUESTION}`;
+	return ENDS_IN_QUESTION_MARK.test(content) || content.includes(REJECTION_QUESTION) ? content : `${content.trimEnd()}\n\n${REJECTION_QUESTION}`;
 }
 
 export const FOLLOW_THROUGH_TEXT =
