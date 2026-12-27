@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { SemanticIndex, UNREAD_CHECK_NOTES, type IndexData } from "../src/index";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { HELD_MS, SemanticIndex, UNREAD_CHECK_NOTES, type IndexData } from "../src/index";
 import LocalVaultAgentPlugin from "../src/main";
 import { OllamaError, type OllamaClient } from "../src/ollama";
 import { LexicalIndex, weakMatch } from "../src/retrieval";
@@ -18,7 +18,7 @@ const REFUSED = "Aside/Odd.md";
 const notes = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`N/${String(i).padStart(3, "0")}.md`, `# Topic ${i}\n\nThe gantry report on subject${i} was filed.`]));
 
 /** The plugin's own searches over a vault with an index whose server refuses each text with "zeppelin". */
-async function plugin(over: { count?: number; more?: Record<string, string>; dims?: number; held?: string[]; refuses?: string } = {}) {
+async function plugin(over: { count?: number; more?: Record<string, string>; dims?: number; held?: string[]; refuses?: string; model?: string; now?: Date } = {}) {
 	const all = new FakeVault({ ...notes(over.count ?? 100), [REFUSED]: "# Hangar\n\nThe zeppelin hangar was sold in spring.", ...over.more });
 	const state = {
 		excluded: "-",
@@ -28,6 +28,8 @@ async function plugin(over: { count?: number; more?: Record<string, string>; dim
 		slow: null as ((path: string) => Promise<void> | undefined) | null,
 	};
 	const refuses = over.refuses ?? "zeppelin";
+	const model = over.model ?? "nomic-embed-text";
+	const now = over.now && (() => over.now!);
 	const shown = (p: string) => p.endsWith(".md") && !p.startsWith(state.excluded);
 	const reads: string[] = [];
 	const vault = Object.assign(Object.create(all) as FakeVault, {
@@ -45,16 +47,16 @@ async function plugin(over: { count?: number; more?: Record<string, string>; dim
 	const client = {
 		embed: async (model: string, inputs: string[]) => {
 			if (state.down) throw new OllamaError("Cannot reach http://localhost:11434");
-			if (inputs.some((x) => x.startsWith("search_document") && x.includes(refuses))) throw new OllamaError("unsupported value: NaN", 500);
+			if (inputs.some((x) => x.includes("\n") && x.includes(refuses))) throw new OllamaError("unsupported value: NaN", 500);
 			return ollama.embed(model, inputs);
 		},
 	} as unknown as OllamaClient;
 	const disk: Disk = { data: null };
-	const make = () => new SemanticIndex(client, vault, { load: async () => (disk.data === null ? null : (JSON.parse(disk.data) as IndexData)), save: async (d) => void (disk.data = JSON.stringify(d)) }, { getModel: () => "nomic-embed-text", isEnabled: () => true, shouldIndex: shown });
+	const make = () => new SemanticIndex(client, vault, { load: async () => (disk.data === null ? null : (JSON.parse(disk.data) as IndexData)), save: async (d) => void (disk.data = JSON.stringify(d)) }, { getModel: () => model, isEnabled: () => true, shouldIndex: shown, now });
 	const index = make();
 	await index.syncAll();
-	const words = new WordIndex(vault, { shouldIndex: shown });
-	const p = bare(LocalVaultAgentPlugin, { index, vault, words, settings: { embeddingModel: "nomic-embed-text" }, app: { metadataCache: { getCache: () => null } } });
+	const words: WordIndex = new WordIndex(vault, { shouldIndex: shown, now, cannotBeRead: (note) => s.index.couldNotRead(note), canBeRead: (path) => s.index.readAgain(path), before: () => s.index.tryHeld() });
+	const p = bare(LocalVaultAgentPlugin, { index, vault, words, settings: { embeddingModel: model }, app: { metadataCache: { getCache: () => null } } });
 	reads.length = 0;
 	const s = {
 		all,
@@ -79,6 +81,8 @@ interface Disk {
 	data: string | null;
 }
 
+afterEach(() => void vi.restoreAllMocks());
+
 describe("a note the server refused", () => {
 	it("is found by its words: by /find, by the search before the first reply and by the model's own", async () => {
 		const s = await plugin();
@@ -86,7 +90,9 @@ describe("a note the server refused", () => {
 		expect(s.index.whole).toBe(true);
 		expect((await s.paths("zeppelin hangar", { closeOnly: true }))[0]).toBe(REFUSED);
 		expect((await s.paths("zeppelin hangar", { closeOnly: true, wordsOnly: true }))[0]).toBe(REFUSED);
-		expect((await s.paths("What did I decide about the zeppelin?", { limit: 4 }))[0]).toBe(REFUSED);
+		// (In so few dimensions much is alike, and what matches well is before it.)
+		expect(await s.paths("What did I decide about the zeppelin?", { limit: 4 })).toContain(REFUSED);
+		expect((await (await plugin({ dims: 256 })).paths("What did I decide about the zeppelin?", { limit: 4 }))[0]).toBe(REFUSED);
 		expect((await s.p.hybridSearch("zeppelin hangar", 8))[0]).toMatchObject({ path: REFUSED, heading: "Hangar" });
 		// By its name.
 		expect((await s.p.hybridSearch("Odd", 8))[0].path).toBe(REFUSED);
@@ -185,6 +191,73 @@ describe("a note the server refused", () => {
 			["Explain it again.", "Explain the gantry report"],
 		])
 			expect(await found(note, query), query).toBe(false);
+	});
+
+	it("with one word that no indexed note has stands behind the passages that match well, and has the last place when these fill the list", async () => {
+		// (Alike in meaning is here what has most of the words of the other: one note is, and all of them are.)
+		const close = "Which report on topic 7 (subject7) was about the zeppelin?";
+		const all = "The gantry report on the topic was filed by a zeppelin?";
+		const s = await plugin({ more: { "Aside/Two.md": "Two zeppelins, and one more zeppelin." }, dims: 256 });
+		const found = (await s.p.findPassages(close, { limit: 4 })).passages;
+		expect(found.map((x) => x.score >= 0.64 && x.by !== "words")).toEqual([true, false, false, false]);
+		expect(found.map((x) => x.path.split("/")[0])).toEqual(["N", "Aside", "Aside", "N"]);
+		for (const limit of [4, 3, 2]) {
+			const paths = await s.paths(all, { limit });
+			expect(paths.map((x) => x.split("/")[0]), String(limit)).toEqual([...Array.from({ length: limit - 1 }, () => "N"), "Aside"]);
+			// (/find, whose passages match well here, and the notes for the model's own search.)
+			expect(await s.paths(all, { limit, closeOnly: true })).toEqual(paths);
+			expect((await s.p.hybridSearch(all, limit)).map((h) => h.path.split("/")[0])).toEqual(paths.map((x) => x.split("/")[0]));
+		}
+		expect((await s.paths(all, { limit: 1 }))[0]).toMatch(/^N\//);
+		// Of a model whose scores were not measured nobody knows which match well.
+		const other = await plugin({ dims: 256, model: "some-model" });
+		expect(other.index.status().leftOut).toHaveLength(1);
+		expect((await other.paths("What did I decide about the zeppelin?", { limit: 4 })).map((x) => x === REFUSED)).toEqual([false, false, false, true]);
+		// With every word of the question it is before them.
+		expect((await other.paths("zeppelin hangar", { limit: 4 }))[0]).toBe(REFUSED);
+	});
+
+	it("is not found by a small word that no indexed note happens to have", async () => {
+		const others = { "Wifi.md": "# Wifi\n\nThe router stands in the hall.", "电池.md": "三月购买了新的电池,放在仓库。" };
+		for (const [note, query] of [
+			["They say we got one new boss, let us see.", "Have I got anything on the wifi router?"],
+			["They say we got one new boss, let us see.", "What did I say about the router?"],
+			["They say we got one new boss, let us see.", "Did we get one router or two?"],
+			["We got 23 screws.", "What have I got to do on September 23?"],
+			["不知道为什么失败。", "电池是什么时候购买的?"],
+			["昨日のことです。", "電池はどこですか?"],
+		]) {
+			const s = await plugin({ count: 40, more: { ...others, [REFUSED]: `${note} zeppelin` }, dims: 256 });
+			expect(s.index.status().leftOut).toHaveLength(1);
+			expect(await s.paths(query, { limit: 4 }), query).not.toContain(REFUSED);
+			expect((await s.p.hybridSearch(query, 8)).map((h) => h.path), query).not.toContain(REFUSED);
+		}
+	});
+
+	it("is not found by a number or a month of a day the question names, and does not stand before the notes of that day", async () => {
+		const day = (n: number) => `2026-09-${String(n).padStart(2, "0")}`;
+		const daily = Object.fromEntries(Array.from({ length: 28 }, (_, i) => [`Daily/${day(i + 1)}.md`, `# ${day(i + 1)}\n\n## Done\n\nWorked on the gantry, part${i}.\n\n## Next\n\nOrder screws.`]));
+		const ask = async (note: string, query: string, path = REFUSED) => {
+			const s = await plugin({ count: 0, more: { ...daily, [REFUSED]: "Nothing.", [path]: `${note} zeppelin` }, dims: 256, now: new Date(2026, 8, 28) });
+			expect(s.index.status().leftOut?.map((n) => n.path)).toEqual([path]);
+			const paths = await s.paths(query, { limit: 4 });
+			expect((await s.p.hybridSearch(query, 4)).map((h) => h.path).includes(path), query).toBe(paths.includes(path));
+			return paths;
+		};
+		const prices = "| part | mm | price |\n| --- | --- | --- |\n| rod | 23 | 4.00 |\n| bolt | 10 | 0.20 |\n\nAs of 2026, on a Wednesday of last week.";
+		for (const query of ["What did I get done on September 23?", "What was done on the 23rd of September 2026?", "What did I do on Sept. 23, 2026?", "What did I do on 9/23?", "What did I do last Wednesday?", "今年9月23日我做了什么?"]) {
+			const paths = await ask(prices, query);
+			expect(paths, query).not.toContain(REFUSED);
+			if (!query.startsWith("今")) expect(paths.slice(0, 2), query).toEqual([`Daily/${day(23)}.md`, `Daily/${day(23)}.md`]);
+		}
+		// With the whole day in it, or a word beside the day, it is shown, after the notes of that day.
+		for (const [note, query] of [
+			["September 23: the crane was painted.", "What did I do on September 23?"],
+			["It was 1987.", "What did I note on 1987 on September 23?"],
+		])
+			expect(await ask(note, query), query).toEqual([`Daily/${day(23)}.md`, `Daily/${day(23)}.md`, REFUSED, expect.stringMatching(/^Daily/)]);
+		// The note of a day that no indexed note has.
+		expect((await ask("The crane was painted.", "What did I do on 2026-09-30?", `Daily/${day(30)}.md`))[0]).toBe(`Daily/${day(30)}.md`);
 	});
 
 	it("is searched within the folders asked for, and not at all once its own is excluded", async () => {
@@ -303,6 +376,52 @@ describe("a note that cannot be read", () => {
 			// The index has tried each of them.
 			expect(cloud(s), when).toEqual(HELD.slice(1));
 		}
+	});
+
+	/** A search some minutes after the last try, in an index that holds the vault but for these, and in one that lacks too many. */
+	const LATER = [200, 20];
+
+	it.each(LATER)("(beside %i others) is tried again some minutes later, by a search: there again, it is found and indexed", async (count) => {
+		const clock = vi.spyOn(performance, "now").mockReturnValue(1000);
+		const s = await plugin({ count, more: held, held: HELD });
+		expect(s.index.whole).toBe(count === 200);
+		const marmots = async () => (await s.paths("marmots", { wordsOnly: true })).sort();
+		s.state.held = [HELD[4]];
+		clock.mockReturnValue(1000 + HELD_MS - 1);
+		expect(await marmots()).toEqual([]);
+		expect(cloud(s)).toEqual([]);
+		clock.mockReturnValue(1000 + HELD_MS);
+		expect(await marmots()).toEqual(HELD.slice(0, 4));
+		await expect.poll(() => s.index.status().leftOut?.map((n) => n.path).sort(), { timeout: 5000 }).toEqual([REFUSED, HELD[4]]);
+		// The one that is still held was tried once, and is not again for some minutes.
+		expect(await marmots()).toEqual(HELD.slice(0, 4));
+		expect(s.reads.filter((p) => p === HELD[4])).toHaveLength(1);
+		// Excluded or deleted meanwhile, it is not touched.
+		s.state.excluded = "Cloud/";
+		clock.mockReturnValue(1000 + 2 * HELD_MS);
+		s.reads.length = 0;
+		expect(await marmots()).toEqual([]);
+		expect(cloud(s)).toEqual([]);
+	});
+
+	it.each(LATER)("(beside %i others) and that comes slowly then holds up one search for a moment, and the others not at all", async (count) => {
+		const clock = vi.spyOn(performance, "now").mockReturnValue(1000);
+		const s = await plugin({ count, more: held, held: HELD });
+		const marmots = async () => (await s.paths("marmots", { wordsOnly: true })).sort();
+		// (What goes by the words of the whole vault has read the others.)
+		await marmots();
+		const go: (() => void)[] = [];
+		s.state.slow = (p) => (p.startsWith("Cloud/") ? new Promise((resolve) => void go.push(resolve)) : undefined);
+		s.state.held = [];
+		clock.mockReturnValue(1000 + HELD_MS);
+		const waits = vi.spyOn(window, "setTimeout");
+		for (let i = 0; i < 3; i++) expect(await marmots()).toEqual([]);
+		// Not all of them are asked for at once.
+		expect(cloud(s)).toEqual([HELD[0]]);
+		expect(waits.mock.calls.filter(([, ms]) => ms === 100)).toHaveLength(1);
+		s.state.slow = null;
+		go.forEach((x) => x());
+		await expect.poll(marmots).toEqual(HELD);
 	});
 
 	it("which no comparison came to, because the server went away, is tried by one search", async () => {
@@ -464,8 +583,18 @@ describe("where such passages stand", () => {
 
 	it("among passages ranked by meaning: after those with every word, on at most half of the places", () => {
 		const found = [p("a", 2), { ...p("b", 0), words: undefined }, p("c", 2), p("d", 1)];
-		expect(names(amongMeaning(found, [p("x", 1), p("y", 2), p("z", 2)], 4))).toEqual(["a", "x", "y", "b"]);
-		expect(names(amongMeaning([p("a", 2)], [p("x", 2)], 4))).toEqual(["a", "x"]);
-		expect(amongMeaning(found, [], 4)).toBe(found);
+		const among = (list: Passage[], sure: Passage[], perhaps: Passage[], limit: number, good = "") => names(amongMeaning(list, { sure, perhaps }, limit, (x) => good.includes(x.path)));
+		expect(among(found, [p("x", 1), p("y", 2), p("z", 2)], [], 4)).toEqual(["a", "x", "y", "b"]);
+		expect(among([p("a", 2)], [p("x", 2)], [], 4)).toEqual(["a", "x"]);
+		expect(amongMeaning(found, { sure: [], perhaps: [] }, 4, () => true)).toBe(found);
+		// Those with one word only: after all that match well.
+		const maybe = [p("m", 1), p("n", 1), p("o", 1)];
+		expect(among(found, [], maybe, 6)).toEqual(["a", "m", "n", "o", "b", "c"]);
+		expect(among(found, [], maybe, 6, "c")).toEqual(["a", "b", "c", "m", "n", "o"]);
+		expect(among(found, [p("x", 2)], maybe, 4)).toEqual(["a", "x", "m", "b"]);
+		expect(among(found, [p("x", 2)], maybe, 4, "bcd")).toEqual(["a", "x", "b", "m"]);
+		expect(among(found, [], maybe, 4, "abcd")).toEqual(["a", "b", "c", "m"]);
+		expect(among(found, [], maybe, 1, "abcd")).toEqual(["a"]);
+		expect(among([], [], maybe, 4)).toEqual(["m", "n"]);
 	});
 });

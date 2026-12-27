@@ -695,6 +695,34 @@ describe("Related notes beside the open one", () => {
 		await until("the percentages", () => root.querySelector(".lva-near-percent"), 5000);
 	});
 
+	it("has a list for a note that could not be read when Obsidian started and is open now, and the note is indexed", async () => {
+		const many = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`N${String(i).padStart(2, "0")}.md`, `The gantry motor number ${i} is about subject${i % 20}.\n`]));
+		const p = await startPlugin({ notes: many, settings: { semanticSearch: true }, server: { models: [{ name: "test-model", capabilities: ["tools"] }, { name: "nomic-embed-text", capabilities: ["embedding"] }] }, ready: false });
+		const { read } = p.app.vault;
+		let held = true;
+		p.app.vault.read = p.app.vault.cachedRead = async (file) => (held && file.path === "N03.md" ? Promise.reject(new Error("EBUSY: resource busy or locked")) : read(file));
+		await p.app.ready();
+		const { index } = p.plugin;
+		await until("the index", () => index.status().leftOut && !index.status().building, 5000);
+		expect(index.whole).toBe(true);
+		p.app.open("N03.md");
+		p.run("related-notes-panel");
+		const root: HTMLElement = (await until("the panel", () => p.app.workspace.getLeavesOfType(NEAR_VIEW_TYPE)[0])).view.contentEl;
+		// As long as it cannot be read, that is what the panel says.
+		await until("why there is no list", () => root.textContent === t("near.failed", { error: "EBUSY: resource busy or locked" }), 5000);
+		held = false;
+		p.app.open("N05.md");
+		await until("the list of another", () => root.dataset.note === "N05.md", 5000);
+		const said: string[] = [];
+		const watch = new MutationObserver(() => void said.push(root.textContent ?? ""));
+		watch.observe(root, { childList: true, subtree: true });
+		p.app.open("N03.md");
+		await until("its list, by meaning", () => root.dataset.note === "N03.md" && root.querySelector(".lva-near-percent"), 5000);
+		watch.disconnect();
+		expect(said.join("\n")).not.toContain(t("near.none"));
+		expect(index.status().leftOut).toBeUndefined();
+	});
+
 	it("under a list by words says why it is one: too many notes are left out, or the reading stopped", async () => {
 		const p = await startPlugin({ notes, settings: { excludedFolders: ["Private"], semanticSearch: true }, server: { models: [{ name: "test-model", capabilities: ["tools"] }, { name: "nomic-embed-text", capabilities: ["embedding"] }] }, ready: false });
 		const { read } = p.app.vault;

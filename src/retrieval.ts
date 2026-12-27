@@ -122,6 +122,31 @@ export function meaningfulTerms(query: string): string[] {
 	return lexQueryTerms(query).filter((t) => !TELLS_NOTHING.has(t));
 }
 
+/**
+ * More small words, which a question and a note may both have by chance. Apart from the others because only
+ * `tellingTerms` asks for them: what is measured (the words called absent, the weak matches) goes by the lists above.
+ */
+const CHANCE = new Set([
+	"got", "gotten", "getting", "say", "saying", "let", "put", "take", "taken", "took", "keep", "kept", "use", "used", "using", "like", "see", "seen",
+	"come", "came", "went", "gone", "going", "made", "making", "having", "needed", "wanted", "asked", "tried", "happen", "happened",
+	"one", "two", "first", "last", "next", "new", "old", "own", "another", "else", "few", "less", "least", "several", "lot", "way", "thing",
+	"never", "always", "often", "sometimes", "usually", "yet", "soon", "later", "earlier", "ago", "since", "until", "during",
+	"within", "without", "through", "around", "across", "along", "among", "against", "per", "via", "etc", "too", "quite", "rather", "really", "actually",
+	"maybe", "perhaps", "probably", "sure", "able", "even", "though", "although", "however", "nor", "off", "out", "up", "down", "under", "above", "below",
+	"him", "its", "itself", "myself", "yourself", "himself", "herself", "ourselves", "themselves", "us", "anybody", "somebody", "nobody", "everybody",
+	"didn", "wasn", "weren", "couldn", "wouldn", "shouldn", "hasn", "haven", "hadn", "aren", "cannot",
+].map(stem));
+/** The same in Chinese and Japanese, where a word is a pair of signs: "什么" (what), and what such a sign makes with its neighbour. */
+const CHANCE_SIGNS = /[什么麼怎哪谁誰们們这這的是]|^(?:时候|時候|多少|几个|幾個|没有|沒有|有没|有沒|可以|关于|關於|一个|一個|一些|一下|为何|為何|如何|那个|那個|那些|那里|那裡|还有|還有|知道|告诉|告訴|何が|何を|何で|何時|何処|私の|私は|です|ます|でし|まし|ませ|した|して|する|いる|ある|ない|どこ|いつ|なに|だれ|どれ|どの|どう|これ|それ|あれ|この|その|から|まで|ので|こと|もの|には|では|とは|すか|たか|るか)$/u;
+
+/**
+ * The words of a question that tell what it is about, and are no coincidence in a note: `meaningfulTerms` without more
+ * of the small ones. For a passage of a note the index lacks, which has nothing but its words to speak for it.
+ */
+export function tellingTerms(query: string): string[] {
+	return meaningfulTerms(query).filter((t) => !ASKS.has(t) && !CHANCE.has(t) && !(hasSigns(t) && CHANCE_SIGNS.test(t)));
+}
+
 /** How many letters of a word decide whether the notes have it (see `LexicalIndex.absentWords`). */
 const ABSENT_PREFIX = 4;
 
@@ -437,12 +462,12 @@ export class LexicalIndex {
 	}
 
 	/**
-	 * The question's telling words that no note has (`hasWord`). For a passage that is let in by such a word,
-	 * where a mistake costs one passage more: so names, numbers and short words count, and those of any
-	 * language. That the notes lack a word is only said of `absentWords`.
+	 * The question's telling words (`tellingTerms`) that no note has (`hasWord`). For a passage that is let in
+	 * by such a word, where a mistake costs one passage more: so names, numbers and short words count, and those
+	 * of any language. That the notes lack a word is only said of `absentWords`.
 	 */
 	lacking(query: string): string[] {
-		return meaningfulTerms(query).filter((t) => !ASKS.has(t) && !this.hasWord(t));
+		return tellingTerms(query).filter((t) => !this.hasWord(t));
 	}
 
 	/** The chunks that have a word, as `postings` holds them. A sign alone ("猫") stands there within pairs ("黒猫"), and each of them has it. */
@@ -688,21 +713,52 @@ function nearest(month: number, day: number, now: Date, year?: number): string |
  * connects "September 10" to `2026-09-10` on its own. At most 14 days; today is `now`'s local date.
  */
 export function dateTerms(query: string, now: Date): string[] {
-	const out = new Set<string>();
+	return daysIn(query.toLowerCase(), now, () => undefined);
+}
+
+/** A day as Chinese, Japanese and Korean write it: "2026年9月23日", "9月23日". */
+const DAY_IN_SIGNS = /(?:\d{2,4} ?[年년] ?)?\d{1,2} ?[月월] ?\d{1,2} ?[日号號일]/g;
+
+/** What a date has beside its month, as a word of a question: "23", "23rd", "2026", "23日". */
+export const NUMBER_IN_DATE = /^\d+(?:st|nd|rd|th|[年日号號년일])?$/;
+
+/**
+ * A question without the days it names, in small letters. "September 23" is looked for as `2026-09-23`: that a
+ * price list has a 23 in it says nothing. A day that is written as the notes write it stays.
+ */
+export function withoutDays(query: string, now: Date): string {
 	const q = query.toLowerCase();
-	const add = (s: string | undefined) => {
-		if (s && out.size < 14) out.add(s);
+	const left = q.split("");
+	const blank = (m: RegExpMatchArray) => left.fill(" ", m.index, (m.index ?? 0) + m[0].length);
+	daysIn(q, now, blank);
+	for (const m of q.matchAll(DAY_IN_SIGNS)) blank(m);
+	return left.join("");
+}
+
+/** `dateTerms` of a question in small letters. `said` is told of each place where a day is named in another way than the notes do. */
+function daysIn(q: string, now: Date, said: (m: RegExpMatchArray) => void): string[] {
+	const out = new Set<string>();
+	const add = (s: string | undefined, m?: RegExpMatchArray) => {
+		if (!s) return;
+		if (m) said(m);
+		if (out.size < 14) out.add(s);
+	};
+	/** Told of the words for days that need no reckoning, and whether there are any. */
+	const names = (words: RegExp, text = q): boolean => {
+		const found = Array.from(text.matchAll(words));
+		found.forEach(said);
+		return found.length > 0;
 	};
 	for (const m of q.matchAll(/\b(\d{4})-(\d{2})-(\d{2})\b/g)) add(m[0]);
 	// "september 10", "sept. 10th, 2026"
 	for (const m of q.matchAll(/\b([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?\b/g)) {
 		const mi = monthIndex(m[1]);
-		if (mi >= 0) add(nearest(mi, Number(m[2]), now, m[3] ? Number(m[3]) : undefined));
+		if (mi >= 0) add(nearest(mi, Number(m[2]), now, m[3] ? Number(m[3]) : undefined), m);
 	}
 	// "10 september", "10th of september 2026"
 	for (const m of q.matchAll(/\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?([a-z]{3,9})\.?(?:,?\s+(\d{4}))?\b/g)) {
 		const mi = monthIndex(m[2]);
-		if (mi >= 0) add(nearest(mi, Number(m[1]), now, m[3] ? Number(m[3]) : undefined));
+		if (mi >= 0) add(nearest(mi, Number(m[1]), now, m[3] ? Number(m[3]) : undefined), m);
 	}
 	// "9/10", "9/10/2026", "9/10/26": month first unless the first number cannot be a month.
 	for (const m of q.matchAll(/(?:^|[^\d/])(\d{1,2})\/(\d{1,2})(?:\/(\d{2}|\d{4}))?(?![\d/])/g)) {
@@ -710,27 +766,29 @@ export function dateTerms(query: string, now: Date): string[] {
 		let b = Number(m[2]);
 		if (a > 12 && b <= 12) [a, b] = [b, a];
 		const year = m[3] ? (m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3])) : undefined;
-		add(nearest(a - 1, b, now, year));
+		add(nearest(a - 1, b, now, year), m);
 	}
-	if (/\btoday\b|\btonight\b|\bthis (morning|afternoon|evening)\b/.test(q)) add(iso(now));
-	if (/\byesterday\b|\blast night\b/.test(q.replace(/\bday before yesterday\b/g, " "))) add(iso(addDays(now, -1)));
-	if (/\btomorrow\b/.test(q.replace(/\bday after tomorrow\b/g, " "))) add(iso(addDays(now, 1)));
-	if (/\bday before yesterday\b/.test(q)) add(iso(addDays(now, -2)));
-	if (/\bday after tomorrow\b/.test(q)) add(iso(addDays(now, 2)));
+	const blanks = (s: string) => " ".repeat(s.length);
+	if (names(/\btoday\b|\btonight\b|\bthis (morning|afternoon|evening)\b/g)) add(iso(now));
+	if (names(/\byesterday\b|\blast night\b/g, q.replace(/\bday before yesterday\b/g, blanks))) add(iso(addDays(now, -1)));
+	if (names(/\btomorrow\b/g, q.replace(/\bday after tomorrow\b/g, blanks))) add(iso(addDays(now, 1)));
+	if (names(/\bday before yesterday\b/g)) add(iso(addDays(now, -2)));
+	if (names(/\bday after tomorrow\b/g)) add(iso(addDays(now, 2)));
 	for (const m of q.matchAll(/\b(last|this|on|past|next)?\s*(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/g)) {
 		const want = WEEKDAYS.indexOf(m[2]);
 		let back = (now.getDay() - want + 7) % 7;
 		if (m[1] === "last" && back === 0) back = 7;
 		// The one to come: from Tuesday on, "next Monday" is in six days.
 		if (m[1] === "next") back -= 7;
-		add(iso(addDays(now, -back)));
+		add(iso(addDays(now, -back)), m);
 	}
 	const monday = addDays(now, -((now.getDay() + 6) % 7));
-	if (/\bthis week\b/.test(q)) for (let d = monday; d.getTime() <= now.getTime(); d = addDays(d, 1)) add(iso(d));
-	if (/\blast week\b/.test(q)) for (let i = 7; i >= 1; i--) add(iso(addDays(monday, -i)));
-	if (/\bnext week\b/.test(q)) for (let i = 7; i <= 13; i++) add(iso(addDays(monday, i)));
+	if (names(/\bthis week\b/g)) for (let d = monday; d.getTime() <= now.getTime(); d = addDays(d, 1)) add(iso(d));
+	if (names(/\blast week\b/g)) for (let i = 7; i >= 1; i--) add(iso(addDays(monday, -i)));
+	if (names(/\bnext week\b/g)) for (let i = 7; i <= 13; i++) add(iso(addDays(monday, i)));
 	const span = /\b(?:last|past|previous)\s+(\d{1,2}|two|three|four|five|six|seven)\s+days\b/.exec(q);
 	if (span) {
+		said(span);
 		const words: Record<string, number> = { two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7 };
 		const n = Math.min(14, words[span[1]] ?? Number(span[1]));
 		for (let i = 0; i < n; i++) add(iso(addDays(now, -i)));

@@ -3,10 +3,10 @@ import { chunkMarkdown, unchunkedText } from "./chunker";
 import { PLAIN, RefusedNote, embedNote } from "./embed-note";
 import { shortReason, type LeftOut } from "./left-out";
 import { sameModel, type OllamaClient } from "./ollama";
-import { LexicalIndex, absentFrom, dateTerms, fuseKeyed, meaningfulTerms, wordPassages, type LexHit } from "./retrieval";
+import { LexicalIndex, absentFrom, dateTerms, fuseKeyed, meaningfulTerms, NUMBER_IN_DATE, tellingTerms, withoutDays, wordPassages, type LexHit } from "./retrieval";
 import { queryTerms, snippetNear } from "./search";
 import type { Passage, SearchHit, VaultAccess } from "./types";
-import { amongMeaning, amongWords, worthOf } from "./unread-passages";
+import { amongMeaning, amongWords, worthOf, type Vouched } from "./unread-passages";
 import { WordIndex, type Version } from "./word-index";
 
 /**
@@ -183,6 +183,11 @@ export const UNREAD_CHECK_CHARS = 2_000_000;
  */
 const PATIENCE_MS = 100;
 
+/** After how long a search has the notes that could not be read tried once more (`SemanticIndex.tryHeld`). */
+export const HELD_MS = 5 * 60_000;
+/** After this they are indexed: a note that is indexed while a search goes on may be in neither half of it, the index and what it lacks. */
+const AFTER_SEARCH_MS = 1000;
+
 /**
  * The index counts as holding the vault while at most one note in this many of those it holds is
  * still missing from it (see `SemanticIndex.whole`): a note or two just created, not the nine
@@ -350,6 +355,8 @@ export class SemanticIndex {
 	private stops = 0;
 	/** The words of the notes the index has not got as they are now (`unread`). It reads one only when a search needs it, and once. */
 	private aside: WordIndex;
+	/** The notes that could not be read are being tried once more (`tryHeld`). */
+	private trying = false;
 	/**
 	 * What is saved has been read (or there is nothing saved, or it is broken). It is read when the
 	 * index is first needed, not at every start: it can be hundreds of megabytes. Until then nothing
@@ -383,7 +390,7 @@ export class SemanticIndex {
 		private opts: IndexOptions,
 	) {
 		this.model = opts.getModel();
-		// (A note that could not be read is tried again with each comparison, by `drain`. No search waits for that.)
+		// (A note that could not be read is tried again with each comparison, by `drain`, and by `tryHeld`. No search waits for that.)
 		this.aside = new WordIndex(vault, { shouldIndex: (path) => this.unread.has(path) && opts.shouldIndex(path), now: opts.now, retryMs: Infinity, patienceMs: PATIENCE_MS });
 	}
 
@@ -939,6 +946,7 @@ export class SemanticIndex {
 	 */
 	async searchPassages(query: string, limit: number, perNote = 3, signal?: AbortSignal, opts: PassageSearchOptions = {}): Promise<Passage[]> {
 		if (!this.ready) return [];
+		await this.tryHeld();
 		const q = await this.queryVector(query, signal);
 		const pool = Math.max(limit * 4, 24);
 		type Cand = { path: string; idx: number; dense: number; lex: number; words?: { matched: number; terms: number }; dated: boolean; score: number };
@@ -1041,40 +1049,57 @@ export class SemanticIndex {
 			}
 			ranked = picked;
 		}
+		/** Those that match well: close to the question, as far as that is known of the embedding model, or of a day it names. */
+		const good = new Set<Passage>();
+		const close = weakMatchThreshold(this.model) ?? -Infinity;
 		const found = ranked.flatMap((r): Passage[] => {
 			const chunk = this.files.get(r.path)?.chunks[r.idx];
 			if (!chunk) return [];
-			return [{ path: r.path, heading: chunk.heading, crumb: chunk.crumb, text: chunk.text, score: r.dense, words: r.words }];
+			const p: Passage = { path: r.path, heading: chunk.heading, crumb: chunk.crumb, text: chunk.text, score: r.dense, words: r.words };
+			if (r.dated || r.dense >= close) good.add(p);
+			return [p];
 		});
-		return opts.lexical === false ? found : amongMeaning(found, await this.vouchedFor(query, limit, perNote, byWords, only), limit);
+		return opts.lexical === false ? found : amongMeaning(found, await this.vouchedFor(query, limit, perNote, byWords, only), limit, (p) => good.has(p));
 	}
 
 	/**
 	 * Passages of the notes the index has nothing of (the server refused them, or they were written
 	 * just now), for a search by meaning, which cannot rank them. By their words then, and only where
-	 * these speak for the passage: it has all of the question, or a word of it that no note in the index has,
-	 * or more of its words than any passage the index has (`byWords`). One word more than none is a coincidence.
+	 * these speak for the passage. `sure`: it has all of the question, or more of its words than any passage the
+	 * index has (`byWords`); one word more than none is a coincidence. `perhaps`: it has a word of it that no note in
+	 * the index has, or more of its words only when those of a date count, whose numbers count only beside its month.
 	 */
-	private async vouchedFor(query: string, limit: number, perNote: number, byWords: LexHit[], only?: (path: string) => boolean): Promise<Passage[]> {
-		const telling = meaningfulTerms(query);
-		if (!this.fewUnread || telling.length === 0) return [];
-		if (!Array.from(this.unread.keys()).some((path) => !this.files.has(path))) return [];
+	private async vouchedFor(query: string, limit: number, perNote: number, byWords: LexHit[], only?: (path: string) => boolean): Promise<Vouched> {
+		const none: Vouched = { sure: [], perhaps: [] };
+		if (!this.fewUnread || meaningfulTerms(query).length === 0) return none;
+		if (!Array.from(this.unread.keys()).some((path) => !this.files.has(path))) return none;
 		const found = await this.aside.search(query, limit, perNote, { only: (path) => !this.files.has(path) && (!only || only(path)), beside: this.lex });
-		if (found.length === 0) return found;
-		const lacking = this.lex.lacking(query);
+		if (found.length === 0) return none;
+		/** The same without the days it names: a 23 is no "September 23", and a note with one is not about that day. */
+		const dayless = withoutDays(query, this.opts.now?.() ?? new Date());
+		const lacking = this.lex.lacking(dayless);
 		/** Those of these words that a passage has, by the same test as the notes. */
 		const which = (words: string[], path: string, p: { crumb?: string; text: string }) => {
 			const lex = new LexicalIndex();
 			lex.setFile(path, [{ heading: p.crumb ?? "", text: p.text }], noteTitle(path));
 			return words.filter((w) => lex.hasWord(w)).length;
 		};
-		// Counted without "can" and "you", which any note may have.
-		let most = 1;
-		for (const h of byWords) {
-			const chunk = this.files.get(h.path)?.chunks[h.idx];
-			if (chunk) most = Math.max(most, which(telling, h.path, chunk));
-		}
-		return found.filter((p) => p.words?.matched === p.words?.terms || which(lacking, p.path, p) > 0 || which(telling, p.path, p) > most);
+		/** Whether a passage has more of these words than any that the index found, and at least two. */
+		const moreOf = (words: string[]) => {
+			let most = 1;
+			for (const h of byWords) {
+				const chunk = this.files.get(h.path)?.chunks[h.idx];
+				if (chunk) most = Math.max(most, which(words, h.path, chunk));
+			}
+			return (p: Passage) => which(words, p.path, p) > most;
+		};
+		const telling = tellingTerms(query);
+		const besides = tellingTerms(dayless);
+		const months = telling.filter((w) => !besides.includes(w) && !NUMBER_IN_DATE.test(w));
+		const more = moreOf(telling);
+		const moreBesides = moreOf(besides);
+		const sure = found.filter((p) => p.words?.matched === p.words?.terms || (more(p) && moreBesides(p)));
+		return { sure, perhaps: found.filter((p) => !sure.includes(p) && (which(lacking, p.path, p) > 0 || (more(p) && which(months, p.path, p) > 0))) };
 	}
 
 	/** Whether the notes the index has not got as they are now are read quickly. Those that are left out do not count: they are few (`whole`), and one is read once, or known not to be readable. */
@@ -1092,6 +1117,7 @@ export class SemanticIndex {
 	 */
 	async searchWords(query: string, limit: number, perNote = 3, opts: Pick<PassageSearchOptions, "only"> = {}): Promise<Passage[]> {
 		if (!this.ready) return [];
+		await this.tryHeld();
 		await this.ensureLex();
 		const indexed = this.inView();
 		const only = opts.only;
@@ -1120,9 +1146,46 @@ export class SemanticIndex {
 		return (await this.searchPassages(query, limit, 1, signal, opts)).map((p) => ({ path: p.path, score: p.score, heading: (p.crumb ?? p.heading) || undefined, snippet: snippetNear(p.text, terms) }));
 	}
 
-	/** Whether this version of a note could not be read the last time: the index tries it again with the next comparison, and nobody else has to wait for it. */
+	/** Whether this version of a note could not be read the last time: the index tries it again with the next comparison (or `tryHeld`), and nobody else has to wait for it. */
 	couldNotRead(note: Version): boolean {
 		return this.opts.isEnabled() && !this.outdated && this.aside.knownUnreadable(note);
+	}
+
+	/** Somebody could read this note, which the index could not: no search leaves it out any more, and it is indexed. */
+	readAgain(path: string): void {
+		this.aside.tryAgain(path);
+		this.enqueue(path);
+	}
+
+	/**
+	 * A sync lets go of a note, a cloud is there again, and nobody says so. Some minutes after a note could not be read
+	 * (`HELD_MS`), a search begins with this, and it is tried once more. One after another, or a cloud would be
+	 * asked for all of them at once; the search goes on after a moment, and those after it do not wait at all.
+	 */
+	async tryHeld(): Promise<void> {
+		if (this.trying || !this.opts.isEnabled() || this.outdated) return;
+		const held = this.aside.heldFor(HELD_MS);
+		if (held.length === 0) return;
+		this.trying = true;
+		const all = this.tryEach(held).finally(() => (this.trying = false));
+		let timer = 0;
+		await Promise.race([all, new Promise<void>((resolve) => (timer = window.setTimeout(resolve, PATIENCE_MS)))]);
+		window.clearTimeout(timer);
+	}
+
+	private async tryEach(held: Version[]): Promise<void> {
+		for (const note of held) {
+			// (Switched off meanwhile, or Obsidian is being closed.)
+			if (!this.opts.isEnabled()) return;
+			const there = this.opts.shouldIndex(note.path) && this.vault.exists(note.path);
+			try {
+				if (there) await this.vault.read(note.path);
+				this.aside.tryAgain(note.path);
+				if (there) window.setTimeout(() => this.enqueue(note.path), AFTER_SEARCH_MS);
+			} catch {
+				this.aside.cannotRead(note);
+			}
+		}
 	}
 
 	/** How many notes the index has not read in their current version (see `absentWords`). */
@@ -1181,6 +1244,7 @@ export class SemanticIndex {
 	 * A note for which `skip` says true takes no place.
 	 */
 	async nearNotes(path: string, limit: number, skip?: (path: string) => boolean): Promise<NearNote[] | null> {
+		await this.tryHeld();
 		const own = this.files.get(path);
 		if (!own || own.chunks.length === 0 || !this.opts.shouldIndex(path)) return null;
 		const mean = meanVector(own.chunks);

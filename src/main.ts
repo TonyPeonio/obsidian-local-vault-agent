@@ -236,7 +236,12 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			},
 		);
 
-		this.words = new WordIndex(this.vault, { shouldIndex: (p) => p.endsWith(".md") && !isExcluded(p, this.settings.excludedFolders), cannotBeRead: (note) => this.index.couldNotRead(note) });
+		this.words = new WordIndex(this.vault, {
+			shouldIndex: (p) => p.endsWith(".md") && !isExcluded(p, this.settings.excludedFolders),
+			cannotBeRead: (note) => this.index.couldNotRead(note),
+			canBeRead: (path) => this.index.readAgain(path),
+			before: () => this.index.tryHeld(),
+		});
 
 		this.chatPath = `${pluginDir}/chat.json`;
 		this.pastChats = new PastChats(this.app.vault.adapter, `${pluginDir}/chats`, () => this.settings.pastChats);
