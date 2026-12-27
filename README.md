@@ -90,7 +90,7 @@ by GitHub Actions with provenance attestations. Folders you exclude are never re
 Measured, with the result files in the repository: version 0.9.0 passed 189 of 190 checks (median
 of repeated runs) with `qwen3.5:9b`, and as many with `qwen3.5:4b`, in 30 tasks on a generated vault
 of 336 notes. Later versions were not run through it again, only through smaller checks
-with the same model (0.17.1 passed 25 of 25) and more than 4,500 tests, some of them in a real
+with the same model (0.17.1 passed 25 of 25) and more than 5,300 tests, some of them in a real
 Obsidian. A small local model still gets things
 wrong, which is why answers link their sources and every change waits for you. What failed, and
 what the benchmark does not show:

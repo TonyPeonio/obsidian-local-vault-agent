@@ -235,7 +235,7 @@ Obsidian window, which is why it is not part of `npm test`. The window is drawn 
 (2026-11-17). The local run was not repeated on the final code of 0.9.0, and the tenth spec (vault
 suggestions, 0.10.0), the eleventh (turning a check off in the chat, 0.11.0) and the twelfth (links
 for orphans, 0.11.0) have not been run locally at all; the workflow in GitHub Actions is the run to rely on.
-The specs added from 0.12.0 on have not been run locally either. All of them, up to those of 0.17.1 (what an answer may show), pass in the workflow.
+The specs added from 0.12.0 on have not been run locally either. All of them, up to those of 0.18.0, pass in the workflow.
 
 The benchmark (`scripts/e2e-large.ts`) runs 30 scenarios on a generated 336-note vault
 (`scripts/make-vault.mjs`, with `scripts/large-facts.json` recording the facts the checks look
