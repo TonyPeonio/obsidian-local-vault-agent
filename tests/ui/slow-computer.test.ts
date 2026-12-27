@@ -190,7 +190,7 @@ describe("a model that runs without a graphics card", () => {
 		const said = [t("placement.unused", { model: "test-model", card: "NVIDIA GeForce RTX 5070" })];
 		const device: [string, unknown][] = [];
 		for (const expected of [said, []]) {
-			const p = await startPlugin({ settings: { processorNoticeShown: true, slowMachine: ["numCtx"] }, device });
+			const p = await startPlugin({ settings: { processorNoticeShown: true, slowMachine: [{ key: "numCtx", from: 32768, to: 16384 }] }, device });
 			runsOn(p, "ANGLE (NVIDIA, NVIDIA GeForce RTX 5070 (0x00002F04) Direct3D11 vs_5_0 ps_5_0, D3D11)");
 			p.server.running = onProcessor;
 			await p.plugin.checkPlacementOnce();
