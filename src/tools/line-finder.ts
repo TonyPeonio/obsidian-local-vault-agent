@@ -6,17 +6,33 @@
  * So what is only words one behind the other, with anything between them, is looked for here without that: the
  * first word, behind it the second, and so on. There is no need to go back, because whatever follows a later
  * place of a word follows the first one too. That takes one look along the line for each word, and says yes to
- * the same lines. Everything else is given to RegExp, and of a long line as much as it is quick with.
+ * the same lines.
+ *
+ * For any other expression looks.ts counts beforehand how many looks at a sign RegExp can need at most: the places of
+ * the line, times the lengths a repeat can have, times those of the next one, a gap ".{0,200}" being one of 200
+ * lengths, and what is repeated in a group being repeated in each round of it. When that is little, and for
+ * "budget.{0,200}agreed" it is on any line, RegExp has the line: nothing is quicker. When it is much, as for a padded
+ * row of a table or an embedded picture, steady-finder.ts has it, which goes along it once. Both say the same, so what
+ * is found does not depend on how fast the computer is.
+ *
+ * Only what nothing but RegExp knows, "\1" and a look behind, is left to it also when that can be much, and then of a
+ * long line as much as it turns out to be quick with.
  */
 
-/** RegExp never sees more than this much of one line. */
+import { neededWords, quantifierAt, readExpression, repeatedSigns } from "./expression";
+import { FEW_LOOKS, MOST_LOOKS, longestRow, looksFor, takerOf, type Taker } from "./looks";
+import { steadyFinder } from "./steady-finder";
+
+/** Except for words with gaps, never more than this much of one line is searched. */
 export const MAX_REGEX_LINE = 10_000;
-/** With so many repeats in an expression the time can grow with the third power of the length, and each one more adds another. */
-const MANY_REPEATS = 2;
-/** Then so much of a line is tried first, and after it twice as much each time. */
+/** The steady finder is asked at once about an expression of so few steps, before the looks in the line are counted. With more, such as the 400 of ".{0,200}", it can need some milliseconds where RegExp needs none. */
+const FEW_STEPS = 60;
+/** Of a line that RegExp may be slow with, so much is tried first, and after it twice as much each time. */
 const FIRST_PART = 50;
-/** A part that took this many milliseconds is the last one: twice as much could take a second. */
-const SLOW_PART_MS = 25;
+/** A part that is likely to take more milliseconds than this is not tried. */
+const SLOW_PART_MS = 200;
+/** A time below this says nothing about the next part: most of it is the clock's. */
+const SHORT_MS = 0.5;
 
 export interface FoundInLine {
 	/** Where in the line the match starts, or -1. */
@@ -32,42 +48,82 @@ export function lineFinder(pattern: string): LineFinder {
 	const words = wordsOf(pattern);
 	const shorter = withoutOpenEnds(pattern);
 	const re = new RegExp(shorter, "i");
-	const manyRepeats = repeatsIn(shorter) >= MANY_REPEATS;
+	// An expression is translated into what the processor understands when it is used for the second time. Until then it is ten times as slow.
+	re.exec("");
 	const match = (text: string) => re.exec(text)?.index ?? -1;
-	const timed = (text: string) => {
-		const started = performance.now();
-		const at = match(text);
-		return { at, slow: performance.now() - started > SLOW_PART_MS };
-	};
+	const expression = readExpression(shorter);
+	const looks = expression && looksFor(expression.whole);
+	const steady = expression && steadyFinder(expression);
+	const needed = expression ? neededWords(expression.whole).map((word) => new RegExp(word, "i")) : [];
+	const repeated = expression && !steady ? repeatedSigns(expression.whole).map(takerOf) : [];
+	/** With so many looks at most RegExp has the line. */
+	const enough = steady ? FEW_LOOKS : MOST_LOOKS;
+	/** It has any line up to this length. */
+	let quick = looks ? MAX_REGEX_LINE : 0;
+	while (looks && quick > 0 && looks.atLength(quick) > enough) quick = quick >> 1;
+	const toEnd = shorter.replace(/\\[^]/g, "").includes("$");
 	return (line) => {
 		if (words && !(words.takesLineEnd && LINE_END.test(line))) return { at: findWords(words, line), seen: line.length };
-		const most = Math.min(line.length, MAX_REGEX_LINE);
-		for (let seen = FIRST_PART; manyRepeats && seen < most; seen *= 2) {
-			const part = line.slice(0, seen);
-			const { at, slow } = timed(part);
-			// (Twice, because the computer may have had something else to do the first time.)
-			if (slow && timed(part).slow) return { at, seen };
-		}
-		return { at: match(line.slice(0, most)), seen: most };
+		const text = line.length > MAX_REGEX_LINE ? line.slice(0, MAX_REGEX_LINE) : line;
+		const seen = text.length;
+		// In a search of many notes nearly every line lacks one of them.
+		if (needed.some((word) => !word.test(text))) return { at: -1, seen };
+		// ("$" is not where a line is cut.)
+		const whole = seen === line.length || !toEnd;
+		if (whole && seen <= quick) return { at: match(text), seen };
+		if (whole && looks && !(steady && steady.steps <= FEW_STEPS) && looks.inLine(text) <= enough) return { at: match(text), seen };
+		if (steady) return { at: steady.find(line, seen), seen };
+		if (!looks || expression.other) return inParts(match, text, expression?.repeats ?? 0, repeated, needed);
+		// It has too many steps: "\w{1,3000}\s?\w+".
+		let part = text;
+		while (part && looks.inLine(part) > MOST_LOOKS) part = part.slice(0, part.length >> 1);
+		return { at: match(part), seen: part.length };
 	};
 }
 
-/** The quantifier at `i` (`*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}`): its length in the pattern and how many rounds it allows. */
-export function quantifierAt(pattern: string, i: number): { length: number; min: number; max: number } | null {
-	const c = pattern[i];
-	if (c === "*") return { length: 1, min: 0, max: Infinity };
-	if (c === "+") return { length: 1, min: 1, max: Infinity };
-	if (c === "?") return { length: 1, min: 0, max: 1 };
-	const m = /^\{(\d+)(?:(,)(\d*))?\}/.exec(pattern.slice(i, i + 24));
-	if (!m) return null;
-	const min = Number(m[1]);
-	return { length: m[0].length, min, max: m[2] ? (m[3] ? Number(m[3]) : Infinity) : min };
+/** Tries as much of a line as RegExp is quick with, as the clock tells: its beginning, and then twice as much each time. */
+function inParts(match: (text: string) => number, text: string, repeats: number, repeated: Taker[], needed: RegExp[]): FoundInLine {
+	const firsts = needed.map((word) => text.search(word));
+	const timed = (part: string) => {
+		const started = performance.now();
+		const at = match(part);
+		return { at, ms: performance.now() - started };
+	};
+	let before = 0;
+	for (let seen = FIRST_PART; seen < text.length; ) {
+		const part = text.slice(0, seen);
+		const { at, ms } = timed(part);
+		const next = nextPart(text, part, repeated, firsts);
+		/** What a part took times what twice the length made of it the last time; for a part that is only a little longer, only a little more than it took. */
+		const nextIsSlow = (took: number) => took > SHORT_MS && took * Math.min(took / before, 2 ** (repeats + 1)) ** Math.log2(next.longer) > SLOW_PART_MS;
+		// (Twice, because the computer may have had something else to do the first time. But not when that would take long itself.)
+		if (nextIsSlow(ms) && (ms > SLOW_PART_MS || nextIsSlow(timed(part).ms))) return { at, seen };
+		before = ms;
+		seen = next.end;
+	}
+	return { at: match(text), seen: text.length };
 }
 
-/** How many parts of an expression are repeated without an upper limit, or ten times and more. */
-function repeatsIn(pattern: string): number {
-	const signs = pattern.replace(/\\[^]/g, "x").replace(/\[[^\]]*\]/g, "x");
-	return signs.match(/[*+]|\{\d+,(?:\d{2,})?\}/g)?.length ?? 0;
+/**
+ * Where the part after this one ends, and how many times as long it is. A picture that begins behind a page of prose
+ * takes a thousand times as long as the prose did, and nothing in the prose tells it. So also the longest row of a
+ * sign that is repeated gets only twice as long, and what stands behind the first place of a word that is needed:
+ * before that word RegExp may not have come to the slow part of the expression at all.
+ */
+function nextPart(text: string, part: string, repeated: Taker[], firsts: number[]): { end: number; longer: number } {
+	const behind = firsts.map((first) => Math.max(FIRST_PART, part.length - first));
+	let end = Math.min(text.length, part.length * 2, ...firsts.map((first, k) => first + (first < part.length ? behind[k] * 2 : FIRST_PART)));
+	const rows = repeated.map((takes) => longestRow(part, takes));
+	repeated.forEach((takes, k) => {
+		const most = Math.max(rows[k], FIRST_PART) * 2;
+		for (let i = part.length - rows[k], row = 0; i < end; i++) {
+			row = takes(text.charCodeAt(i)) ? row + 1 : 0;
+			if (row === most) end = i + 1;
+		}
+	});
+	const next = text.slice(0, end);
+	const longer = [...repeated.map((takes, k) => longestRow(next, takes) / Math.max(1, rows[k])), ...firsts.map((first, k) => (end - first) / behind[k])];
+	return { end, longer: Math.min(2, Math.max(end / part.length, ...longer)) };
 }
 
 /**

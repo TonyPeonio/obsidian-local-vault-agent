@@ -99,6 +99,18 @@ describe("a question limited to a folder", () => {
 		expect(results[4]).toContain("Nothing was searched: the user's question is about Clients/B/ only");
 	});
 
+	it("grep_vault says where it looked, and not that something is nowhere in a larger folder", async () => {
+		const grep = (folders: string[], args: Record<string, unknown>) => grepVault.execute(args, { vault: new FakeVault(NOTES), search: async () => [], maxResultChars: 5000, approve: async () => "reject", folders } as unknown as ToolContext);
+		expect(await grep(["Clients/B"], { pattern: "80 per hour", folder: "Clients" })).toBe('No note contains "80 per hour" in Clients/B/.');
+		expect(await grep(["Clients/A", "Clients/B", "Ideas"], { pattern: "70 per hour", folder: "Clients" })).toBe('No note contains "70 per hour" in Clients/A/ and Clients/B/.');
+		await expect(grep(["Clients/B"], { pattern: "80 per hour", path_contains: "Bravo" })).rejects.toThrow('No note\'s path contains "Bravo" in Clients/B/. Nothing was searched; list_notes shows the names there are.');
+		await expect(grep(["Clients/B"], { pattern: "80 per hour", path_contains: "Bravo", folder: "Clients" })).rejects.toThrow('No note\'s path contains "Bravo" in Clients/B/. Nothing was searched');
+		// The folder itself, or one within it, was looked into from end to end.
+		expect(await grep(["Clients/B"], { pattern: "80 per hour", folder: "Clients/B" })).toBe('No note contains "80 per hour" under clients/b/.');
+		expect(await grep(["Clients"], { pattern: "95 per hour", folder: "Clients/A" })).toBe('No note contains "95 per hour" under clients/a/.');
+		await expect(grep(["Clients"], { pattern: "95 per hour", folder: "Clients/A", path_contains: "Bravo" })).rejects.toThrow('No note\'s path contains "Bravo" under clients/a/. Nothing was searched');
+	});
+
 	it("does not depend on a provider that heeds the folder", async () => {
 		const { agent, ollama } = setup([{ tool: "search_notes", args: { query: "price per hour", limit: 20 } }, { content: "95 per hour." }], { provider: "careless" });
 		await agent.run(newConversation(), QUESTION, {});
