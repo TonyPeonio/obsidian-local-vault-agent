@@ -18,7 +18,7 @@ import { hasReadableText } from "../readable";
 import { weakMatch } from "../retrieval";
 import { isExcluded, isOutside } from "../excluded";
 import { MAX_REGEX_LINE, lineFinder, type LineFinder } from "./line-finder";
-import { quantifierAt } from "./steady-finder";
+import { quantifierAt } from "./expression";
 
 /**
  * The tools the model can call. Each tool returns plain text for the model; the
@@ -895,9 +895,9 @@ function tryRegexError(pattern: string): string {
 /*
  * Regular expressions come from the model and run on the UI thread, where nothing can
  * interrupt one. Four things keep a bad pattern from freezing Obsidian: patterns that can
- * backtrack exponentially are refused before they run (unsafeRegex), one with several repeats
- * is looked for without backtracking, or else a long line only matched as far as that is quick
- * (both in line-finder.ts), and a search stops after REGEX_BUDGET_MS of matching and returns
+ * backtrack exponentially are refused before they run (unsafeRegex), a line that could take
+ * long is searched without backtracking, or else only as far as that is quick (both in
+ * line-finder.ts), and a search stops after REGEX_BUDGET_MS of matching and returns
  * what it has.
  */
 
