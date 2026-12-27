@@ -21,6 +21,12 @@ export function excludedSince(then: string, now: string): boolean {
 	return now.split("\n").some((entry) => isExcluded(entry, [entry]) && !isExcluded(entry, had));
 }
 
+/** What was excluded at both moments: nothing else can be missing from what was read between them. */
+export function excludedAtBoth(then: string, now: string): string {
+	const [a, b] = [then.split("\n"), now.split("\n")];
+	return [...new Set([...a.filter((entry) => isExcluded(entry, b)), ...b.filter((entry) => isExcluded(entry, a))])].join("\n");
+}
+
 /** Takes everything up to the last message from before something was excluded out of what the model gets, and returns it. */
 export function cutExcluded(messages: ChatMessage[], now: string): ChatMessage[] {
 	let old = excludedSince(AS_INSTALLED, now);

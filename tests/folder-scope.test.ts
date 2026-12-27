@@ -208,7 +208,10 @@ describe("folders in a message", () => {
 			"What papers did I read, ignore the notes in A/",
 			"What have I not read outside A/?",
 			"Why did you not look outside A/?",
+			"What should I not touch outside A/?",
 			"Is there nothing outside A/ about the contract?",
+			"List all my open tasks without skipping A/",
+			"List my open tasks, and never skip A/",
 		])
 			expect(of(text), text).toBe("");
 		for (const [text, folders] of [
@@ -244,6 +247,15 @@ describe("folders in a message", () => {
 			["How many lectures did I skip in A/?", "A"],
 			["Did I skip anything in A/?", "A"],
 			["Why did I often skip the notes in A/?", "A"],
+			["Which prices did I sometimes skip in A/?", "A"],
+			["Which lectures did I first skip in A/?", "A"],
+			["What price did we agree? Make sure to not look outside A/", "A"],
+			["What price did we agree? Please not look outside A/", "A"],
+			["What price did we agree, but not look outside A/", "A"],
+			["What price did we agree, not looking outside A/?", "A"],
+			["What price did we agree, not using anything outside A/?", "A"],
+			["I want you to not look outside A/", "A"],
+			["You can not look outside A/", "A"],
 			["What is the price, do not look outside A/", "A"],
 			["What did we agree, use nothing outside A/", "A"],
 			["What did we agree, not outside A/", "A"],

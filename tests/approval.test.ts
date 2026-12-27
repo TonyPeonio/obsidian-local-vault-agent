@@ -76,6 +76,8 @@ describe("a double-click that closed one dialog and lands in the next", () => {
 
 	it("but a click after one on something else is meant for the dialog that opened, however quick it is", () => {
 		expect([strayClick(1, 0, 0), strayClick(1, 0, 1), strayClick(2, 0, 1)]).toEqual([true, false, true]);
+		// The dialog lay open under the one that was closed.
+		expect(strayClick(1, 0, -1)).toBe(true);
 	});
 });
 

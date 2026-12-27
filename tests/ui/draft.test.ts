@@ -263,16 +263,21 @@ describe("text that was typed and not sent", () => {
 	});
 
 	it("is not lost when a waiting message is taken back while a question is corrected", async () => {
-		const p = await asked();
-		p.plugin.busy.acquire("job", "Digest");
-		await p.ask("And beta?");
-		await until("the queue", () => p.panel.querySelector(".lva-queued"));
-		p.type("Half a thought");
-		await p.click(t("view.edit"));
-		await p.click(t("view.queue.takeBack"));
-		expect(p.input.value).toBe("What is alpha?");
-		p.key("Escape");
-		expect(p.input.value).toBe("And beta?\n\nHalf a thought");
+		for (const [corrected, inBox] of [["What is alpha?", "And beta?\n\nHalf a thought"], ["What is alpha in Greek?", "And beta?\n\nHalf a thought\n\nWhat is alpha in Greek?"]]) {
+			const p = await asked();
+			p.plugin.busy.acquire("job", "Digest");
+			await p.ask("And beta?");
+			await until("the queue", () => p.panel.querySelector(".lva-queued"));
+			p.type("Half a thought");
+			await p.click(t("view.edit"));
+			p.type(corrected);
+			await p.click(t("view.queue.takeBack"));
+			expect(p.input.value).toBe(inBox);
+			// The question is no longer being corrected.
+			p.key("Escape");
+			expect([p.input.value, p.bubbles[0]]).toEqual([inBox, "What is alpha?"]);
+			await stopPlugin();
+		}
 	});
 
 	it("but a question that has changed a note already stays in the chat, with the change: asked again, it would make it twice", async () => {

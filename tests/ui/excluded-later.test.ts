@@ -205,6 +205,27 @@ it("a folder excluded while the model was still being loaded for a question on i
 	expect(lines(p)).toHaveLength(1);
 });
 
+it("a folder allowed while the model was being loaded, and excluded again later: what was read of it is not sent", async () => {
+	const p = await startPlugin({ notes, settings: { ...settings, warmUp: true, excludedFolders: ["Private"] } });
+	let loaded = () => {};
+	p.server.warming = new Promise<void>((done) => (loaded = done));
+	await p.chat();
+	p.input.dispatchEvent(new Event("focus"));
+	await until("the model to be loaded", () => p.server.warmUps > 0);
+	p.server.replies = [{ tool: "read_note", args: { path: DIARY } }, { content: "It is about lunch." }];
+	await p.ask("What is in my diary?");
+	await until("the turn", () => p.running);
+	await settle(20);
+	p.plugin.settings.excludedFolders = [];
+	loaded();
+	await until("the answer", () => p.bubbles.at(-1)?.startsWith("It is about lunch."));
+	await p.answered();
+	expect(sent(p)).toContain("zebra");
+	exclude(p);
+	await askSea(p);
+	expect(sent(p)).not.toMatch(/zebra|lunch/);
+});
+
 it("a report made after the folder was excluded is read with the next question", async () => {
 	const p = await startPlugin({ notes, settings });
 	await WAYS["the open note"](p);
@@ -274,7 +295,7 @@ describe("a text that was made before the folder was excluded is not sent by its
 		exclude(p);
 		job.release();
 		await notSent(p, 1);
-		expect(p.input.value).toBe(SEA);
+		expect(p.input.value).toBe("And one about the moon?");
 		p.key("Escape");
 		expect(p.input.value).toBe("And one about the moon?");
 	});

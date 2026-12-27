@@ -12,7 +12,7 @@ import { hasSigns } from "./search";
 import { localDate } from "./note-lines";
 import { RISKY_WRITE_CAUTION, mayPassUnseen } from "./note-risks";
 import { ToolError, pathHasWords, toOllamaTools } from "./tools";
-import { cutExcluded } from "./excluded-since";
+import { cutExcluded, excludedAtBoth } from "./excluded-since";
 import { INVALID_ARGUMENTS } from "./types";
 import { ATTACHED_OPENING, attachedInFull } from "./mentions";
 import { namesOpenFile, namesOpenNote, withoutNoteNames } from "./open-note";
@@ -1317,7 +1317,7 @@ export class Agent {
 		// Stopped before it was taken in: it goes back into the message box, so it must not stand in the chat as well.
 		if (signal?.aborted) return;
 		const earlier = firstTurn ? [] : lastExchange(conversation.messages);
-		conversation.messages.push({ role: "user", content: userText, context: [context, frozen.drift, scoped ? folderSentence(folders) : ""].filter(Boolean).join(" "), excluded: opts.excluded ?? excluded, ...(opts.typed === undefined ? {} : { typed: opts.typed }) });
+		conversation.messages.push({ role: "user", content: userText, context: [context, frozen.drift, scoped ? folderSentence(folders) : ""].filter(Boolean).join(" "), excluded: excludedAtBoth(opts.excluded ?? excluded, excluded), ...(opts.typed === undefined ? {} : { typed: opts.typed }) });
 
 		// Decided here, from the user's own words, before anything is read: nothing a tool returns can change it.
 		const askedAQuestion = asksOnlyAQuestion(typed);

@@ -968,12 +968,13 @@ export class AgentView extends ItemView {
 	/** Messages of one's own prompts that are in the message box again: what a prompt took from a note is none of the person's own words there either. */
 	private notTyped: { text: string; typed: string }[] = [];
 
-	/** Puts messages that will not be sent back into the message box, before what is being typed there, with their pictures. While a question is corrected in it, that is what will be there again afterwards. */
+	/** Puts messages that will not be sent back into the message box, before what is being typed there, with their pictures. */
 	private backToBox(messages: QueuedMessage[]): void {
 		if (messages.length === 0) return;
 		this.notTyped.push(...messages.flatMap(({ text, typed }) => (typed === undefined ? [] : [{ text, typed }])));
-		if (this.editing) this.editing.draft = restoredDraft(messages, this.editing.draft);
-		else this.inputEl.value = restoredDraft(messages, this.inputEl.value);
+		// (Esc would take them away with the question that is being corrected.)
+		this.leaveEdit();
+		this.inputEl.value = restoredDraft(messages, this.inputEl.value);
 		this.autoGrow();
 		const images = messages.flatMap((m) => m.images);
 		if (images.length === 0) return;
@@ -2318,13 +2319,8 @@ export class AgentView extends ItemView {
 
 	/** Draws what the user wrote. The question before it is no longer the last, so it can no longer be edited. */
 	private userBubble(text: string): HTMLElement {
-		if (this.editing) {
-			// A command sent something meanwhile. Nothing that was typed is lost with the editing.
-			const typed = this.typedText();
-			this.endEdit();
-			this.inputEl.value = typed;
-			this.autoGrow();
-		}
+		// (A command can have sent something meanwhile.)
+		this.leaveEdit();
 		this.messagesEl.querySelector(".lva-edit")?.remove();
 		const el = this.messagesEl.createDiv({ cls: "lva-msg lva-user" });
 		el.createDiv({ cls: "lva-bubble", text });
@@ -2379,6 +2375,15 @@ export class AgentView extends ItemView {
 		this.editing = null;
 		this.editBar.hide();
 		return draft;
+	}
+
+	/** Ends the editing when something else needs the message box. All that was typed stays in it. */
+	private leaveEdit(): void {
+		if (!this.editing) return;
+		const typed = this.typedText();
+		this.endEdit();
+		this.inputEl.value = typed;
+		this.autoGrow();
 	}
 
 	private cancelEdit(): void {

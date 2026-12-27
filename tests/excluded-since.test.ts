@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Agent, newConversation, type AgentConfig, type Conversation } from "../src/agent";
-import { AS_INSTALLED, cutExcluded, excludedSince } from "../src/excluded-since";
+import { AS_INSTALLED, cutExcluded, excludedAtBoth, excludedSince } from "../src/excluded-since";
 import { DEFAULT_SETTINGS } from "../src/settings";
 import { ALL_TOOLS } from "../src/tools";
 import type { ChatMessage } from "../src/types";
@@ -18,6 +18,10 @@ describe("whether something is excluded now that was not then", () => {
 
 	it("is not when it only stands there in another way, lies in what was excluded, or was taken off the list", () => {
 		for (const [then, now] of [["", ""], ["Private", "Private"], ["Private", "private/"], ["Private", " /Private "], ["Private", "Private\nPrivate/Diary.md\nPrivate/Old"], ["Private\nWork", "Work"], ["Private", ""], ["", "/"], ["", "\n \n./"], ["Caf\u00e9", "Cafe\u0301"]]) expect(excludedSince(then, now), `${then} → ${now}`).toBe(false);
+	});
+
+	it("is told from what was excluded at both moments, when a while lies between a question and its answer", () => {
+		for (const [then, now, both] of [["Private", "Private\nWork", "Private"], ["Private\nWork", "private/", "Private\nprivate/"], ["Private", "", ""], ["", "Private", ""], ["Private", "Private/Old", "Private/Old"], ["Work", "Private", ""]]) expect(excludedAtBoth(then, now), `${then} → ${now}`).toBe(both);
 	});
 
 	it("is measured by the setting a new install has, for a chat that does not say it", () => {
