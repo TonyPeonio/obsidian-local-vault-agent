@@ -657,6 +657,8 @@ export class SemanticIndex {
 	/** Cancel in-flight embedding work. Queued files are kept for the next sync. */
 	cancel(): void {
 		this.abort?.abort();
+		// It may have been switched off, and with nothing under way nobody else would say so.
+		this.emit();
 	}
 
 	/**

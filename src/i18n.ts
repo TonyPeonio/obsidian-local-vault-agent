@@ -480,6 +480,7 @@ const en = {
 	"setup.help": "Everything the agent needs, checked live. Buttons download only the models they name; nothing else is installed.",
 	"setup.server": "Model server reachable",
 	"setup.chat": "A chat model that can call tools",
+	"setup.chat.unsure": "{model} is installed. Ollama cannot tell whether it can call tools.",
 	"setup.embed": "Embedding model for semantic search",
 	"setup.index": "Notes indexed",
 	"setup.index.notHere": "The search index is not used on this device, so your notes are found by their words. The settings, under Search, switch it on.",
@@ -498,8 +499,11 @@ const en = {
 	"setup.cancelled": "Download stopped. What has arrived is kept until Ollama is started again: the next try goes on from there.",
 	"setup.failed": "The download of {model} broke off ({error}). What has arrived is kept until Ollama is started again: the next try goes on from there.",
 	"setup.failed.oldOllama": "{model} needs a newer version of Ollama than the one that is running. Get the new one, start it, then try again.",
+	"setup.failed.refused": "{model} cannot be downloaded from this device. Ollama is running, but it takes no downloads from here. On the computer with Ollama, type “ollama pull {model}” in a terminal, then press “Check again” in the setup checklist.",
 	"setup.goOn": "Go on with the download",
 	"setup.ready": "Local Vault Agent: {model} is downloaded and ready.",
+	"setup.ready.more": "Local Vault Agent: {models} and {last} are downloaded and ready.",
+	"setup.ready.elsewhere": "Local Vault Agent: Downloaded, but not in use: {models}. The plugin uses another model server now.",
 	"setup.getOllama": "Get Ollama",
 	"setup.useServer": "Use {name}",
 	"setup.noModel": "Meanwhile, these work without any model:",
@@ -554,6 +558,7 @@ const en = {
 	"placement.unused": "Local Vault Agent: {model} runs on the processor although this computer has a graphics card ({card}), so answers take much longer than they need to. Ollama did not use the card: update its driver and Ollama, then start Ollama again.",
 	"tune.processor": "Ollama has no graphics card it can use, so the processor does the work.",
 	"tune.processor.memory": "The model and its context take {size} of memory.",
+	"tune.tools.unsure": "Installed models that can call tools, as far as Ollama can tell: {models}.",
 	"tune.spill.small": "Too slow for agent turns: part of the model is in system RAM, although the context is already small. Use a smaller model.",
 
 	// Errors a turn ends on

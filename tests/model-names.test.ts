@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { t } from "../src/i18n";
 import { canonicalModelName, placementWarning, runsOnProcessor, sameModel } from "../src/ollama";
 
 describe("placementWarning", () => {
@@ -24,15 +25,19 @@ describe("placementWarning", () => {
 	});
 
 	it("advises only what would change something: a smaller window than the one in use, a smaller model than the one in use", () => {
-		const partly = (model: string, contextLength?: number, size = 8e9) => placementWarning([{ name: model, size, sizeVram: 4e9, contextLength }], model)?.replace(/^.*several times slower\. /, "");
+		const partly = (model: string, contextLength?: number, file = 6.6e9) => placementWarning([{ name: model, size: 9e9, sizeVram: 4e9, contextLength }], model, file)?.replace(/^.*several times slower\. /, "");
 		expect(partly("qwen3.5:9b", 65536)).toBe("Lower the context window in settings (32768, or 16384 on an 8 GB card) or pick a smaller model such as qwen3.5:4b.");
 		expect(partly("qwen3.5:9b")).toBe("Lower the context window in settings (32768, or 16384 on an 8 GB card) or pick a smaller model such as qwen3.5:4b.");
 		expect(partly("qwen3.5:9b", 32768)).toBe("Lower the context window in settings to 16384 or pick a smaller model such as qwen3.5:4b.");
 		expect(partly("qwen3.5:9b", 16384)).toBe("Pick a smaller model such as qwen3.5:4b.");
 		expect(partly("qwen3.5:4b", 32768)).toBe("Lower the context window in settings to 16384.");
 		expect(partly("qwen3.5:4b", 16384)).toMatch(/^Close other programs that use the graphics card/);
-		// A model that is smaller than the one it would name.
-		expect(placementWarning([{ name: "llama3.2:1b", size: 2e9, sizeVram: 1e9, contextLength: 32768 }], "llama3.2:1b")).not.toContain("qwen3.5:4b");
+		// A model whose file is smaller than the one it would name, however much it takes with its window; and one whose file is not known.
+		for (const file of [2e9, 0]) {
+			expect(partly("llama3.2:3b", 32768, file)).toBe("Lower the context window in settings to 16384.");
+			expect(partly("llama3.2:3b", 16384, file)).toBe(t("placement.others"));
+		}
+		expect(placementWarning([{ name: "llama3.2:3b", size: 9e9, sizeVram: 4e9, contextLength: 16384 }], "llama3.2:3b")).toContain(t("placement.others"));
 	});
 });
 

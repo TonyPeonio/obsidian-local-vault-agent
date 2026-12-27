@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import { t } from "../../src/i18n";
 import { startPlugin, stopPlugin, until, type Started } from "./app";
@@ -42,6 +43,7 @@ describe("a question about the open note", () => {
 		await p.ask("And who wrote this note?");
 		await p.answered();
 		expect(underQuestion(p)).toHaveLength(1);
+		expect(readFileSync("docs/guide.md", "utf8").replace(/\s+/g, " ")).toContain("or the open one is in an excluded folder, the first question of a chat gets a line that says so.");
 	});
 
 	it("means the note that was open when it was sent, not the one open when the model is free", async () => {

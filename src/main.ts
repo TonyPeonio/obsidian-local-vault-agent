@@ -1032,8 +1032,11 @@ export default class LocalVaultAgentPlugin extends Plugin {
 				await this.saveSettings();
 				return;
 			}
-			const warning = placementWarning(running, s.model);
-			if (!warning) return;
+			if (!placementWarning(running, s.model)) return;
+			// Asked for only now: most of the time there is nothing to say.
+			const file = (await this.client.listModels()).find((m) => sameModel(m.name, s.model));
+			const warning = placementWarning(running, s.model, file?.size);
+			if (!warning || this.placementChecked) return;
 			this.placementChecked = true;
 			new Notice(`Local Vault Agent: ${warning}`, 15000);
 		} catch {
@@ -1882,6 +1885,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 
 	/** The downloads the setup checklist begins. They belong to the plugin, so they are still there when the checklist is opened again. */
 	readonly setupRun = new SetupRun({
+		server: () => `${this.settings.provider} ${this.client.baseUrl}`,
 		pull: async (model, onProgress, signal) => {
 			log.info(`Pulling ${model}`);
 			await this.client.pull(model, onProgress, signal);
@@ -1893,12 +1897,19 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			await this.saveSettings();
 			void this.refreshVision();
 			if (role === "chat") this.modelsChanged();
-			if (role === "embed" && this.settings.semanticSearch) void this.index.syncAll();
+			if (role === "embed" && this.usesIndex) await this.beginIndex();
 		},
-		// Not waited for: it can take an hour, the checklist shows how far it is, and a model can be downloaded meanwhile.
-		buildIndex: async () => void this.index.syncAll(),
+		buildIndex: () => this.beginIndex(),
 		tell: (text) => this.tellAboutSetup(text),
 	});
+
+	/** Begins the index for the setup checklist, which looks again as soon as this is over. */
+	private async beginIndex(): Promise<void> {
+		// What is saved is read first, when that failed at the start: until then the index does not say that it is being built.
+		await this.index.load();
+		// Not waited for: it can take an hour, the checklist shows how far it is, and a model can be downloaded meanwhile.
+		void this.index.syncAll();
+	}
 
 	/** The setup checklist: server, models, index, each with a fix. */
 	openSetup(): void {
@@ -1987,7 +1998,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		new Notice(usable ? t("notice.server.used", { name: server.name, model: s.model }) : t("notice.server.usedNoModel", { name: server.name }), 8000);
 		void this.refreshVision();
 		this.modelsChanged();
-		if (embed && s.semanticSearch) void this.index.syncAll();
+		if (embed && this.usesIndex) await this.beginIndex();
 	}
 
 	/** Questions for the empty chat, made from this vault's own names (see `starters`). Empty while Obsidian is still reading the vault. */

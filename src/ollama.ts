@@ -64,6 +64,13 @@ export class OllamaError extends Error {
 }
 
 /**
+ * Ollama runs, but refuses a download that the page asks for, and only the page can be told how far
+ * one is. It takes such requests from the origins it knows, and Obsidian's on an iPhone or iPad is
+ * none of them. Another try from this device ends in the same way.
+ */
+export class DownloadRefusedError extends OllamaError {}
+
+/**
  * Non-streaming POST used as a fallback when `fetch` is blocked (CORS). Obsidian's
  * `requestUrl` bypasses CORS but cannot stream. Injected so this file stays
  * free of Obsidian imports.
@@ -302,7 +309,9 @@ export class OllamaClient {
 		if (req.keep_alive) body.keep_alive = req.keep_alive;
 		if (req.format) body.format = req.format;
 
-		const url = `${this.baseUrl}/api/chat`;
+		// (Remembered: another server can be chosen while this one is waited for, and the error names the one that was asked.)
+		const base = this.baseUrl;
+		const url = `${base}/api/chat`;
 		let response: Response;
 		try {
 			// `fetch` rather than `requestUrl` because only `fetch` can stream the reply.
@@ -322,7 +331,7 @@ export class OllamaClient {
 					r = await abortable(this.fallbackPost(url, JSON.stringify(body)), req.signal);
 				} catch (e) {
 					if (req.signal?.aborted) throw e;
-					throw new OllamaError(`Cannot reach Ollama at ${this.baseUrl}. Is it running? (${(e as Error).message})`);
+					throw new OllamaError(`Cannot reach Ollama at ${base}. Is it running? (${(e as Error).message})`);
 				}
 				if (r.status >= 400) throw new OllamaError(extractError(r.text, r.status), r.status);
 				const json = parseJsonBody(r.text);
@@ -337,7 +346,7 @@ export class OllamaClient {
 				};
 			}
 			throw new OllamaError(
-				`Cannot reach Ollama at ${this.baseUrl}. Is it running? (${(err as Error).message})`,
+				`Cannot reach Ollama at ${base}. Is it running? (${(err as Error).message})`,
 			);
 		}
 
@@ -397,12 +406,24 @@ export class OllamaClient {
 	 */
 	async pull(model: string, onProgress: (fraction: number | null, status: string, bytes?: { done: number; total: number }) => void, signal?: AbortSignal): Promise<void> {
 		if (this.provider !== "ollama") throw new OllamaError("Downloading models works with Ollama only; load the model in your server's own app.");
+		// Another server can be chosen while this one is waited for: what is said here is about the one that was asked.
+		const base = this.baseUrl;
+		const ask = () => this.fetchImpl(`${base}/api/pull`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model, stream: true }), signal });
 		let response: Response;
 		try {
-			response = await this.fetchImpl(`${this.baseUrl}/api/pull`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model, stream: true }), signal });
+			response = await ask();
 		} catch (err) {
 			if (signal?.aborted) throw err;
-			throw new OllamaError(`Cannot reach Ollama at ${this.baseUrl}. Is it running? (${(err as Error).message})`);
+			const away = new OllamaError(`Cannot reach Ollama at ${base}. Is it running? (${(err as Error).message})`);
+			if (this.provider !== "ollama" || this.baseUrl !== base) throw away;
+			// Obsidian's own request gets through where the page's is refused.
+			await abortable(this.version(), signal).catch((e: Error) => {
+				throw signal?.aborted ? e : away;
+			});
+			// It may only have been starting, or the network was gone for a moment: refused is what fails now that it is known to run.
+			response = await ask().catch((e: Error) => {
+				throw signal?.aborted ? e : new DownloadRefusedError(t("setup.failed.refused", { model }));
+			});
 		}
 		if (!response.ok) throw new OllamaError(extractError(await response.text(), response.status), response.status);
 		if (!response.body) throw new OllamaError("Ollama returned an empty response body");
@@ -447,7 +468,8 @@ export class OllamaClient {
 		if (thinkSwitch) body.chat_template_kwargs = { enable_thinking: req.think };
 		if (req.tools?.length) body.tools = req.tools;
 		if (req.format === "json") body.response_format = { type: "json_object" };
-		const url = `${this.baseUrl}/chat/completions`;
+		const base = this.baseUrl;
+		const url = `${base}/chat/completions`;
 		const headers = { "Content-Type": "application/json", ...this.headers() };
 		let response: Response;
 		try {
@@ -463,13 +485,13 @@ export class OllamaClient {
 					r = await abortable(this.plainRequest ? this.plainRequest(url, "POST", payload, this.headers()) : this.fallbackPost!(url, payload), req.signal);
 				} catch (e) {
 					if (req.signal?.aborted) throw e;
-					throw new OllamaError(`Cannot reach the server at ${this.baseUrl}. Is it running? (${(e as Error).message})`);
+					throw new OllamaError(`Cannot reach the server at ${base}. Is it running? (${(e as Error).message})`);
 				}
 				if (this.refusesThinkSwitch(thinkSwitch, r.status, r.text)) return this.chatOpenAI(req);
 				if (r.status >= 400) throw new OllamaError(extractError(r.text, r.status), r.status);
 				return wholeOpenAIReply(parseJsonBody(r.text), req);
 			}
-			throw new OllamaError(`Cannot reach the server at ${this.baseUrl}. Is it running? (${(err as Error).message})`);
+			throw new OllamaError(`Cannot reach the server at ${base}. Is it running? (${(err as Error).message})`);
 		}
 		if (!response.ok) {
 			const text = await response.text();
@@ -798,16 +820,18 @@ const SMALLEST_MEASURED = { name: "qwen3.5:4b", size: 3.3e9 };
  * much of it is in VRAM), or undefined when all of it is, or none. A model that spills into system
  * RAM runs several times slower, and the usual cause is a context window too large for the card.
  * With nothing of it on a card there is no card to make it fit on: see `runsOnProcessor`.
+ * `fileSize` is the size of the model's file, as the list of models has it: what is loaded has the
+ * context window in it, so it says nothing about which of two models is the smaller one.
  */
-export function placementWarning(running: RunningModel[], model: string): string | undefined {
+export function placementWarning(running: RunningModel[], model: string, fileSize = 0): string | undefined {
 	const m = running.find((r) => sameModel(r.name, model));
 	if (!m || m.size <= 0 || m.sizeVram <= 0 || m.sizeVram >= m.size * 0.98) return undefined;
 	const gb = (n: number) => (n / 1e9).toFixed(1);
 	const now = m.contextLength;
-	// Only what would change something is advised: a window smaller than the one in use, a model smaller than the one in use.
+	// Only what would change something is advised: a window smaller than the one in use, a model smaller than the one in use (when that is known).
 	const windows = [32768, 16384].filter((n) => !now || n < now);
 	const lower = windows.length === 2 ? t("placement.window.either") : windows.length === 1 ? t("placement.window", { n: windows[0] }) : "";
-	const smaller = !sameModel(model, SMALLEST_MEASURED.name) && m.size > SMALLEST_MEASURED.size;
+	const smaller = !sameModel(model, SMALLEST_MEASURED.name) && fileSize > SMALLEST_MEASURED.size;
 	const advice = smaller ? (lower ? t("placement.windowOrModel", { window: lower, model: SMALLEST_MEASURED.name }) : t("placement.model", { model: SMALLEST_MEASURED.name })) : lower ? `${lower}.` : t("placement.others");
 	return `${t("placement.partly", { model, onGpu: gb(m.sizeVram), size: gb(m.size), context: now ? ` ${t("placement.context", { k: Math.round(now / 1024) })}` : "" })} ${advice}`;
 }

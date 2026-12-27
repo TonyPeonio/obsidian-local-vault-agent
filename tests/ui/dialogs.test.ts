@@ -302,7 +302,7 @@ describe("the setup checklist", () => {
 		const { pull = note("pull") as SetupJobs["pull"], use = note("use"), buildIndex = note("index"), tell = (words) => void calls.push(`tell ${words}`), ...rest } = over;
 		const actions: SetupActions = {
 			evaluate: async () => steps,
-			run: new SetupRun({ pull, use, buildIndex, tell }),
+			run: new SetupRun({ server: () => "one", pull, use, buildIndex, tell }),
 			openSettings: () => void calls.push("settings"),
 			trySample: note("sample"),
 			slowMachine: async (apply) => (calls.push(`slow ${apply}`), ["Outline: full → short"]),
@@ -386,6 +386,34 @@ describe("the setup checklist", () => {
 		(await until("the button", () => el(m).querySelector<HTMLButtonElement>(".lva-setup-step button"))).click();
 		await until("the reason", () => text(m).includes(t("setup.failed.oldOllama", { model: "qwen3.5:4b" })));
 		expect(Array.from(el(m).querySelectorAll(".lva-setup-step button"), (b) => b.textContent)).toEqual([t("setup.getOllama"), "Download qwen3.5:4b (3.3 GB)", t("setup.useModel", { model: "old" })]);
+	});
+
+	it("that an Ollama is too old is said until somebody looks anew, who may have the new one by then", async () => {
+		let steps = [OK[0], CHAT];
+		const { m, actions } = make([], { evaluate: async () => steps, ...failing("this model requires a newer version of Ollama") });
+		const told = t("setup.failed.oldOllama", { model: "qwen3.5:4b" });
+		const begin = async (dialog: unknown) => {
+			(await until("the button", () => Array.from(el(dialog).querySelectorAll<HTMLButtonElement>(".lva-setup-step button")).find((b) => b.textContent?.startsWith("Download")))).click();
+			await until("the reason", () => text(dialog).includes(told));
+		};
+		await begin(m);
+		button(m, t("setup.recheck")).click();
+		await until("the list", () => text(m).includes(CHAT.detail));
+		expect(text(m)).not.toContain(told);
+		expect(Array.from(el(m).querySelectorAll(".lva-setup-step button"), (b) => b.textContent)).toEqual(["Download qwen3.5:4b (3.3 GB)", t("setup.useModel", { model: "old" })]);
+		// So it is in one that is opened anew.
+		await begin(m);
+		(m as unknown as Modal).close();
+		const next = open(new SetupModal(app, actions));
+		await until("the list", () => text(next).includes(CHAT.detail));
+		expect(text(next)).not.toContain(told);
+		// And where the server was seen to be away: it is started again as the new one.
+		await begin(next);
+		steps = [{ id: "server", state: "missing", detail: "" }, { id: "chat", state: "unknown", detail: "Waiting" }];
+		vi.spyOn(window, "open").mockReturnValue(null);
+		button(next, t("setup.getOllama")).click();
+		await until("the row without a server", () => text(next).includes("Waiting"));
+		expect(text(next)).not.toContain(told);
 	});
 
 	it("whoever closed it is told how the download ended, once, and not in a notice that goes away", async () => {
