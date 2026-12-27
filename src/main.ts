@@ -290,7 +290,10 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		/** What waits a moment before it is written, written now. */
 		const writeWaiting = () => Promise.all([this.draft.flush(), this.writeChatNow?.(), historyTimer === null ? null : saveHistory()]);
 		const keepAsked = (closing: boolean) => {
-			for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) if (leaf.view instanceof AgentView) leaf.view.keepAsked(closing);
+			const unsent = this.app.workspace.getLeavesOfType(VIEW_TYPE).flatMap((leaf) => (leaf.view instanceof AgentView ? [leaf.view.keepAsked(closing)] : []));
+			// (Two panels can hold the same text. One that has none may not have read the file yet.)
+			const texts = Array.from(new Set(unsent)).filter((text) => text.trim());
+			if (texts.length > 0) this.draft.typed(texts.join("\n\n"));
 		};
 		// Quitting closes no panel, and what waits a moment before it is written would wait in vain.
 		this.registerEvent(
@@ -619,6 +622,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		this.registerEvent(
 			this.app.vault.on("rename", (f, old) => {
 				if (!(f instanceof TFile)) return;
+				this.undo.renamed(old, f.path);
 				this.index.rename(old, f.path);
 				this.gists.rename(old, f.path);
 				this.promptsMayHaveChanged();
@@ -887,7 +891,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		const uses = promptUses(content);
 		if ((replaces || uses.has("selection")) && editor?.file && this.stopsOnExcluded(editor.file.path)) return { missing: "told" };
 		if (uses.has("note") && note && this.stopsOnExcluded(note)) return { missing: "told" };
-		if (!replaces || !editor?.file) return filled;
+		if (!replaces || !editor?.file) return editor?.file && filled.typed !== undefined ? { ...filled, from: [editor.file.path] } : filled;
 		const pieces = promptPieces(content, { input, note });
 		const place = selectedText(editor.editor, editor.file.path);
 		return {
@@ -1448,7 +1452,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	 * with a button that adds the links. `ask` is the optional question to the model about the
 	 * orphans nothing placed, with the candidates worked out here.
 	 */
-	async proposeOrphanLinks(report: GardenReport): Promise<{ markdown: string; proposal: OrphanProposal | null; ask: { label: string; prompt: string } | null }> {
+	async proposeOrphanLinks(report: GardenReport): Promise<{ markdown: string; proposal: OrphanProposal | null; ask: { label: string; prompt: string; from: string[] } | null }> {
 		// The check may have been turned off since the report was shown; a check that is off proposes nothing.
 		if (!normalizeChecks(this.settings.gardenChecks).orphans) {
 			return { markdown: 'Orphans are not checked any more, so there is nothing to propose. Say "check orphans again" to turn the check back on.', proposal: null, ask: null };

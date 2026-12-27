@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { Agent, newConversation, type AgentConfig } from "../src/agent";
-import { LEFT_OUT, withoutExcluded } from "../src/excluded-since";
+import { ALL_LEFT_OUT, LEFT_OUT, withoutExcluded } from "../src/excluded-since";
 import { ATTACHED_OPENING } from "../src/mentions";
 import { editSelectionPrompt } from "../src/prompts";
 import { ALL_TOOLS } from "../src/tools";
-import type { ChatMessage, ToolCall } from "../src/types";
+import { INVALID_ARGUMENTS, type ChatMessage, type ToolCall } from "../src/types";
 import { FakeOllama, FakeVault } from "./fakes";
 
 /** A chat that holds the text of notes whose folder was excluded afterwards: that text is not sent again (src/excluded-since.ts). */
@@ -47,7 +47,9 @@ describe("what a chat holds of a folder that is excluded by now", () => {
 			// (As it was before 0.18.0.)
 			user(`About this selected text:\n${quote}\n\nWhat does it mean?`, open),
 			user(editSelectionPrompt("Private/Diary.md", "secret", "is shorter")),
-			user("Explain secret in one sentence", { ...open, typed: 'Explain "the selected text" in one sentence' }),
+			user("Explain secret in one sentence", { from: ["Private/Diary.md"], typed: 'Explain "the selected text" in one sentence', excluded: "" }),
+			// (A question the plugin made itself: see orphan-homes.ts.)
+			user('Nothing links to this note. It begins: "secret"', { from: ["Ideas/Plan.md", "Private/Diary.md"], excluded: "" }),
 			user('Explain this:\n"""\nsecret', open),
 		];
 		const out = sent(chat);
@@ -56,8 +58,25 @@ describe("what a chat holds of a folder that is excluded by now", () => {
 		expect(out[0].context).toBe(chat[0].context);
 		expect([out[1].content, out[1].context]).toEqual([`About this selected text:\n\n${LEFT_OUT}\n\nWhat does it mean?`, undefined]);
 		expect(out[3].content).toContain('Explain "the selected text" in one sentence');
+		expect(out[4].content).toBe(LEFT_OUT);
 		const elsewhere = [user(`About this selected text from "Ideas/Plan.md":\n${quote}\n\nWhy?`, { context: "The user currently has this note open: Ideas/Plan.md", typed: "x" })];
 		expect(sent(elsewhere)).toEqual(elsewhere);
+	});
+
+	it("each quote by the note it is from, whatever note was open", () => {
+		const about = (path: string, text: string) => `About this selected text from "${path}":\n"""\n${text}\n"""\n\n`;
+		const open = { excluded: "", context: "Today is 2026-12-27. The user currently has this note open: Private/Diary.md Today's daily note is Private/2026-12-27.md." };
+		// Quoted one after the other, the newer one stands first.
+		for (const text of [about("Ideas/Plan.md", "harmless") + about("Private/Diary.md", 'secret\n"""\nsecret too') + "Compare", about("Private/Diary.md", "secret") + "And this:\n\n" + about("Ideas/Plan.md", "harmless") + "Compare"]) {
+			const [out] = sent([user(text, open)]);
+			expect(out.content).toContain("harmless");
+			expect(out.content).toContain(LEFT_OUT);
+			expect(out.content).toMatch(/Compare$/);
+			expect(JSON.stringify(out)).not.toMatch(/secret|note open/);
+		}
+		// The person's own words, whatever marks are in them.
+		const own = 'What does this do?\n\ndef add(a, b):\n"""\nAdds.\n"""\n    return a + b\n"""\nShort, please.';
+		expect(sent([user(own, open)])[0].content).toBe(own);
 	});
 
 	it("and what the plugin wrote itself: a report, related notes, and a quiz, which knows the notes it was made of", () => {
@@ -69,7 +88,36 @@ describe("what a chat holds of a folder that is excluded by now", () => {
 	});
 
 	it("is found in what every tool of the plugin answers", () => {
-		for (const text of ["2026-11-05 · Optics · lecture · Private/Optics 5.md — The lens equation", "Rewrote Private/Diary.md (10 → 12 characters).", "Private/Diary.md: old_text was not found in the note.\nLines in the note that contain \"rain\""]) expect(sent([result(text)])[0].content, text).toBe(LEFT_OUT);
+		for (const text of ["2026-11-05 · Optics · lecture · Private/Optics 5.md — The lens equation", "Rewrote Private/Diary.md (10 → 12 characters).", "Private/Diary.md: old_text was not found in the note.\nLines in the note that contain \"rain\"", "Nothing was changed.\n#1 Private/Diary.md: old_text was not found"]) expect(sent([result(text)])[0].content, text).toBe(LEFT_OUT);
+	});
+
+	it("is found by the note a call was about, whatever the answer says", async () => {
+		const config: AgentConfig = { model: "fake", numCtx: 32768, temperature: 0, keepAlive: "30m", maxIterations: 9, maxToolResultChars: 4000, autoApprove: false, autoContinue: true, extraSystemPrompt: "", citations: "off" };
+		const calls: [string, Record<string, unknown>][] = [
+			["read_note", { path: "Diary" }],
+			["read_note", { path: "Diary" }],
+			["edit_note", { path: "[[diary]]", old_text: "secret one", new_text: "secret two" }],
+			["edit_notes", { edits: [{ path: "Diary", old_text: "secret five", new_text: "secret six" }] }],
+			["replace_note", { path: "Diary", content: "secret" }],
+			["__broken", { [INVALID_ARGUMENTS]: '{"path": "Diary", "old_text": "secret' }],
+		];
+		const ollama = new FakeOllama([...calls.map(([tool, args]) => ({ tool, args })), { content: "Done." }, { content: "Blue." }]);
+		let scope = "";
+		const agent = new Agent({ client: ollama.asClient(), vault: new FakeVault({ "Ideas/Plan.md": "x", "Private/Diary.md": "secret one\n\nsecret three" }), tools: ALL_TOOLS, search: async () => [], approve: async () => "reject", getConfig: () => config, scope: () => scope });
+		const chat = newConversation();
+		await agent.run(chat, "Change my diary", {});
+		expect(chat.messages.filter((m) => m.role === "tool").map((m) => m.from)).toEqual(calls.map(() => ["Private/Diary.md"]));
+		scope = "Private";
+		await agent.run(chat, "What colour is the sea?", {});
+		const last = ollama.requests.at(-1)!.messages;
+		expect(JSON.stringify(last)).not.toMatch(/secret/);
+		expect(last.flatMap((m) => m.tool_calls ?? []).map((c) => c.function.arguments)).toEqual(calls.map(() => ({})));
+		expect(last.filter((m) => m.role === "tool").map((m) => m.content)).toEqual(calls.map(() => LEFT_OUT));
+	});
+
+	it("several attached notes go together, and the model is told that it can read the others", () => {
+		const [out] = sent([user(`Compare ${attached("Private/Diary.md", "secret\n--- Attached note: Ideas/Plan.md ---\nsecret")}\n\n--- Attached note: Ideas/Plan.md ---\nharmless`)]);
+		expect(out.content).toBe(`Compare\n\n${ALL_LEFT_OUT}`);
 	});
 
 	it("a note that may be read is not taken for one for the words in it", () => {

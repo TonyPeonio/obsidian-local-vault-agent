@@ -44,10 +44,24 @@ const OF_WHAT_IS_THERE = new RegExp(
 const PUTS = /^(?:put|plac|sav|stor)/i;
 /** … unless the words end in the notes that something is done to: "a summary of the notes in", "a heading in every note in". */
 const DONE_TO_NOTES = /\b(?:of|to|on|for|from|in|into|at|above|below|with|about|between)\s+(?:\S+\s+){0,3}?(?:notes|files|pages|documents|(?:each|every|any)\s+(?:\S+\s+){0,2}?(?:note|file|page|document))\s*$/i;
+/** "Put the tag #recipe on everything in", "Put a date on every entry in", and not "Put my notes on every client in". */
+const DONE_TO_EACH = /^(?!\s+(?:\S+\s+){0,3}?notes?\s+on\b).*\b(?:on|to)\s+(?:everything|(?:each|every)\s+(?:\S+\s+){0,2}?\S+)\s*$/i;
 /** Before one of these ends what is added: "a status property | to notes", "missing tags". */
 const PREPOSITION = /\b(?:to|on|for|from|of|in|into|at|above|below|with|without|about|between|that|which)\b/i;
 /** "Look in", "from", "the notes in": where to look, whatever the message asks for. */
 const LOOKS_IN = new RegExp(`\\b(?:from|out\\s+of)\\s+${FOLDER_WORDS}$|\\b(?:${THINGS}|everything|all|is|are|look|search|only)\\s+(?:in|inside|under|within)\\s+${FOLDER_WORDS}$`, "i");
+
+/** "Except in", "but not those in", "outside of", "ignore the notes in": the folder that is not meant is none to look in alone. */
+const LEAVES_OUT = new RegExp(
+	`(?:\\b(?:except(?:ing)?|excluding|exclude|besides|apart\\s+from|aside\\s+from|other\\s+than|outside|without|ignor(?:e|ing)|skip(?:ping)?|leav(?:e|ing)\\s+out|omit(?:ting)?|(?:do\\s+not|don['’]t|never)\\s+(?:touch|change|edit|include|use|search|look)|not|never)|n['’]t)` +
+		`\\s+(?:(?:for|to|in|into|inside|from|under|within|of|at|the|those|these|ones?|that|which|are|is|lie|yet|already|only|just|anything|everything|any|all|my|notes?|files?|pages?)\\s+){0,6}${FOLDER_WORDS}$`,
+	"i",
+);
+/** "Which notes should I move to", "What could go into", "Notes that belong in": the ones that are asked for are not there yet. */
+const SHOULD_GO = new RegExp(
+	`\\b(?:should|could|can|might|may|would|must|shall)\\s+(?!you\\s+go\\b)(?:\\S+\\s+){0,4}?(?:moved?|go|put|filed?|placed?)\\s+(?:(?:\\S+\\s+){0,5}?(?:to|into)|(?:(?:this|that|it|them|these|those)\\s+)?(?:in|under))\\s+${FOLDER_WORDS}$|\\bbelongs?\\s+(?:in|into|under)\\s+${FOLDER_WORDS}$`,
+	"i",
+);
 
 /** The words from the beginning of the sentence, or of its last part, to the link that follows. */
 function wordsBefore(text: string, at: number): string {
@@ -87,7 +101,9 @@ function isGoal(before: string, after: string): boolean {
 	const verb = Array.from(words.matchAll(VERBS)).filter((m) => /^new/i.test(m[0]) || VERB_BEGINS.test(words.slice(Math.max(0, m.index - 20), m.index))).pop();
 	if (!verb) return false;
 	const thing = words.slice(verb.index + verb[0].length);
-	if (PUTS.test(verb[0])) return !DONE_TO_NOTES.test(thing);
+	// "Move the invoices in [[Clients/B/]] to the archive".
+	if ((verb[2] !== undefined && /^\s+(?:to|into|under)\s+(?:\[\[|(?:the|my|an?)\s)/i.test(after)) || (PUTS.test(verb[0]) && /^\s+into\s+\[\[/i.test(after))) return false;
+	if (PUTS.test(verb[0])) return !DONE_TO_NOTES.test(thing) && !DONE_TO_EACH.test(thing);
 	if (/\b(?:into|to|as)\s+(?:a|an|one|two|three|\d+|several|another|its|their|new)\s+\S/i.test(thing)) return true;
 	// "Add a note about the call in", "Add this in", and not "Add missing tags in".
 	if (/^add/i.test(verb[0]) && !new RegExp(`\\b${NOTES}\\b|^\\s*(?:this|that|it|them|these|those|both)\\b`, "i").test(thing.split(PREPOSITION)[0])) return false;
@@ -120,8 +136,14 @@ export function folderMentions(text: string, vault: Pick<VaultAccess, "folderAt"
 		// "[[/]]" is the whole vault, which is where every question looks.
 		if (!wanted) continue;
 		const folder = vault.folderAt(wanted);
+		const before = wordsBefore(text, m.index);
+		if (LEAVES_OUT.test(before)) {
+			// Told all the same: the notes in the one that was meant would not be left out.
+			if (!folder) missing.add(wanted);
+			continue;
+		}
+		if (folder && SHOULD_GO.test(before)) continue;
 		if (asked !== "question") {
-			const before = wordsBefore(text, m.index);
 			if ((asked === "change" || !folder || AFTER_TO.test(before)) && isGoal(before, text.slice(m.index + m[0].length, m.index + m[0].length + 300))) continue;
 			if (!folder && !LOOKS_IN.test(before)) continue;
 		}

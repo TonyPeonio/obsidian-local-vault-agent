@@ -389,7 +389,8 @@ diff and an **Undo** button; *Undo the agent's last change* and *Undo every chan
 last message* are commands (also `/undo`, `/undo-all`), and each tool card has an **Undo** button
 too. A revert is shown as a diff and applied only when approved. If the note was edited after the
 change, only the change is taken back and the later edits stay; if the later edits overlap it, the
-undo is refused rather than overwriting them. An undo is itself in the history and can be undone.
+undo is refused rather than overwriting them. A note you renamed or moved since
+is changed back where it is now. An undo is itself in the history and can be undone.
 Should `history.json` be damaged, by a crash or a sync, it starts empty again, but what was in it is
 kept beside it in `history-unreadable.json`, and a notice says so. The same holds for the changes
 waiting for your review (`pending.json`), for the chat (`chat.json`) and for what `/garden` learned
@@ -607,7 +608,10 @@ searched for in the notes of that folder and the folders in it, and `search_pass
 and `grep_vault` look nowhere else until the answer is written. The line *Looking only in …* under the
 question says so, the next message is free again, and `/find price in [[Clients/B/]]` works the same
 way. Several folders may be named. A folder that something is to go to ("Move the notes about Ana to
-[[Clients/B/]]") limits nothing, and may be a new one; where that is not clear, the folder limits the message, and the line under it says so. The model can still open any note by its path. An excluded folder is
+[[Clients/B/]]") limits nothing, and may be a new one; where that is not clear, the folder limits the message, and
+the line under it says so. Nor does a folder you leave out ("except in [[Archive/]]", "not in [[Archive/]]"): the whole vault
+is searched then, that folder too, and the model reads in your question that you do not mean it. To keep a folder out of
+every search, exclude it in the settings. The model can still open any note by its path. An excluded folder is
 neither offered nor searched; when a folder you typed is not there, the chat says so and puts your
 question back into the message box.
 PDFs and text files (.txt, .csv, .json, .html and the like) are in that list as well once you type part

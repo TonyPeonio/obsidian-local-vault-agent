@@ -12,7 +12,7 @@ import { hasSigns } from "./search";
 import { localDate } from "./note-lines";
 import { RISKY_WRITE_CAUTION, mayPassUnseen } from "./note-risks";
 import { ToolError, pathHasWords, toOllamaTools } from "./tools";
-import { withoutExcluded } from "./excluded-since";
+import { notesOf, withoutExcluded } from "./excluded-since";
 import { INVALID_ARGUMENTS } from "./types";
 import { ATTACHED_OPENING, attachedInFull } from "./mentions";
 import { namesOpenFile, namesOpenNote, withoutNoteNames } from "./open-note";
@@ -923,6 +923,8 @@ export interface RunOptions {
 	thorough?: boolean;
 	/** What of the message the user said themselves, when a prompt of theirs put text of a note into it. What is decided from their words is decided from these. */
 	typed?: string;
+	/** The notes that a prompt or a button of the plugin took text for the message from (`ChatMessage.from`). */
+	from?: string[];
 }
 
 /** The folders a message is limited to, and the ones it names that are not there. */
@@ -1316,7 +1318,7 @@ export class Agent {
 		const allowed = (list: ChatMessage[]) => withoutExcluded(list, excluded.split("\n"), (m) => past.has(m));
 		const sent = (list: ChatMessage[]) => allowed(list).map(withTurnContext);
 		const earlier = firstTurn ? [] : lastExchange(allowed(conversation.messages));
-		conversation.messages.push({ role: "user", content: userText, context: [context, frozen.drift, scoped ? folderSentence(folders) : ""].filter(Boolean).join(" "), excluded, ...(opts.typed === undefined ? {} : { typed: opts.typed }) });
+		conversation.messages.push({ role: "user", content: userText, context: [context, frozen.drift, scoped ? folderSentence(folders) : ""].filter(Boolean).join(" "), excluded, ...(opts.typed === undefined ? {} : { typed: opts.typed }), ...(opts.from?.length ? { from: opts.from } : {}) });
 
 		// Decided here, from the user's own words, before anything is read: nothing a tool returns can change it.
 		const askedAQuestion = asksOnlyAQuestion(typed);
@@ -1421,7 +1423,7 @@ export class Agent {
 			callbacks.onAssistantDone?.(asked);
 			callbacks.onToolStart?.(call);
 			callbacks.onToolDone?.(call, result, true);
-			conversation.messages.push({ role: "tool", content: result, tool_name: call.function.name, tool_call_id: call.id, cacheKey: callKey(call) });
+			conversation.messages.push({ role: "tool", content: result, tool_name: call.function.name, tool_call_id: call.id, cacheKey: callKey(call), from: notesOf(call, vault) });
 			callCache.set(callKey(call), result);
 			toolsUsed++;
 			// Shown now, before the model is asked: reading the prompt takes a minute on a laptop, and
@@ -1720,15 +1722,16 @@ export class Agent {
 					const skipped = `Not executed: ${calls.length} tool calls in one step is too many (the first ${MAX_CALLS_PER_STEP} ran). To find which notes contain something use grep_vault or search_passages; then read_section or find_in_note only where needed, a few at a time.`;
 					callbacks.onToolStart?.(call);
 					callbacks.onToolDone?.(call, skipped, false);
-					conversation.messages.push({ role: "tool", content: skipped, tool_name: call.function.name, tool_call_id: call.id });
+					conversation.messages.push({ role: "tool", content: skipped, tool_name: call.function.name, tool_call_id: call.id, from: notesOf(call, vault) });
 					continue;
 				}
 				callbacks.onToolStart?.(call);
 				const tool = toolByName.get(call.function.name);
+				const from = notesOf(call, vault);
 				if (rejected && tool?.mutates) {
 					// The user said no to a write this turn: every further write waits for their answer.
 					callbacks.onToolDone?.(call, REJECTED_WRITE_NOTICE, false);
-					conversation.messages.push({ role: "tool", content: REJECTED_WRITE_NOTICE, tool_name: call.function.name, tool_call_id: call.id });
+					conversation.messages.push({ role: "tool", content: REJECTED_WRITE_NOTICE, tool_name: call.function.name, tool_call_id: call.id, from });
 					continue;
 				}
 				const key = callKey(call);
@@ -1739,7 +1742,7 @@ export class Agent {
 					repeats++;
 					const notice = repeatedCallNotice(call.function.name, prior, repeats);
 					callbacks.onToolDone?.(call, notice, false);
-					conversation.messages.push({ role: "tool", content: notice, tool_name: call.function.name, tool_call_id: call.id });
+					conversation.messages.push({ role: "tool", content: notice, tool_name: call.function.name, tool_call_id: call.id, from });
 					if (repeats >= MAX_REPEATED_CALLS) {
 						wrapUpText = REPEATED_CALLS_WRAP_UP;
 						break iterations;
@@ -1774,7 +1777,7 @@ export class Agent {
 				}
 				callbacks.onToolDone?.(call, result, ok);
 				const cached = tool && ok && !tool.mutates && !cutByBatch;
-				conversation.messages.push({ role: "tool", content: result, tool_name: call.function.name, tool_call_id: call.id, ...(cached ? { cacheKey: key } : {}) });
+				conversation.messages.push({ role: "tool", content: result, tool_name: call.function.name, tool_call_id: call.id, from, ...(cached ? { cacheKey: key } : {}) });
 				if (ok) {
 					if (tool?.mutates) writes++;
 					if (call.function.name === "lecture_transcript") {

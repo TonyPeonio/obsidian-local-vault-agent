@@ -29,7 +29,11 @@ export interface ChatMessage {
 	excluded?: string;
 	/** For role === "user": what of it the person said themselves, when a prompt of theirs put selected text of a note in. Not sent to the model. */
 	typed?: string;
-	/** For role === "assistant": the plugin wrote this itself (a report, related notes, a quiz), from these notes and those it names. Not sent to the model (see excluded-since.ts). */
+	/**
+	 * The notes whose text is in the message, as far as the plugin knows them: those a prompt or a button of its own took text from
+	 * (role "user"), those a call was about ("tool"), those it wrote a report or a quiz from itself ("assistant"; the ones it names
+	 * count as well). Not sent to the model (see excluded-since.ts).
+	 */
 	from?: string[];
 	/** For role === "user": a message the agent sent itself to keep the model going ("Yes, continue"); it does not start a new turn. */
 	nudge?: boolean;

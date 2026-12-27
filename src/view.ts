@@ -11,6 +11,7 @@ import { ComposerSuggest } from "./composer-suggest";
 import { changesSince, lastQuestion, questionText } from "./edit-question";
 import type { EditOutcome, EditProgress } from "./edit-run";
 import type { SelectionEdit } from "./edit-selection";
+import { commandAllowedOn } from "./excluded";
 import { ownPrompts, parseOwnPrompt, promptsReply, slashItems, type FilledPrompt, type OwnPrompt } from "./own-prompts";
 import { checkLabel, parseCheckRequest, type GardenCheck } from "./garden-checks";
 import type { GardenFix, GardenReport } from "./gardener";
@@ -21,7 +22,7 @@ import { droppedLinks } from "./dropped-link";
 import { mentionItems } from "./mention-items";
 import { hasReadableText } from "./readable";
 import { HELP_TEXT, attachMentions, correctedCommand, hasAttachedNotes, namesInVault, parseSlash, unknownSlash, unknownSlashReply, unusedWords, unusedWordsReply, wordsAfter, type UnknownSlash } from "./mentions";
-import { MessageQueue, queuePreview, restoredDraft, withDraft, type QueuedMessage } from "./message-queue";
+import { MessageQueue, queuePreview, restoredDraft, takenFrom, withDraft, type QueuedMessage } from "./message-queue";
 import { conversationToMarkdown } from "./transcript";
 import { wholeChat } from "./earlier";
 import { localDate } from "./note-lines";
@@ -68,7 +69,7 @@ const ANSWERS_IN_CHAT = new Set(["help", "check", "related", "garden", "prompts"
 /** Homes for orphans as the plugin hands them over: the proposal, and the optional question to the model about those without one. */
 export interface OrphanOffer {
 	proposal: OrphanProposal | null;
-	ask: { label: string; prompt: string } | null;
+	ask: { label: string; prompt: string; from: string[] } | null;
 }
 
 /** A message as it was asked, without its place in the queue. */
@@ -435,7 +436,7 @@ export class AgentView extends ItemView {
 	 * only list notes. What the user is typing in the message box is left alone. With `edit` the
 	 * message is an edit of selected text whose place is known (see `runEdit`).
 	 */
-	async send(text: string, attachMentioned = true, more: Pick<Asked, "edit" | "typed"> = {}): Promise<void> {
+	async send(text: string, attachMentioned = true, more: Pick<Asked, "edit" | "typed" | "from"> = {}): Promise<void> {
 		await this.accept(text.trim(), attachMentioned, [], false, more);
 	}
 
@@ -734,9 +735,9 @@ export class AgentView extends ItemView {
 	 * the box holds that; what was typed there before is kept as well, and a question nothing was
 	 * changed in is not, because it is in the chat.
 	 */
-	private keepDraft(waiting: readonly Pick<QueuedMessage, "text">[] = this.queue.list): void {
+	private keepDraft(): void {
 		if (this.closed) return;
-		this.plugin.draft.typed(restoredDraft(waiting, this.typedText()));
+		this.plugin.draft.typed(restoredDraft(this.queue.list, this.typedText()));
 	}
 
 	private typedText(): string {
@@ -749,17 +750,21 @@ export class AgentView extends ItemView {
 	 * Obsidian is about to quit, or the plugin to be switched off (`closing`): a question that is still being answered would be
 	 * gone, or stand there without an answer. It is in the message box after the restart, and not in the chat. But when it has
 	 * changed notes already, it stays in the chat with these changes: asked again, it would make them twice.
+	 * Returned is what has to be in the message box then: this question, what waits, and what is being typed.
 	 */
-	keepAsked(closing: boolean): void {
-		if (!this.asking) return;
-		const { item, inChat, made } = this.asking;
-		const again = stillApplied(made).length === 0;
-		this.keepDraft(again ? [item, ...this.queue.list] : this.queue.list);
-		const question = inChat();
-		if (again && question) this.plugin.saveChatBefore(question, () => this.saveChat());
-		else this.saveChat();
+	keepAsked(closing: boolean): string {
 		// The panel is closed next, which puts what waits into the message box: that is in the file already.
 		this.closed = closing;
+		const waiting = [...this.queue.list];
+		if (this.asking) {
+			const { item, inChat, made } = this.asking;
+			const again = stillApplied(made).length === 0;
+			if (again) waiting.unshift(item);
+			const question = inChat();
+			if (again && question) this.plugin.saveChatBefore(question, () => this.saveChat());
+			else this.saveChat();
+		}
+		return restoredDraft(waiting, this.typedText());
 	}
 
 	private setSendState(running: boolean): void {
@@ -819,22 +824,22 @@ export class AgentView extends ItemView {
 	}
 
 	/** Takes a message: sends it now, or queues it (visibly) while the model is busy. */
-	private async accept(text: string, attach: boolean, images: string[] = [], thorough = false, { edit, typed }: Pick<Asked, "edit" | "typed"> = {}): Promise<void> {
+	private async accept(text: string, attach: boolean, images: string[] = [], thorough = false, { edit, typed, from }: Pick<Asked, "edit" | "typed" | "from"> = {}): Promise<void> {
 		if (!text) return;
 		// (With a picture, "this page" is what the picture shows.)
 		const openNote = attach && !edit && images.length === 0 ? this.openFor(typed ?? text) : undefined;
 		// After the saved chat is in place: a message that overtook it lost that chat (see `whenRestored`).
 		if (this.restored) await this.restored;
 		if (attach && !edit && this.noSuchFolder(typed ?? text)) {
-			this.backToBox([{ id: 0, text, attach, images, typed }]);
+			this.backToBox([{ id: 0, text, attach, images, typed, from }]);
 			return;
 		}
 		if (this.mustWait(text, images.length, edit !== undefined)) {
-			this.queue.add(text, attach, images, thorough, { openNote, edit, typed });
+			this.queue.add(text, attach, images, thorough, { openNote, edit, typed, from });
 			this.renderQueue();
 			return;
 		}
-		await this.deliver({ text, attach, images, thorough, openNote, edit, typed });
+		await this.deliver({ text, attach, images, thorough, openNote, edit, typed, from });
 	}
 
 	/** Says that a folder named in a message is not there; the message is not sent then. (A command and an answer to a quiz question are no question to the notes; `/find` says it itself.) */
@@ -939,27 +944,12 @@ export class AgentView extends ItemView {
 	}
 
 	/** Messages of one's own prompts that are in the message box again: what a prompt took from a note is none of the person's own words there either. */
-	private notTyped: { text: string; typed: string }[] = [];
-
-	/** What the person typed of a message, when it is not all of it. */
-	private typedOf(message: string): string | undefined {
-		let typed = message;
-		for (const from of this.notTyped) {
-			if (typed.includes(from.text)) typed = typed.replace(from.text, () => from.typed);
-			else {
-				// It was changed in the box: a line that was the note's and still is.
-				const own = new Set(from.typed.split("\n").map((line) => line.trim()));
-				const taken = new Set(from.text.split("\n").map((line) => line.trim()).filter((line) => line && !own.has(line)));
-				typed = typed.split("\n").filter((line) => !taken.has(line.trim())).join("\n");
-			}
-		}
-		return typed === message ? undefined : typed;
-	}
+	private notTyped: Pick<QueuedMessage, "text" | "typed" | "from">[] = [];
 
 	/** Puts messages that will not be sent back into the message box, before what is being typed there, with their pictures. */
 	private backToBox(messages: QueuedMessage[]): void {
 		if (messages.length === 0) return;
-		this.notTyped.push(...messages.flatMap(({ text, typed }) => (typed === undefined ? [] : [{ text, typed }])));
+		this.notTyped.push(...messages.filter((m) => m.typed !== undefined || m.from));
 		this.inputEl.value = restoredDraft(messages, this.inputEl.value);
 		this.autoGrow();
 		const images = messages.flatMap((m) => m.images);
@@ -1252,8 +1242,7 @@ export class AgentView extends ItemView {
 		const root = this.messagesEl.createDiv({ cls: "lva-msg lva-assistant" });
 		await this.renderMarkdown(markdown, root.createDiv({ cls: "lva-bubble lva-markdown" }));
 		// History must start with a user message, hence the pair.
-		const mark = about ? { about: true } : {};
-		this.conversation.messages.push({ role: "user", content: userText, ...mark }, { role: "assistant", content: markdown, from: [], ...mark });
+		this.conversation.messages.push({ role: "user", content: userText, ...(about ? { about } : {}) }, { role: "assistant", content: markdown, ...(about ? { about } : { from: [] }) });
 		this.saveChat();
 		this.scrollToBottom(true);
 		return root;
@@ -1538,7 +1527,7 @@ export class AgentView extends ItemView {
 				btn.disabled = true;
 				// This one hands over to the model, which is acting on the section.
 				void this.plugin.gardenButtonUsed("orphans");
-				void this.send(ask.prompt, false);
+				void this.send(ask.prompt, false, { from: ask.from });
 			});
 		}
 	}
@@ -1653,7 +1642,7 @@ export class AgentView extends ItemView {
 		// (No prompt has the name of a command of the plugin.)
 		const own = typed.startsWith("/") && !parseSlash(typed) ? parseOwnPrompt(typed, this.ownPrompts()) : null;
 		// Only a prompt has to be read first: every other message and command is sent in the same moment as ever.
-		const message: FilledPrompt | null = own ? await this.fillOwn(own.prompt, own.input) : { text: typed, typed: this.typedOf(typed) };
+		const message: FilledPrompt | null = own ? await this.fillOwn(own.prompt, own.input) : { text: typed, ...takenFrom(typed, this.notTyped) };
 		if (!message) return;
 		const { text, edit } = message;
 		// Before anything is changed: the message stays in the box, and a question that is being edited stays in the chat.
@@ -1674,7 +1663,7 @@ export class AgentView extends ItemView {
 			this.pendingImages = [];
 			this.renderPending();
 		}
-		await this.accept(text, true, images, false, { typed: message.typed });
+		await this.accept(text, true, images, false, { typed: message.typed, from: message.from });
 	}
 
 	/** Sends one message now: a command, a quiz answer, a quiz request, or a turn of the agent. */
@@ -1872,7 +1861,7 @@ export class AgentView extends ItemView {
 				if (lease.stopped) {
 					// Stopped before the agent saw the message: it goes back into the message box, pictures included.
 					user.remove();
-					this.backToBox([{ id: 0, text, attach, images, typed: item.typed }]);
+					this.backToBox([{ id: 0, ...item }]);
 					return;
 				}
 				message = withImages(message, read, this.plugin.settings.maxToolResultChars);
@@ -1959,11 +1948,11 @@ export class AgentView extends ItemView {
 					},
 				},
 				lease.signal,
-				{ thorough: item.thorough, typed: item.typed },
+				{ thorough: item.thorough, typed: item.typed, from: item.from },
 			);
 			if (lease.stopped && !inChat()) {
 				user.remove();
-				this.backToBox([{ id: 0, text, attach, images, typed: item.typed }]);
+				this.backToBox([{ id: 0, ...item }]);
 				return;
 			}
 			if (!lease.stopped && (await this.plugin.countAnswer())) this.showSurvey();
@@ -2330,7 +2319,8 @@ export class AgentView extends ItemView {
 		const last = this.editable();
 		if (!last) return;
 		this.editing = { message: last.message, draft: this.inputEl.value };
-		if (last.message.typed !== undefined) this.notTyped.push({ text: questionText(last.message), typed: last.message.typed });
+		const { typed, from } = last.message;
+		if (typed !== undefined || from) this.notTyped.push({ text: questionText(last.message), typed, from });
 		this.inputEl.value = questionText(last.message);
 		const made = this.changesOf(last.message).length;
 		this.editText.setText(made > 0 ? `${t("view.edit.on")} ${t(made === 1 ? "view.edit.change" : "view.edit.changes", { n: made })}` : t("view.edit.on"));
@@ -2488,9 +2478,11 @@ export class AgentView extends ItemView {
 		const quiz = this.quiz;
 		const q = quiz?.current();
 		if (!quiz || !q) return;
-		if (QUIZ_END.test(text.trim())) {
+		// The note a question is from is sent with the answer to it.
+		const excluded = !commandAllowedOn(q.source, this.plugin.settings.excludedFolders);
+		if (excluded || QUIZ_END.test(text.trim())) {
 			this.addUser(text);
-			await this.finishQuiz(text, "");
+			await this.finishQuiz(text, excluded ? t("view.quiz.excluded") : "");
 			return;
 		}
 		const lease = this.plugin.busy.acquire("quiz");

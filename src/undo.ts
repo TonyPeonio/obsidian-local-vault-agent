@@ -83,6 +83,16 @@ export class UndoStack {
 		this.emit();
 	}
 
+	/**
+	 * A note has another name or folder now: what was changed in it is taken back there. (A move says itself from where
+	 * to where, and what was deleted comes back to its own place.)
+	 */
+	renamed(from: string, to: string): void {
+		const there = this.changes.filter((c) => c.path === from && c.tool !== "move_note" && c.tool !== "delete_file");
+		for (const c of there) c.path = to;
+		if (there.length > 0) this.emit();
+	}
+
 	get size(): number {
 		return this.changes.length;
 	}

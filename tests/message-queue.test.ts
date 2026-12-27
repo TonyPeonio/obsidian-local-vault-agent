@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MessageQueue, queuePreview, restoredDraft, withDraft } from "../src/message-queue";
+import { MessageQueue, queuePreview, restoredDraft, takenFrom, withDraft } from "../src/message-queue";
 
 describe("MessageQueue", () => {
 	it("sends in the order the messages were queued", () => {
@@ -63,6 +63,17 @@ describe("restoredDraft and queuePreview", () => {
 	it("leaves the message box as it is when nothing was queued", () => {
 		expect(restoredDraft([], "half a sentence")).toBe("half a sentence");
 		expect(restoredDraft([], "")).toBe("");
+	});
+
+	it("knows what of a message put back into the box is not the person's own, and which notes that is from", () => {
+		const returned = [{ text: "Explain The zebra ate my hat. simply", typed: 'Explain "the selected text" simply', from: ["Private/Diary.md"] }];
+		expect(takenFrom("Explain The zebra ate my hat. simply", returned)).toEqual({ typed: 'Explain "the selected text" simply', from: ["Private/Diary.md"] });
+		// Changed in the box, on the line of the note's text; and all of it deleted.
+		expect(takenFrom("Explain The zebra ate my hat. in short", returned).from).toEqual(["Private/Diary.md"]);
+		expect(takenFrom("What is for lunch?", returned)).toEqual({});
+		expect(takenFrom("What is for lunch?", [])).toEqual({});
+		const lines = [{ text: 'Shorten:\n"""\nfirst line of it\nsecond line of it\n"""', typed: 'Shorten:\n"""\n "the selected text" \n"""', from: ["A.md"] }, { text: "One of the plugin's own", from: ["B.md"] }];
+		expect(takenFrom('Shorten this:\n"""\nfirst line of it\n"""\n\nOne of the plugin\'s own', lines)).toEqual({ typed: 'Shorten this:\n"""\n"""\n\nOne of the plugin\'s own', from: ["A.md", "B.md"] });
 	});
 
 	it("shows a queued message on one line, cut when long", () => {

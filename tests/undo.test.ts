@@ -23,6 +23,25 @@ function change(partial: Partial<ChangeRecord> & Pick<ChangeRecord, "tool" | "pa
 	return { id: 1, before: "", after: "", time: 0, turn: 0, ...partial };
 }
 
+describe("a note that was renamed or moved since", () => {
+	it("keeps its changes, but for what says itself where something was", () => {
+		const stack = new UndoStack();
+		let told = 0;
+		stack.onChange(() => void told++);
+		const push = (tool: string, path: string, more: Partial<ChangeRecord> = {}) => stack.push({ tool, path, before: "1", after: "2", time: 0, turn: 1, ...more });
+		push("edit_note", "A.md");
+		push("delete_file", "A.md");
+		push("move_note", "A.md", { before: "A.md", after: "B.md" });
+		push("create_note", "C.md");
+		told = 0;
+		stack.renamed("A.md", "Old/A.md");
+		stack.renamed("Nothing.md", "Of/it.md");
+		expect(stack.list().map((c) => c.path)).toEqual(["Old/A.md", "A.md", "A.md", "C.md"]);
+		// (What is told is saved.)
+		expect(told).toBe(1);
+	});
+});
+
 describe("stillApplied", () => {
 	it("returns one run's own records newest first, whatever turn number they or other turns carry", () => {
 		const stack = new UndoStack();

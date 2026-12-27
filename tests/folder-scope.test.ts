@@ -178,6 +178,50 @@ describe("folders in a message", () => {
 		expect(of("What is in [[Clents/]]?")).toEqual({ folders: [], missing: ["Clents"] });
 	});
 
+	it("one that is left out, or where the notes asked for would have to go, is no place to look in alone", () => {
+		const of = (text: string) => askedFolders(text.replace(/\bA\/(?!\])/, "[[Clients/A/]]").replace(/\bB\/(?!\])/, "[[Clients/B/]]"), vault).folders.map((f) => f.slice(-1)).join();
+		for (const text of [
+			"What did I write about the price, except in A/?",
+			"Which offers do I have that are not in A/?",
+			"What did I write about the price outside of A/?",
+			"Which notes aren't in A/?",
+			"Delete all notes tagged #draft except those in A/",
+			"Delete all notes tagged #draft, but not the ones in A/",
+			"Add the tag #price to all notes about it, but not to those in A/",
+			"Find all notes tagged #draft, but ignore A/",
+			"Fix the typos in all my notes, but don't touch the notes in A/",
+			"List my open tasks, excluding the folder A/ and B/",
+			"What did I read, not only in A/?",
+			"Move all notes except those in A/ to B/",
+			"Which notes should I move to A/?",
+			"Which notes could go into A/?",
+			"What should I put in A/?",
+			"Find notes that belong in A/ but are somewhere else",
+		])
+			expect(of(text), text).toBe("");
+		for (const [text, folders] of [
+			["Which notes are in B/ but not in A/?".replace("B/", "[[Clients/B/]]"), "B"],
+			["What is not done in A/?", "A"],
+			["Which notes without a date are in A/?", "A"],
+			["Why can I not find the note about Ana in A/?", "A"],
+			["What didn't we agree on in A/?", "A"],
+			["Except for the price, what is in A/?", "A"],
+			["Do not make anything up: what is in A/?", "A"],
+			["Which notes did I move to A/?", "A"],
+			["Which tasks should go first in A/?", "A"],
+			["Can you go into A/ and list the prices?", "A"],
+			["Move the invoices in A/ to B/", "A"],
+			["Copy the invoices in A/ to the archive", "A"],
+			["File the invoices in A/ under B/", "A"],
+			["Put the tag #client on everything in A/", "A"],
+			["Put a date on every invoice in A/", "A"],
+			["Put my notes on every client in A/", ""],
+		])
+			expect(of(text), text).toBe(folders);
+		// A slip in the name of one that is to be left out is told, or its notes would be changed as well.
+		expect(askedFolders("Delete all notes tagged #draft except those in [[Clents/]]", vault)).toEqual({ folders: [], missing: ["Clents"] });
+	});
+
 	it("where something lies that is to be changed or read are where to look, and one that is not there is told", () => {
 		const at = (text: string, folder: string) => askedFolders(text.replace(/F(?=,| and|$)/, folder), vault);
 		for (const text of [

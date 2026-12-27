@@ -183,6 +183,29 @@ describe("text that was typed and not sent", () => {
 		expect([next.input.value, next.bubbles]).toEqual(["My long and careful question\n\nOne that waits\n\nHalf a thought", ["What is alpha?", "The first letter."]]);
 	});
 
+	it("with two panels: what each of them has not answered or not sent", async () => {
+		for (const end of [restart, async (p: Started) => {
+			(p.plugin as unknown as { unload(): void }).unload();
+			await settle(20);
+			const next = await startPlugin({ notes, files: Object.fromEntries(p.app.hidden) });
+			await next.chat();
+			return next;
+		}]) {
+			const p = await asked();
+			const leaf = p.app.workspace.getRightLeaf();
+			await leaf.setViewState({ type: VIEW_TYPE });
+			const other: HTMLTextAreaElement = leaf.view.contentEl.querySelector(".lva-input");
+			p.server.replies = [{ content: "A long answer that does not end.", wait: new Promise(() => {}) }];
+			await p.ask("My long and careful question");
+			await until("the turn", () => p.running);
+			other.value = "What I typed in the other one";
+			other.dispatchEvent(new Event("input", { bubbles: true }));
+			const next = await end(p);
+			await until("the text", () => next.input.value !== "");
+			expect(next.input.value).toBe("My long and careful question\n\nWhat I typed in the other one");
+		}
+	});
+
 	it("but a question that has changed a note already stays in the chat, with the change: asked again, it would make it twice", async () => {
 		for (const end of [restart, async (p: Started) => {
 			(p.plugin as unknown as { unload(): void }).unload();

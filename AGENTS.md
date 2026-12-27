@@ -71,6 +71,12 @@ A failing test is right until you can say why not. Never: `.skip`, a longer wait
 runs, a looser expectation. If the old expectation is wrong, say in the commit why. If only a test of speed fails
 (`never-hangs`, "takes no longer than"), run that file again alone before you change anything.
 
+## Put text of a note into a chat
+
+Whoever does so has to say from which notes it is: `from` of the `ChatMessage` (`src/types.ts`), or of `Agent.run` and
+`AgentView.send`. By that it is left out of what is sent once its folder is excluded (`src/excluded-since.ts`). Add the way to
+`WAYS` in `tests/ui/excluded-later.test.ts`.
+
 ## Add a tool for the model
 
 Ask the owner first: the model reads every tool with every message, and of the 10,732 characters allowed for all

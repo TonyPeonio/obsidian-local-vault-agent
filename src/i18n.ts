@@ -355,6 +355,7 @@ const en = {
 	"said.more.atLeast": "At least {n} more found; add words to narrow the search.",
 	"said.more.maybe": "There may be more; add words to narrow the search.",
 	"said.allGone": "The lectures this search found are no longer there.",
+	"view.quiz.excluded": "The folder of this question's note is excluded now, so the answer was not graded and the quiz is over.",
 	"view.quiz.stoppedGrading": "Stopped before the answer was graded. The question is still open: answer again, or type stop to end the quiz.",
 	"view.autoContinued": "The model asked whether to continue — answered yes automatically.",
 	"view.questionContinued": "The model stopped before the answer was complete — told to finish answering and to change nothing, since you asked a question.",

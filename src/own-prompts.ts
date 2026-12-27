@@ -142,6 +142,8 @@ export interface FilledPrompt {
 	text: string;
 	/** The message without the selected text, which may be a page of somebody else's: what of it the user said themselves. */
 	typed?: string;
+	/** The note the selected text is from. */
+	from?: string[];
 	/** For a prompt whose answer takes the place of the selected text. */
 	edit?: SelectionEdit;
 }

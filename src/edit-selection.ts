@@ -1,4 +1,4 @@
-import { CodeFences, propertiesLength } from "./note-lines";
+import { CodeFences, propertiesLength, withoutAtEnd } from "./note-lines";
 import type { ChatMessage } from "./types";
 
 /**
@@ -98,7 +98,7 @@ export function surroundings(sel: SelectedText): Surroundings {
 	const lineStart = sel.from > 0 ? sel.note.lastIndexOf("\n", sel.from - 1) + 1 : 0;
 	const fences = new CodeFences();
 	if (lineStart > 0) for (const line of sel.note.slice(0, lineStart - 1).split("\n")) fences.take(line);
-	const text = sel.text.replace(/\n+$/, "");
+	const text = withoutAtEnd(sel.text, "\n");
 	const end = sel.note.indexOf("\n", sel.from + text.length);
 	const lines = sel.note.slice(lineStart, end < 0 ? undefined : end).split("\n");
 	if (fences.inside && lines.every((line) => (fences.take(line), fences.inside))) return "code";
