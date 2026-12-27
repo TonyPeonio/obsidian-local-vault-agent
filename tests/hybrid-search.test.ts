@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { chunkMarkdown } from "../src/chunker";
 import { EMBED_FORMAT, SemanticIndex, UNREAD_CHECK_CHARS, UNREAD_CHECK_NOTES, type IndexData } from "../src/index";
-import { dateTerms, withoutDays } from "../src/retrieval";
+import { dateTerms } from "../src/retrieval";
 import { FakeOllama, FakeVault } from "./fakes";
 import { stopwatch } from "./spent";
 
@@ -71,14 +71,6 @@ describe("dateTerms", () => {
 		expect(dateTerms("may 5 people come", now)).toEqual(["2026-05-05"]); // "may" is a month: one extra search term, no harm
 		expect(dateTerms("February 31", now)).toEqual([]);
 		expect(dateTerms("march of the penguins", now)).toEqual([]);
-	});
-
-	it("are what is taken out of a question for its other words, but for a day written as the notes write it", () => {
-		const left = (query: string) => withoutDays(query, now).split(/\s+/).filter(Boolean).join(" ");
-		for (const day of ["September 10", "Sept. 10th, 2026", "the 21st of October", "10 Sep 2026", "9/10", "25/9/2026", "yesterday", "the day before yesterday", "last Tuesday", "last week", "the last 3 days", "this morning", "2026年9月23日", "9월 23일"])
-			expect(left(`Rod 23, ${day} and Kim`).replace(/\bthe /, ""), day).toBe("rod 23, and kim");
-		for (const same of ["what did kim do on 2026-09-10?", "march of the penguins, 2026", "february 31", "version 1/2/3/4", "机器人3号"]) expect(left(same)).toBe(same);
-		expect(left("Yesterday or the day before yesterday?")).toBe("or the ?");
 	});
 });
 

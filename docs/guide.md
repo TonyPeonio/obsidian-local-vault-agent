@@ -776,17 +776,11 @@ A note the server refused, or a new one that is not indexed yet, cannot be ranke
 search goes by words, it is found like any other (while more than a hundred changed notes wait to be
 indexed, they are searched only when nothing else matches). When a search goes by meaning (`/find`
 with a close match, the search before the first reply, the agent's searches), it is shown beside the
-others only if one of its passages has every word of the question, or more of its words than any
-indexed passage found, and at least two, or a word that no indexed note has. Small words such as
-*can*, *you*, *got* and *什么* do not count for the last two. Nor do the words of a date such as
-*September 23* or *yesterday* count for the last one; for the one before it, the number of a date counts
-only beside its month. (*2026-09-23* is a word like any other.)
-
-Such passages take at most half of the places (rounded up). One that is there only for a word that no indexed note
-has, or for the words of a date, may be there by chance. So it stands behind the passages that match well by
-meaning and those of a day the question names, and when these fill the list, it has the last place. What
-matches well was measured for `nomic-embed-text` only; with another embedding model it stands behind all
-that was found by meaning.
+others only if one of its passages has every word of the question, or a word that no indexed note
+has, or more words of the question than any indexed passage found, and at least two, or when it is of a day
+the question names. Words like *can* and *you* do not count for the second and the third. Such passages take at
+most half of the places (rounded up). A few words in common can be a coincidence, so one that has not
+every word of the question stands behind the passage that matches best.
 
 A note that cannot be read is not found by its words either. It is not tried again with each search, but
 when it changes, when Obsidian starts, with *Update*, and when you open it with *Related notes* beside

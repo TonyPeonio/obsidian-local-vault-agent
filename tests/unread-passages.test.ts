@@ -90,8 +90,8 @@ describe("a note the server refused", () => {
 		expect(s.index.whole).toBe(true);
 		expect((await s.paths("zeppelin hangar", { closeOnly: true }))[0]).toBe(REFUSED);
 		expect((await s.paths("zeppelin hangar", { closeOnly: true, wordsOnly: true }))[0]).toBe(REFUSED);
-		// (In so few dimensions much is alike, and what matches well is before it.)
-		expect(await s.paths("What did I decide about the zeppelin?", { limit: 4 })).toContain(REFUSED);
+		// (Behind the passage that matches best, if one does: in so few dimensions much is alike.)
+		expect((await s.paths("What did I decide about the zeppelin?", { limit: 4 })).indexOf(REFUSED)).toBe(1);
 		expect((await (await plugin({ dims: 256 })).paths("What did I decide about the zeppelin?", { limit: 4 }))[0]).toBe(REFUSED);
 		expect((await s.p.hybridSearch("zeppelin hangar", 8))[0]).toMatchObject({ path: REFUSED, heading: "Hangar" });
 		// By its name.
@@ -193,71 +193,49 @@ describe("a note the server refused", () => {
 			expect(await found(note, query), query).toBe(false);
 	});
 
-	it("with one word that no indexed note has stands behind the passages that match well, and has the last place when these fill the list", async () => {
-		// (Alike in meaning is here what has most of the words of the other: one note is, and all of them are.)
-		const close = "Which report on topic 7 (subject7) was about the zeppelin?";
-		const all = "The gantry report on the topic was filed by a zeppelin?";
-		const s = await plugin({ more: { "Aside/Two.md": "Two zeppelins, and one more zeppelin." }, dims: 256 });
-		const found = (await s.p.findPassages(close, { limit: 4 })).passages;
-		expect(found.map((x) => x.score >= 0.64 && x.by !== "words")).toEqual([true, false, false, false]);
-		expect(found.map((x) => x.path.split("/")[0])).toEqual(["N", "Aside", "Aside", "N"]);
+	it("with a word or two of the question stands behind the passage that matches best, and with all of them before it", async () => {
+		const query = "The gantry report on the topic was filed by a zeppelin?";
+		const s = await plugin({ dims: 256 });
 		for (const limit of [4, 3, 2]) {
-			const paths = await s.paths(all, { limit });
-			expect(paths.map((x) => x.split("/")[0]), String(limit)).toEqual([...Array.from({ length: limit - 1 }, () => "N"), "Aside"]);
+			const paths = await s.paths(query, { limit });
+			expect(paths, String(limit)).toHaveLength(limit);
+			expect(paths.indexOf(REFUSED), String(limit)).toBe(1);
 			// (/find, whose passages match well here, and the notes for the model's own search.)
-			expect(await s.paths(all, { limit, closeOnly: true })).toEqual(paths);
-			expect((await s.p.hybridSearch(all, limit)).map((h) => h.path.split("/")[0])).toEqual(paths.map((x) => x.split("/")[0]));
+			expect(await s.paths(query, { limit, closeOnly: true })).toEqual(paths);
+			expect((await s.p.hybridSearch(query, limit)).map((h) => h.path).indexOf(REFUSED)).toBe(1);
 		}
-		expect((await s.paths(all, { limit: 1 }))[0]).toMatch(/^N\//);
-		// Of a model whose scores were not measured nobody knows which match well.
+		expect((await s.paths(query, { limit: 1 }))[0]).toMatch(/^N\//);
+		// Of a model whose scores were not measured nobody knows whether a passage matches well.
 		const other = await plugin({ dims: 256, model: "some-model" });
 		expect(other.index.status().leftOut).toHaveLength(1);
-		expect((await other.paths("What did I decide about the zeppelin?", { limit: 4 })).map((x) => x === REFUSED)).toEqual([false, false, false, true]);
-		// With every word of the question it is before them.
+		expect((await other.paths("What did I decide about the zeppelin?", { limit: 4 })).indexOf(REFUSED)).toBe(1);
 		expect((await other.paths("zeppelin hangar", { limit: 4 }))[0]).toBe(REFUSED);
 	});
 
-	it("is not found by a small word that no indexed note happens to have", async () => {
-		const others = { "Wifi.md": "# Wifi\n\nThe router stands in the hall.", "电池.md": "三月购买了新的电池,放在仓库。" };
-		for (const [note, query] of [
-			["They say we got one new boss, let us see.", "Have I got anything on the wifi router?"],
-			["They say we got one new boss, let us see.", "What did I say about the router?"],
-			["They say we got one new boss, let us see.", "Did we get one router or two?"],
-			["We got 23 screws.", "What have I got to do on September 23?"],
-			["不知道为什么失败。", "电池是什么时候购买的?"],
-			["昨日のことです。", "電池はどこですか?"],
+	it("that has small words or a number by chance does not stand before the note that was asked for", async () => {
+		const others = { "Akku.md": "# Akku\n\nAkku im März gekauft, liegt im Keller.", "Wifi.md": "# Wifi\n\nThe wifi router stands in the hall.", "Passport.md": "# Passport\n\nThe passport lies in the blue box." };
+		for (const [note, query, first] of [
+			["Ich habe heute mit dem Arzt gesprochen, und wann ich den sehe, habe ich noch nicht.", "Wann habe ich den Akku gekauft?", "Akku.md"],
+			["They say we got one new boss, let us see.", "Have I got anything on the wifi router?", "Wifi.md"],
+			["A long day. Is the car where it was?", "Where is my passport?", "Passport.md"],
 		]) {
-			const s = await plugin({ count: 40, more: { ...others, [REFUSED]: `${note} zeppelin` }, dims: 256 });
+			const s = await plugin({ count: 40, more: { ...others, [REFUSED]: `${note} zeppelin` }, dims: 256, model: "some-model" });
 			expect(s.index.status().leftOut).toHaveLength(1);
-			expect(await s.paths(query, { limit: 4 }), query).not.toContain(REFUSED);
-			expect((await s.p.hybridSearch(query, 8)).map((h) => h.path), query).not.toContain(REFUSED);
+			expect((await s.paths(query, { limit: 4 }))[0], query).toBe(first);
+			expect((await s.p.hybridSearch(query, 8))[0].path, query).toBe(first);
 		}
 	});
 
-	it("is not found by a number or a month of a day the question names, and does not stand before the notes of that day", async () => {
+	it("is found for the day it is of, and with a number out of a date does not stand before the notes of that day", async () => {
 		const day = (n: number) => `2026-09-${String(n).padStart(2, "0")}`;
 		const daily = Object.fromEntries(Array.from({ length: 28 }, (_, i) => [`Daily/${day(i + 1)}.md`, `# ${day(i + 1)}\n\n## Done\n\nWorked on the gantry, part${i}.\n\n## Next\n\nOrder screws.`]));
 		const ask = async (note: string, query: string, path = REFUSED) => {
-			const s = await plugin({ count: 0, more: { ...daily, [REFUSED]: "Nothing.", [path]: `${note} zeppelin` }, dims: 256, now: new Date(2026, 8, 28) });
+			const s = await plugin({ count: 0, more: { ...daily, [REFUSED]: "Nothing.", [path]: `${note} zeppelin` }, dims: 256, now: new Date(2026, 8, 30) });
 			expect(s.index.status().leftOut?.map((n) => n.path)).toEqual([path]);
-			const paths = await s.paths(query, { limit: 4 });
-			expect((await s.p.hybridSearch(query, 4)).map((h) => h.path).includes(path), query).toBe(paths.includes(path));
-			return paths;
+			return s.paths(query, { limit: 4 });
 		};
-		const prices = "| part | mm | price |\n| --- | --- | --- |\n| rod | 23 | 4.00 |\n| bolt | 10 | 0.20 |\n\nAs of 2026, on a Wednesday of last week.";
-		for (const query of ["What did I get done on September 23?", "What was done on the 23rd of September 2026?", "What did I do on Sept. 23, 2026?", "What did I do on 9/23?", "What did I do last Wednesday?", "今年9月23日我做了什么?"]) {
-			const paths = await ask(prices, query);
-			expect(paths, query).not.toContain(REFUSED);
-			if (!query.startsWith("今")) expect(paths.slice(0, 2), query).toEqual([`Daily/${day(23)}.md`, `Daily/${day(23)}.md`]);
-		}
-		// With the whole day in it, or a word beside the day, it is shown, after the notes of that day.
-		for (const [note, query] of [
-			["September 23: the crane was painted.", "What did I do on September 23?"],
-			["It was 1987.", "What did I note on 1987 on September 23?"],
-		])
-			expect(await ask(note, query), query).toEqual([`Daily/${day(23)}.md`, `Daily/${day(23)}.md`, REFUSED, expect.stringMatching(/^Daily/)]);
-		// The note of a day that no indexed note has.
-		expect((await ask("The crane was painted.", "What did I do on 2026-09-30?", `Daily/${day(30)}.md`))[0]).toBe(`Daily/${day(30)}.md`);
+		for (const query of ["What did I get done on September 23?", "What did I do on 9/23?", "What did I do last Wednesday?"]) expect((await ask("| rod | 23 | 4.00 |\n\nAs of last Wednesday.", query))[0], query).toBe(`Daily/${day(23)}.md`);
+		for (const query of ["What did I do on 2026-09-29?", "What did I get done on September 29?", "What did I do yesterday?"]) expect((await ask("The crane was painted.", query, `Daily/${day(29)}.md`)).indexOf(`Daily/${day(29)}.md`), query).toBeLessThan(2);
 	});
 
 	it("is searched within the folders asked for, and not at all once its own is excluded", async () => {
@@ -583,18 +561,17 @@ describe("where such passages stand", () => {
 
 	it("among passages ranked by meaning: after those with every word, on at most half of the places", () => {
 		const found = [p("a", 2), { ...p("b", 0), words: undefined }, p("c", 2), p("d", 1)];
-		const among = (list: Passage[], sure: Passage[], perhaps: Passage[], limit: number, good = "") => names(amongMeaning(list, { sure, perhaps }, limit, (x) => good.includes(x.path)));
-		expect(among(found, [p("x", 1), p("y", 2), p("z", 2)], [], 4)).toEqual(["a", "x", "y", "b"]);
-		expect(among([p("a", 2)], [p("x", 2)], [], 4)).toEqual(["a", "x"]);
-		expect(amongMeaning(found, { sure: [], perhaps: [] }, 4, () => true)).toBe(found);
-		// Those with one word only: after all that match well.
-		const maybe = [p("m", 1), p("n", 1), p("o", 1)];
-		expect(among(found, [], maybe, 6)).toEqual(["a", "m", "n", "o", "b", "c"]);
-		expect(among(found, [], maybe, 6, "c")).toEqual(["a", "b", "c", "m", "n", "o"]);
-		expect(among(found, [p("x", 2)], maybe, 4)).toEqual(["a", "x", "m", "b"]);
-		expect(among(found, [p("x", 2)], maybe, 4, "bcd")).toEqual(["a", "x", "b", "m"]);
-		expect(among(found, [], maybe, 4, "abcd")).toEqual(["a", "b", "c", "m"]);
-		expect(among(found, [], maybe, 1, "abcd")).toEqual(["a"]);
-		expect(among([], [], maybe, 4)).toEqual(["m", "n"]);
+		const among = (list: Passage[], unread: Passage[], limit: number, close = true) => names(amongMeaning(list, unread, limit, close));
+		expect(among(found, [p("x", 2), p("y", 2), p("z", 2)], 4)).toEqual(["a", "x", "y", "b"]);
+		expect(among([p("a", 2)], [p("x", 2)], 4)).toEqual(["a", "x"]);
+		expect(amongMeaning(found, [], 4, true)).toBe(found);
+		// Those with some of the words: from the second place on, or the first when nothing is close.
+		const some = [p("m", 1), p("n", 1), p("o", 1)];
+		expect(among(found, some, 4)).toEqual(["a", "m", "n", "b"]);
+		expect(among(found.slice(1), some, 4)).toEqual(["b", "m", "n", "c"]);
+		expect(among(found.slice(1), some, 4, false)).toEqual(["m", "n", "b", "c"]);
+		expect(among(found.slice(1), [some[0], p("x", 2)], 4)).toEqual(["x", "b", "m", "c"]);
+		expect(among(found.slice(1), some, 1)).toEqual(["b"]);
+		expect(among([], some, 4)).toEqual(["m", "n"]);
 	});
 });

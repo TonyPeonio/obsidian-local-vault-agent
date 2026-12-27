@@ -33,10 +33,9 @@ searches by the words alone otherwise: without the index, while the index is sti
 or while a reply or a job has the model (`score` is then the share of the query's words the
 passage has, 0 to 1). A note the index lacks (the model server refused it, or it was written just
 now) has only its words: among passages found by meaning it is there when it has every word of the
-query, or at least two and more than any indexed passage found, or one that no indexed note has, and its
-`score` is that share too. Small words (*can*, *got*) do not count for the last two, nor does a date of the
-query for the last. With only such a word it stands behind the passages that match well by meaning, and has
-the last place when these fill a list of two or more (the whole rule is in the guide, under *How it works*). The two scores are not comparable with each other. Like `/find`, it
+query, or one that no indexed note has, or at least two and more than any indexed passage found, or when it is
+of a day the query names, and its `score` is that share too. Without every word of the query it stands second at
+the best, behind the passage that matches best (the whole rule is in the guide, under *How it works*). The two scores are not comparable with each other. Like `/find`, it
 returns passages found by meaning only when one is a close match, and an empty list when nothing
 matches. `heading` is the heading the passage stands under, empty for the
 text before the first heading. An empty `paths` list finds nothing.

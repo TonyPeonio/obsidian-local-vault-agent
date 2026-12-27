@@ -3,10 +3,10 @@ import { chunkMarkdown, unchunkedText } from "./chunker";
 import { PLAIN, RefusedNote, embedNote } from "./embed-note";
 import { shortReason, type LeftOut } from "./left-out";
 import { sameModel, type OllamaClient } from "./ollama";
-import { LexicalIndex, absentFrom, dateTerms, fuseKeyed, meaningfulTerms, NUMBER_IN_DATE, tellingTerms, withoutDays, wordPassages, type LexHit } from "./retrieval";
+import { LexicalIndex, absentFrom, dateTerms, fuseKeyed, meaningfulTerms, wordPassages, type LexHit } from "./retrieval";
 import { queryTerms, snippetNear } from "./search";
 import type { Passage, SearchHit, VaultAccess } from "./types";
-import { amongMeaning, amongWords, worthOf, type Vouched } from "./unread-passages";
+import { amongMeaning, amongWords, worthOf } from "./unread-passages";
 import { WordIndex, type Version } from "./word-index";
 
 /**
@@ -1049,57 +1049,45 @@ export class SemanticIndex {
 			}
 			ranked = picked;
 		}
-		/** Those that match well: close to the question, as far as that is known of the embedding model, or of a day it names. */
-		const good = new Set<Passage>();
-		const close = weakMatchThreshold(this.model) ?? -Infinity;
 		const found = ranked.flatMap((r): Passage[] => {
 			const chunk = this.files.get(r.path)?.chunks[r.idx];
 			if (!chunk) return [];
-			const p: Passage = { path: r.path, heading: chunk.heading, crumb: chunk.crumb, text: chunk.text, score: r.dense, words: r.words };
-			if (r.dated || r.dense >= close) good.add(p);
-			return [p];
+			return [{ path: r.path, heading: chunk.heading, crumb: chunk.crumb, text: chunk.text, score: r.dense, words: r.words }];
 		});
-		return opts.lexical === false ? found : amongMeaning(found, await this.vouchedFor(query, limit, perNote, byWords, only), limit, (p) => good.has(p));
+		if (opts.lexical === false) return found;
+		// Close to the question, as far as that is known of the embedding model, or of a day it names.
+		const close = ranked.length > 0 && (ranked[0].dated || ranked[0].dense >= (weakMatchThreshold(this.model) ?? -Infinity));
+		return amongMeaning(found, await this.vouchedFor(query, limit, perNote, byWords, only), limit, close);
 	}
 
 	/**
 	 * Passages of the notes the index has nothing of (the server refused them, or they were written
 	 * just now), for a search by meaning, which cannot rank them. By their words then, and only where
-	 * these speak for the passage. `sure`: it has all of the question, or more of its words than any passage the
-	 * index has (`byWords`); one word more than none is a coincidence. `perhaps`: it has a word of it that no note in
-	 * the index has, or more of its words only when those of a date count, whose numbers count only beside its month.
+	 * these speak for the passage: it has all of the question, or a word of it that no note in the index has,
+	 * or more of its words than any passage the index has (`byWords`), where one word more than none is a coincidence,
+	 * or it is of a day the question names. Such words can be there by chance: see `amongMeaning` for the place that gives them.
 	 */
-	private async vouchedFor(query: string, limit: number, perNote: number, byWords: LexHit[], only?: (path: string) => boolean): Promise<Vouched> {
-		const none: Vouched = { sure: [], perhaps: [] };
-		if (!this.fewUnread || meaningfulTerms(query).length === 0) return none;
-		if (!Array.from(this.unread.keys()).some((path) => !this.files.has(path))) return none;
+	private async vouchedFor(query: string, limit: number, perNote: number, byWords: LexHit[], only?: (path: string) => boolean): Promise<Passage[]> {
+		const telling = meaningfulTerms(query);
+		if (!this.fewUnread || telling.length === 0) return [];
+		if (!Array.from(this.unread.keys()).some((path) => !this.files.has(path))) return [];
 		const found = await this.aside.search(query, limit, perNote, { only: (path) => !this.files.has(path) && (!only || only(path)), beside: this.lex });
-		if (found.length === 0) return none;
-		/** The same without the days it names: a 23 is no "September 23", and a note with one is not about that day. */
-		const dayless = withoutDays(query, this.opts.now?.() ?? new Date());
-		const lacking = this.lex.lacking(dayless);
+		if (found.length === 0) return found;
+		const lacking = this.lex.lacking(query);
+		const days = dateTerms(query, this.opts.now?.() ?? new Date());
 		/** Those of these words that a passage has, by the same test as the notes. */
 		const which = (words: string[], path: string, p: { crumb?: string; text: string }) => {
 			const lex = new LexicalIndex();
 			lex.setFile(path, [{ heading: p.crumb ?? "", text: p.text }], noteTitle(path));
 			return words.filter((w) => lex.hasWord(w)).length;
 		};
-		/** Whether a passage has more of these words than any that the index found, and at least two. */
-		const moreOf = (words: string[]) => {
-			let most = 1;
-			for (const h of byWords) {
-				const chunk = this.files.get(h.path)?.chunks[h.idx];
-				if (chunk) most = Math.max(most, which(words, h.path, chunk));
-			}
-			return (p: Passage) => which(words, p.path, p) > most;
-		};
-		const telling = tellingTerms(query);
-		const besides = tellingTerms(dayless);
-		const months = telling.filter((w) => !besides.includes(w) && !NUMBER_IN_DATE.test(w));
-		const more = moreOf(telling);
-		const moreBesides = moreOf(besides);
-		const sure = found.filter((p) => p.words?.matched === p.words?.terms || (more(p) && moreBesides(p)));
-		return { sure, perhaps: found.filter((p) => !sure.includes(p) && (which(lacking, p.path, p) > 0 || (more(p) && which(months, p.path, p) > 0))) };
+		// Counted without "can" and "you", which any note may have.
+		let most = 1;
+		for (const h of byWords) {
+			const chunk = this.files.get(h.path)?.chunks[h.idx];
+			if (chunk) most = Math.max(most, which(telling, h.path, chunk));
+		}
+		return found.filter((p) => p.words?.matched === p.words?.terms || which(lacking, p.path, p) > 0 || which(telling, p.path, p) > most || days.some((day) => `${p.path}\n${p.crumb ?? ""}`.includes(day)));
 	}
 
 	/** Whether the notes the index has not got as they are now are read quickly. Those that are left out do not count: they are few (`whole`), and one is read once, or known not to be readable. */

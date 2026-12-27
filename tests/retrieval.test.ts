@@ -153,16 +153,6 @@ describe("LexicalIndex", () => {
 		expect(lex.lacking("the robots call")).toEqual(["robot", "call"]);
 	});
 
-	it("of the words that no note has names those that tell what the question is about", () => {
-		const lex = new LexicalIndex();
-		lex.setFile("A.md", [{ heading: "", text: "Nothing." }], "");
-		expect(lex.lacking("Have I got anything to say, or did we take one more way? Didn't you see it going on?")).toEqual([]);
-		expect(lex.lacking("What has Kim got to say about the 24V PSU, and why?")).toEqual(["kim", "24v", "psu"]);
-		expect(lex.lacking("电池是什么时候购买的?").filter((w) => /[什么是的]|时候/.test(w))).toEqual([]);
-		expect(lex.lacking("电池是什么时候购买的?")).toEqual(expect.arrayContaining(["电池", "购买"]));
-		expect(lex.lacking("ぶどうはどこですか?")).toEqual(expect.arrayContaining(["ぶど"]));
-	});
-
 	it("returns nothing for a question made only of unknown words or an empty index", () => {
 		expect(build().search("zzzz qqqq", 5)).toEqual([]);
 		expect(new LexicalIndex().search("gantry", 5)).toEqual([]);

@@ -37,27 +37,20 @@ export function amongWords(found: Passage[], unread: Passage[], limit: number, w
 	return out.slice(0, limit);
 }
 
-/** Passages of notes the index lacks: those whose words speak for them, and those with a single word that may be there by chance. */
-export interface Vouched {
-	sure: Passage[];
-	perhaps: Passage[];
-}
-
 /**
- * Among passages ranked by meaning. The sure ones: after those at the front that have every word of the question. The others:
- * behind all that match well (`good`), and one of them has the last place when these fill the list. Together they take no more
- * than half of the places.
+ * Among passages ranked by meaning, those of notes the index lacks. With every word of the question: after those at the front that
+ * have every word as well. The others may be there by chance, for a small word or the 23 of a date, and it takes no list of such words to
+ * live with that: they begin at the second place, when the first passage is `close` to the question. Together they take no more than half
+ * of the places.
  */
-export function amongMeaning(found: Passage[], { sure, perhaps }: Vouched, limit: number, good: (p: Passage) => boolean): Passage[] {
-	if (sure.length + perhaps.length === 0) return found;
+export function amongMeaning(found: Passage[], unread: Passage[], limit: number, close: boolean): Passage[] {
+	if (unread.length === 0) return found;
 	const half = Math.ceil(limit / 2);
+	const whole = unread.filter((p) => share(p) === 1).slice(0, half);
+	const others = unread.filter((p) => share(p) < 1).slice(0, half - whole.length);
 	const at = found.findIndex((p) => share(p) < 1);
-	const first = at < 0 ? found.length : at;
-	const out = [...found.slice(0, first), ...sure.slice(0, half), ...found.slice(first)];
-	let behind = first + Math.min(sure.length, half);
-	for (let i = behind; i < out.length; i++) if (good(out[i])) behind = i + 1;
-	// (In a list of one, the one that matches well stays.)
-	if (limit > 1) behind = Math.min(behind, limit - 1);
-	out.splice(behind, 0, ...perhaps.slice(0, Math.max(0, half - sure.length)));
-	return out.slice(0, limit);
+	const front = found.slice(0, at < 0 ? found.length : at);
+	const rest = found.slice(front.length);
+	const best = close && front.length === 0 ? rest.splice(0, 1) : [];
+	return [...front, ...whole, ...best, ...others, ...rest].slice(0, limit);
 }
