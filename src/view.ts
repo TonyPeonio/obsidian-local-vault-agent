@@ -2,7 +2,7 @@ import { chatModelOptions } from "./model-picker";
 import { sameModel } from "./ollama";
 import { ItemView, MarkdownRenderer, Notice, WorkspaceLeaf, normalizePath, setIcon } from "obsidian";
 import type LocalVaultAgentPlugin from "./main";
-import { GROUNDING_PREFIX, QUESTION_CONTINUE_TEXT, QUESTION_FOLLOW_THROUGH_TEXT, askedFolders, asksAboutOpenFile, asksAboutOpenNote, isAgentLine, newConversation, ownWords, type Conversation } from "./agent";
+import { GROUNDING_PREFIX, QUESTION_CONTINUE_TEXT, QUESTION_FOLLOW_THROUGH_TEXT, askedFolders, asksAboutOpenFile, asksAboutOpenNote, isAgentLine, newConversation, type Conversation } from "./agent";
 import { unattendedWrites } from "./approval";
 import { recordOutcomes, restoredCards, type ToolOutcome } from "./chat-restore";
 import type { Lease } from "./busy";
@@ -12,6 +12,7 @@ import { changesSince, lastQuestion, questionText } from "./edit-question";
 import type { EditOutcome, EditProgress } from "./edit-run";
 import type { SelectionEdit } from "./edit-selection";
 import { commandAllowedOn } from "./excluded";
+import { AS_INSTALLED, excludedSince } from "./excluded-since";
 import { ownPrompts, parseOwnPrompt, promptsReply, slashItems, type FilledPrompt, type OwnPrompt } from "./own-prompts";
 import { checkLabel, parseCheckRequest, type GardenCheck } from "./garden-checks";
 import type { GardenFix, GardenReport } from "./gardener";
@@ -22,7 +23,7 @@ import { droppedLinks } from "./dropped-link";
 import { mentionItems } from "./mention-items";
 import { hasReadableText } from "./readable";
 import { HELP_TEXT, attachMentions, correctedCommand, hasAttachedNotes, namesInVault, parseSlash, unknownSlash, unknownSlashReply, unusedWords, unusedWordsReply, wordsAfter, type UnknownSlash } from "./mentions";
-import { MessageQueue, queuePreview, restoredDraft, takenFrom, withDraft, type QueuedMessage } from "./message-queue";
+import { MessageQueue, queuePreview, restoredDraft, typedOf, withDraft, type QueuedMessage } from "./message-queue";
 import { conversationToMarkdown } from "./transcript";
 import { wholeChat } from "./earlier";
 import { localDate } from "./note-lines";
@@ -69,7 +70,7 @@ const ANSWERS_IN_CHAT = new Set(["help", "check", "related", "garden", "prompts"
 /** Homes for orphans as the plugin hands them over: the proposal, and the optional question to the model about those without one. */
 export interface OrphanOffer {
 	proposal: OrphanProposal | null;
-	ask: { label: string; prompt: string; from: string[] } | null;
+	ask: { label: string; prompt: string } | null;
 }
 
 /** A message as it was asked, without its place in the queue. */
@@ -124,6 +125,8 @@ export class AgentView extends ItemView {
 	/** The quiz in progress: while set, the composer's messages are answers, graded instead of sent to the agent. */
 	private quiz: QuizSession | null = null;
 	private quizSources = new Map<string, string>();
+	/** What was excluded when the running quiz was made of them. */
+	private quizExcluded = "";
 	private quizBusy = false;
 	private micBtn: HTMLButtonElement | null = null;
 	/** How each tool call of this session ended, written onto the saved chat so a restored one is drawn as it was. */
@@ -393,6 +396,13 @@ export class AgentView extends ItemView {
 		this.stop();
 		// Stopped before the agent took the question in, it is in no chat.
 		if (this.asking && !this.asking.inChat()) this.backToBox([this.asking.item]);
+		// What is kept is what was typed last in any panel: what stands in this one would be lost when that was another.
+		const left = this.typedText();
+		const other = this.closed || !left.trim() ? undefined : this.others()[0];
+		if (other) {
+			other.notTyped.push(...this.notTyped);
+			other.backToBox([{ id: 0, text: left, attach: true, images: [] }]);
+		}
 		this.closed = true;
 		void this.plugin.draft.flush();
 		// A model list still on its way must not fill a picker that is gone.
@@ -436,7 +446,7 @@ export class AgentView extends ItemView {
 	 * only list notes. What the user is typing in the message box is left alone. With `edit` the
 	 * message is an edit of selected text whose place is known (see `runEdit`).
 	 */
-	async send(text: string, attachMentioned = true, more: Pick<Asked, "edit" | "typed" | "from"> = {}): Promise<void> {
+	async send(text: string, attachMentioned = true, more: Pick<Asked, "edit" | "typed" | "excluded"> = {}): Promise<void> {
 		await this.accept(text.trim(), attachMentioned, [], false, more);
 	}
 
@@ -460,7 +470,8 @@ export class AgentView extends ItemView {
 	/** What was typed and not sent when the panel was closed, or Obsidian, stands in the message box again. */
 	private async restoreDraft(): Promise<void> {
 		const draft = await this.plugin.draft.load();
-		if (!draft) return;
+		// (One panel has it, and not each that is opened: joined when Obsidian quits, it would be there twice.)
+		if (!draft || this.others().some((other) => other.unsent().includes(draft))) return;
 		// (Someone may have begun to type while the file was read.)
 		this.inputEl.value = this.inputEl.value.trim() ? restoredDraft([{ text: draft }], this.inputEl.value) : draft;
 		this.autoGrow();
@@ -622,8 +633,9 @@ export class AgentView extends ItemView {
 					await this.renderMarkdown(m.content, bubble);
 					// Only a reply of the model, as during the session: one the plugin wrote itself (a quiz step, `/help`, `/garden`) never had playable times.
 					if (modelTurn(messages, i)) this.playableTimestamps([bubble], this.turnNotes(messages, i));
-					addAnswerActions(this, root, m.content, askedBefore(messages, i));
-					if (m.quick) addLookFurther(this, root, askedBefore(messages, i), hasAttachedNotes(questionBefore(messages, i)));
+					const question = questionBefore(messages, i);
+					addAnswerActions(this, root, m.content, question ? questionText(question) : "");
+					if (m.quick) addLookFurther(this, root, question);
 				}
 				// Each card as it ended: failed calls red, a call the turn never finished marked as stopped,
 				// and the Undo button of every write that is still in the change history.
@@ -737,7 +749,17 @@ export class AgentView extends ItemView {
 	 */
 	private keepDraft(): void {
 		if (this.closed) return;
-		this.plugin.draft.typed(restoredDraft(this.queue.list, this.typedText()));
+		this.plugin.draft.typed(this.unsent());
+	}
+
+	/** What waits in this panel, and what is being typed. */
+	private unsent(): string {
+		return restoredDraft(this.queue.list, this.typedText());
+	}
+
+	/** The other chat panels. (One that Obsidian is just opening has no message box yet.) */
+	private others(): AgentView[] {
+		return this.app.workspace.getLeavesOfType(VIEW_TYPE).flatMap(({ view }) => (view instanceof AgentView && view !== this && !view.closed && view.inputEl ? [view] : []));
 	}
 
 	private typedText(): string {
@@ -823,23 +845,28 @@ export class AgentView extends ItemView {
 		return ofNote ? note : undefined;
 	}
 
-	/** Takes a message: sends it now, or queues it (visibly) while the model is busy. */
-	private async accept(text: string, attach: boolean, images: string[] = [], thorough = false, { edit, typed, from }: Pick<Asked, "edit" | "typed" | "from"> = {}): Promise<void> {
+	/** What is excluded now, as a message carries it (`ChatMessage.excluded`). */
+	private excluded(): string {
+		return this.plugin.settings.excludedFolders.join("\n");
+	}
+
+	/** Takes a message: sends it now, or queues it (visibly) while the model is busy. `excluded` is for a text that was made earlier. */
+	private async accept(text: string, attach: boolean, images: string[] = [], thorough = false, { edit, typed, excluded = this.excluded() }: Pick<Asked, "edit" | "typed" | "excluded"> = {}): Promise<void> {
 		if (!text) return;
 		// (With a picture, "this page" is what the picture shows.)
 		const openNote = attach && !edit && images.length === 0 ? this.openFor(typed ?? text) : undefined;
 		// After the saved chat is in place: a message that overtook it lost that chat (see `whenRestored`).
 		if (this.restored) await this.restored;
 		if (attach && !edit && this.noSuchFolder(typed ?? text)) {
-			this.backToBox([{ id: 0, text, attach, images, typed, from }]);
+			this.backToBox([{ id: 0, text, attach, images, typed }]);
 			return;
 		}
 		if (this.mustWait(text, images.length, edit !== undefined)) {
-			this.queue.add(text, attach, images, thorough, { openNote, edit, typed, from });
+			this.queue.add(text, attach, images, thorough, { openNote, edit, typed, excluded });
 			this.renderQueue();
 			return;
 		}
-		await this.deliver({ text, attach, images, thorough, openNote, edit, typed, from });
+		await this.deliver({ text, attach, images, thorough, openNote, edit, typed, excluded });
 	}
 
 	/** Says that a folder named in a message is not there; the message is not sent then. (A command and an answer to a quiz question are no question to the notes; `/find` says it itself.) */
@@ -853,19 +880,14 @@ export class AgentView extends ItemView {
 	}
 
 	/** The question a reply of this chat answers. */
-	questionOf(reply: ChatMessage): string {
+	questionOf(reply: ChatMessage): ChatMessage | undefined {
 		const messages = wholeChat(this.conversation);
-		return askedBefore(messages, messages.indexOf(reply));
-	}
-
-	/** Whether notes were attached to that question. */
-	hadNotes(reply: ChatMessage): boolean {
-		return hasAttachedNotes(questionBefore(this.conversation.messages, this.conversation.messages.indexOf(reply)));
+		return questionBefore(messages, messages.indexOf(reply));
 	}
 
 	/** "Look further" under a quick answer: the question again, for the whole assistant. */
-	lookFurther(question: string): void {
-		void this.accept(t("view.quick.furtherAsk", { question }), false, [], true);
+	lookFurther(question: ChatMessage): void {
+		void this.accept(t("view.quick.furtherAsk", { question: questionText(question) }), false, [], true, { excluded: question.excluded ?? AS_INSTALLED });
 	}
 
 	/**
@@ -944,12 +966,12 @@ export class AgentView extends ItemView {
 	}
 
 	/** Messages of one's own prompts that are in the message box again: what a prompt took from a note is none of the person's own words there either. */
-	private notTyped: Pick<QueuedMessage, "text" | "typed" | "from">[] = [];
+	private notTyped: { text: string; typed: string }[] = [];
 
 	/** Puts messages that will not be sent back into the message box, before what is being typed there, with their pictures. */
 	private backToBox(messages: QueuedMessage[]): void {
 		if (messages.length === 0) return;
-		this.notTyped.push(...messages.filter((m) => m.typed !== undefined || m.from));
+		this.notTyped.push(...messages.flatMap(({ text, typed }) => (typed === undefined ? [] : [{ text, typed }])));
 		this.inputEl.value = restoredDraft(messages, this.inputEl.value);
 		this.autoGrow();
 		const images = messages.flatMap((m) => m.images);
@@ -1242,7 +1264,8 @@ export class AgentView extends ItemView {
 		const root = this.messagesEl.createDiv({ cls: "lva-msg lva-assistant" });
 		await this.renderMarkdown(markdown, root.createDiv({ cls: "lva-bubble lva-markdown" }));
 		// History must start with a user message, hence the pair.
-		this.conversation.messages.push({ role: "user", content: userText, ...(about ? { about } : {}) }, { role: "assistant", content: markdown, ...(about ? { about } : { from: [] }) });
+		const mark = about ? { about } : {};
+		this.conversation.messages.push({ role: "user", content: userText, excluded: this.excluded(), ...mark }, { role: "assistant", content: markdown, ...mark });
 		this.saveChat();
 		this.scrollToBottom(true);
 		return root;
@@ -1412,6 +1435,7 @@ export class AgentView extends ItemView {
 			new Notice(t("notice.wait"));
 			return false;
 		}
+		const excluded = this.excluded();
 		const root = await this.appendExchange(scoped?.user ?? "/garden", markdown);
 		if (!fixes.length && !legacyNote && !dismissable.length && !scoped?.homes) return true;
 		const row = root.createDiv({ cls: "lva-fixes" });
@@ -1433,7 +1457,7 @@ export class AgentView extends ItemView {
 				void this.plugin.gardenButtonUsed(fix.action);
 				// The findings are in the prompt already; attaching every note they name would
 				// hand the model tens of thousands of characters it then reads a second time.
-				if (fix.prompt) void this.send(fix.prompt, false);
+				if (fix.prompt) void this.send(fix.prompt, false, { excluded });
 				else if (fix.action === "inboxes") void this.plugin.processDailyNotes(this);
 				else void this.runGardenAction(fix, report);
 			});
@@ -1520,6 +1544,7 @@ export class AgentView extends ItemView {
 		}
 		const ask = out.ask;
 		if (ask) {
+			const excluded = this.excluded();
 			const btn = root.createDiv({ cls: "lva-fixes lva-garden-checks" }).createEl("button", { cls: "lva-chip", text: ask.label });
 			btn.setAttribute("aria-label", "Asks the model to choose among the candidates worked out here; it is told not to search or read. Takes a while on a slow machine.");
 			btn.addEventListener("click", () => {
@@ -1527,7 +1552,7 @@ export class AgentView extends ItemView {
 				btn.disabled = true;
 				// This one hands over to the model, which is acting on the section.
 				void this.plugin.gardenButtonUsed("orphans");
-				void this.send(ask.prompt, false, { from: ask.from });
+				void this.send(ask.prompt, false, { excluded });
 			});
 		}
 	}
@@ -1642,7 +1667,7 @@ export class AgentView extends ItemView {
 		// (No prompt has the name of a command of the plugin.)
 		const own = typed.startsWith("/") && !parseSlash(typed) ? parseOwnPrompt(typed, this.ownPrompts()) : null;
 		// Only a prompt has to be read first: every other message and command is sent in the same moment as ever.
-		const message: FilledPrompt | null = own ? await this.fillOwn(own.prompt, own.input) : { text: typed, ...takenFrom(typed, this.notTyped) };
+		const message: FilledPrompt | null = own ? await this.fillOwn(own.prompt, own.input) : { text: typed, typed: typedOf(typed, this.notTyped) };
 		if (!message) return;
 		const { text, edit } = message;
 		// Before anything is changed: the message stays in the box, and a question that is being edited stays in the chat.
@@ -1663,12 +1688,20 @@ export class AgentView extends ItemView {
 			this.pendingImages = [];
 			this.renderPending();
 		}
-		await this.accept(text, true, images, false, { typed: message.typed, from: message.from });
+		await this.accept(text, true, images, false, { typed: message.typed });
 	}
 
 	/** Sends one message now: a command, a quiz answer, a quiz request, or a turn of the agent. */
 	private async deliver(item: Asked): Promise<void> {
 		const { text, attach, images } = item;
+		if (item.excluded !== undefined && excludedSince(item.excluded, this.excluded())) {
+			// With those behind it, as after a stop: in the box they stand in their order.
+			this.backToBox([{ id: 0, ...item }, ...this.queue.clear()]);
+			this.renderQueue();
+			this.messagesEl.createDiv({ cls: "lva-msg lva-note", text: t("view.excluded.since") });
+			this.scrollToBottom(true);
+			return;
+		}
 		/** Back to the front of the queue: something took the model between the check and now. */
 		const requeue = () => {
 			this.queue.putBack({ id: 0, ...item });
@@ -1948,7 +1981,7 @@ export class AgentView extends ItemView {
 					},
 				},
 				lease.signal,
-				{ thorough: item.thorough, typed: item.typed, from: item.from },
+				{ thorough: item.thorough, typed: item.typed },
 			);
 			if (lease.stopped && !inChat()) {
 				user.remove();
@@ -2319,8 +2352,7 @@ export class AgentView extends ItemView {
 		const last = this.editable();
 		if (!last) return;
 		this.editing = { message: last.message, draft: this.inputEl.value };
-		const { typed, from } = last.message;
-		if (typed !== undefined || from) this.notTyped.push({ text: questionText(last.message), typed, from });
+		if (last.message.typed !== undefined) this.notTyped.push({ text: questionText(last.message), typed: last.message.typed });
 		this.inputEl.value = questionText(last.message);
 		const made = this.changesOf(last.message).length;
 		this.editText.setText(made > 0 ? `${t("view.edit.on")} ${t(made === 1 ? "view.edit.change" : "view.edit.changes", { n: made })}` : t("view.edit.on"));
@@ -2380,9 +2412,9 @@ export class AgentView extends ItemView {
 		this.scrollToBottom();
 	}
 
-	/** A step of a quiz: its questions, answers and verdicts are from the notes it was made of. */
+	/** A step of a quiz. Its questions, answers and verdicts are from the notes it was made of, however long ago that was. */
 	private remember(userText: string, markdown: string): void {
-		this.conversation.messages.push({ role: "user", content: userText }, { role: "assistant", content: markdown, from: Array.from(this.quizSources.keys()) });
+		this.conversation.messages.push({ role: "user", content: userText, excluded: this.quizExcluded }, { role: "assistant", content: markdown });
 		this.saveChat();
 	}
 
@@ -2407,6 +2439,7 @@ export class AgentView extends ItemView {
 		let failed = false;
 		try {
 			const req = parseQuizRequest(text, new Date()) ?? { topic: text };
+			this.quizExcluded = this.excluded();
 			this.addUser(text);
 			this.setSendState(true);
 			this.updateStatus("Writing quiz questions…");
@@ -2788,8 +2821,9 @@ class TurnRenderer {
 			// The whole reply, rendered once more as one text; what is on screen and already matches stays (and keeps a selection).
 			const text = this.content;
 			await this.enqueue(() => this.stream.finish(text));
-			addAnswerActions(this.view, this.root, this.content, this.view.questionOf(message));
-			if (message.quick) addLookFurther(this.view, this.root, this.view.questionOf(message), this.view.hadNotes(message));
+			const question = this.view.questionOf(message);
+			addAnswerActions(this.view, this.root, this.content, question ? questionText(question) : "");
+			if (message.quick) addLookFurther(this.view, this.root, question);
 			// innerText, not textContent: one block per line, as it is read on screen.
 			this.view.announce(this.contentEl.innerText);
 		} else {
@@ -2852,20 +2886,14 @@ class TurnRenderer {
 }
 
 /** The user's question that the message at `at` answers, with the notes and pictures attached to it. */
-function questionBefore(messages: ChatMessage[], at: number): string {
-	for (let i = at - 1; i >= 0; i--) if (messages[i].role === "user" && !messages[i].nudge && !messages[i].aside) return messages[i].content;
-	return "";
-}
-
-/** The same without them. */
-function askedBefore(messages: ChatMessage[], at: number): string {
-	return ownWords(questionBefore(messages, at)).trim();
+function questionBefore(messages: ChatMessage[], at: number): ChatMessage | undefined {
+	return messages.slice(0, Math.max(0, at)).reverse().find((m) => m.role === "user" && !m.nudge && !m.aside);
 }
 
 /** Under a quick answer: what it was made from (the notes attached to the question, or the passages found for it), and the way to the whole assistant. */
-function addLookFurther(view: AgentView, root: HTMLElement, question: string, attached: boolean): void {
+function addLookFurther(view: AgentView, root: HTMLElement, question: ChatMessage | undefined): void {
 	const el = root.createDiv({ cls: "lva-quick" });
-	el.createSpan({ text: t(attached ? "view.quick.note.attached" : "view.quick.note") });
+	el.createSpan({ text: t(question && hasAttachedNotes(question.content) ? "view.quick.note.attached" : "view.quick.note") });
 	if (!question) return;
 	const btn = el.createEl("button", { cls: "lva-found-enough", text: t("view.quick.further"), attr: { "aria-label": t("view.quick.further.hint") } });
 	btn.addEventListener("click", () => {

@@ -12,7 +12,7 @@ import { hasSigns } from "./search";
 import { localDate } from "./note-lines";
 import { RISKY_WRITE_CAUTION, mayPassUnseen } from "./note-risks";
 import { ToolError, pathHasWords, toOllamaTools } from "./tools";
-import { notesOf, withoutExcluded } from "./excluded-since";
+import { cutExcluded } from "./excluded-since";
 import { INVALID_ARGUMENTS } from "./types";
 import { ATTACHED_OPENING, attachedInFull } from "./mentions";
 import { namesOpenFile, namesOpenNote, withoutNoteNames } from "./open-note";
@@ -824,7 +824,7 @@ export interface Conversation {
 	/** Identifies the chat in the change history, so "undo this message" never reaches another chat's changes. */
 	id?: string;
 	messages: ChatMessage[];
-	/** The beginning of the chat, cut from `messages` to fit the model's window: kept for the person (see earlier.ts) and never sent. */
+	/** The beginning of the chat, cut from `messages` to fit the model's window, or because a folder was excluded: kept for the person (see earlier.ts) and never sent. */
 	earlier?: ChatMessage[];
 	/** Set when the last question was taken out to be asked in another form: where it stood, and the number of the changes it made. Asked again there, they are changes of the same message. */
 	again?: { at: number; turn: number };
@@ -923,8 +923,6 @@ export interface RunOptions {
 	thorough?: boolean;
 	/** What of the message the user said themselves, when a prompt of theirs put text of a note into it. What is decided from their words is decided from these. */
 	typed?: string;
-	/** The notes that a prompt or a button of the plugin took text for the message from (`ChatMessage.from`). */
-	from?: string[];
 }
 
 /** The folders a message is limited to, and the ones it names that are not there. */
@@ -1282,6 +1280,9 @@ export class Agent {
 		// (Without what the chat only shows: a `/find` may have been answered while the question waited.)
 		const again = conversation.again?.at === conversation.messages.filter((m) => !m.aside).length ? conversation.again.turn : undefined;
 		delete conversation.again;
+		const excluded = this.deps.scope?.() ?? "";
+		const closed = cutExcluded(conversation.messages, excluded);
+		if (closed.length > 0) onCut(closed);
 		compactHistory(conversation.messages, cfg.numCtx, onCut);
 		/** The number the changes of this message are recorded under, for "undo every change from the last message". */
 		const turn = again ?? this.deps.undo?.nextTurn(conversation.id, conversation.messages.length) ?? 0;
@@ -1313,12 +1314,8 @@ export class Agent {
 		const question = scoped && ownWords(userText) === userText ? withoutFolders(userText) : userText;
 		// Stopped before it was taken in: it goes back into the message box, so it must not stand in the chat as well.
 		if (signal?.aborted) return;
-		const past = new Set(conversation.messages);
-		const excluded = this.deps.scope?.() ?? "";
-		const allowed = (list: ChatMessage[]) => withoutExcluded(list, excluded.split("\n"), (m) => past.has(m));
-		const sent = (list: ChatMessage[]) => allowed(list).map(withTurnContext);
-		const earlier = firstTurn ? [] : lastExchange(allowed(conversation.messages));
-		conversation.messages.push({ role: "user", content: userText, context: [context, frozen.drift, scoped ? folderSentence(folders) : ""].filter(Boolean).join(" "), excluded, ...(opts.typed === undefined ? {} : { typed: opts.typed }), ...(opts.from?.length ? { from: opts.from } : {}) });
+		const earlier = firstTurn ? [] : lastExchange(conversation.messages);
+		conversation.messages.push({ role: "user", content: userText, context: [context, frozen.drift, scoped ? folderSentence(folders) : ""].filter(Boolean).join(" "), excluded, ...(opts.typed === undefined ? {} : { typed: opts.typed }) });
 
 		// Decided here, from the user's own words, before anything is read: nothing a tool returns can change it.
 		const askedAQuestion = asksOnlyAQuestion(typed);
@@ -1423,7 +1420,7 @@ export class Agent {
 			callbacks.onAssistantDone?.(asked);
 			callbacks.onToolStart?.(call);
 			callbacks.onToolDone?.(call, result, true);
-			conversation.messages.push({ role: "tool", content: result, tool_name: call.function.name, tool_call_id: call.id, cacheKey: callKey(call), from: notesOf(call, vault) });
+			conversation.messages.push({ role: "tool", content: result, tool_name: call.function.name, tool_call_id: call.id, cacheKey: callKey(call) });
 			callCache.set(callKey(call), result);
 			toolsUsed++;
 			// Shown now, before the model is asked: reading the prompt takes a minute on a laptop, and
@@ -1535,7 +1532,7 @@ export class Agent {
 			try {
 				response = await client.chat({
 					model: cfg.model,
-					messages: short ? short.messages : [system, ...sent(history)],
+					messages: short ? short.messages : [system, ...history.map(withTurnContext)],
 					...(short ? {} : { tools: wireTools }),
 					think,
 					options,
@@ -1722,16 +1719,15 @@ export class Agent {
 					const skipped = `Not executed: ${calls.length} tool calls in one step is too many (the first ${MAX_CALLS_PER_STEP} ran). To find which notes contain something use grep_vault or search_passages; then read_section or find_in_note only where needed, a few at a time.`;
 					callbacks.onToolStart?.(call);
 					callbacks.onToolDone?.(call, skipped, false);
-					conversation.messages.push({ role: "tool", content: skipped, tool_name: call.function.name, tool_call_id: call.id, from: notesOf(call, vault) });
+					conversation.messages.push({ role: "tool", content: skipped, tool_name: call.function.name, tool_call_id: call.id });
 					continue;
 				}
 				callbacks.onToolStart?.(call);
 				const tool = toolByName.get(call.function.name);
-				const from = notesOf(call, vault);
 				if (rejected && tool?.mutates) {
 					// The user said no to a write this turn: every further write waits for their answer.
 					callbacks.onToolDone?.(call, REJECTED_WRITE_NOTICE, false);
-					conversation.messages.push({ role: "tool", content: REJECTED_WRITE_NOTICE, tool_name: call.function.name, tool_call_id: call.id, from });
+					conversation.messages.push({ role: "tool", content: REJECTED_WRITE_NOTICE, tool_name: call.function.name, tool_call_id: call.id });
 					continue;
 				}
 				const key = callKey(call);
@@ -1742,7 +1738,7 @@ export class Agent {
 					repeats++;
 					const notice = repeatedCallNotice(call.function.name, prior, repeats);
 					callbacks.onToolDone?.(call, notice, false);
-					conversation.messages.push({ role: "tool", content: notice, tool_name: call.function.name, tool_call_id: call.id, from });
+					conversation.messages.push({ role: "tool", content: notice, tool_name: call.function.name, tool_call_id: call.id });
 					if (repeats >= MAX_REPEATED_CALLS) {
 						wrapUpText = REPEATED_CALLS_WRAP_UP;
 						break iterations;
@@ -1777,7 +1773,7 @@ export class Agent {
 				}
 				callbacks.onToolDone?.(call, result, ok);
 				const cached = tool && ok && !tool.mutates && !cutByBatch;
-				conversation.messages.push({ role: "tool", content: result, tool_name: call.function.name, tool_call_id: call.id, from, ...(cached ? { cacheKey: key } : {}) });
+				conversation.messages.push({ role: "tool", content: result, tool_name: call.function.name, tool_call_id: call.id, ...(cached ? { cacheKey: key } : {}) });
 				if (ok) {
 					if (tool?.mutates) writes++;
 					if (call.function.name === "lecture_transcript") {
@@ -1807,7 +1803,7 @@ export class Agent {
 				// The same messages every step of the turn sent: without what the chat only shows (a
 				// `/find` and its cards), which is not the model's to read and would also make the
 				// request differ from what the server has already read.
-				messages: [system, ...sent(conversation.messages.filter((m) => !m.aside)), wrapUp],
+				messages: [system, ...conversation.messages.filter((m) => !m.aside).map(withTurnContext), wrapUp],
 				...(withTools ? { tools: wireTools } : {}),
 				think,
 				options,

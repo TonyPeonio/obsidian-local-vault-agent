@@ -22,8 +22,8 @@ export interface QueuedMessage {
 	edit?: SelectionEdit;
 	/** What of the text the user said themselves, when a prompt put text of a note into it (see `FilledPrompt`). */
 	typed?: string;
-	/** The notes a prompt or a button of the plugin took text for it from (`ChatMessage.from`). */
-	from?: string[];
+	/** The setting *Excluded folders* when it was written (`ChatMessage.excluded`): it is not sent by itself once more is excluded. */
+	excluded?: string;
 }
 
 export class MessageQueue {
@@ -39,8 +39,8 @@ export class MessageQueue {
 		return this.items;
 	}
 
-	add(text: string, attach = true, images: string[] = [], thorough = false, more: Pick<QueuedMessage, "openNote" | "edit" | "typed" | "from"> = {}): QueuedMessage {
-		const item: QueuedMessage = { id: this.nextId++, text, attach, images, ...(thorough ? { thorough } : {}), ...(more.openNote !== undefined ? { openNote: more.openNote } : {}), ...(more.edit ? { edit: more.edit } : {}), ...(more.typed !== undefined ? { typed: more.typed } : {}), ...(more.from ? { from: more.from } : {}) };
+	add(text: string, attach = true, images: string[] = [], thorough = false, more: Pick<QueuedMessage, "openNote" | "edit" | "typed" | "excluded"> = {}): QueuedMessage {
+		const item: QueuedMessage = { id: this.nextId++, text, attach, images, ...(thorough ? { thorough } : {}), ...(more.openNote !== undefined ? { openNote: more.openNote } : {}), ...(more.edit ? { edit: more.edit } : {}), ...(more.typed !== undefined ? { typed: more.typed } : {}), ...(more.excluded !== undefined ? { excluded: more.excluded } : {}) };
 		this.items.push(item);
 		return item;
 	}
@@ -69,34 +69,22 @@ export class MessageQueue {
 	}
 }
 
-/** Three words in a row, from each place of a text: what two texts share of these, one of them has from the other. */
-const threes = (text: string): Set<string> => {
-	const words = text.split(/\s+/).filter(Boolean);
-	return new Set(words.length < 3 ? [words.join(" ")] : words.slice(2).map((_, i) => words.slice(i, i + 3).join(" ")));
-};
-
 /**
- * For a message out of the message box, into which messages were put back that the person had not typed all of: what of it they
- * said themselves, when that is not all, and the notes the rest is from. They may have changed it there, or deleted it.
+ * What of a message out of the message box the person said themselves, when it is not all of it: messages were put back there that
+ * they had not typed all of. They may have changed those, or deleted them.
  */
-export function takenFrom(message: string, returned: readonly Pick<QueuedMessage, "text" | "typed" | "from">[]): Pick<QueuedMessage, "typed" | "from"> {
+export function typedOf(message: string, returned: readonly { text: string; typed: string }[]): string | undefined {
 	let typed = message;
-	const from = new Set<string>();
-	const said = threes(message);
-	for (const item of returned) {
-		const own = item.typed ?? "";
-		const ownWords = threes(own);
-		if (item.from && Array.from(threes(item.text)).some((words) => !ownWords.has(words) && said.has(words))) for (const path of item.from) from.add(path);
-		if (item.typed === undefined) continue;
-		if (typed.includes(item.text)) typed = typed.replace(item.text, () => own);
+	for (const { text, typed: own } of returned) {
+		if (typed.includes(text)) typed = typed.replace(text, () => own);
 		else {
 			// It was changed in the box: a line that was the note's and still is.
 			const ownLines = new Set(own.split("\n").map((line) => line.trim()));
-			const taken = new Set(item.text.split("\n").map((line) => line.trim()).filter((line) => line && !ownLines.has(line)));
+			const taken = new Set(text.split("\n").map((line) => line.trim()).filter((line) => line && !ownLines.has(line)));
 			typed = typed.split("\n").filter((line) => !taken.has(line.trim())).join("\n");
 		}
 	}
-	return { ...(typed === message ? {} : { typed }), ...(from.size ? { from: Array.from(from) } : {}) };
+	return typed === message ? undefined : typed;
 }
 
 /**

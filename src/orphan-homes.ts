@@ -531,7 +531,7 @@ function opening(content: string, chars = 200): string {
  * the prompt and it is told to look nowhere else, so a small model has nothing to wander into.
  * Null when no homeless orphan has a candidate: then there is nothing to choose among.
  */
-export async function orphanModelPrompt(vault: VaultAccess, p: OrphanProposal): Promise<{ label: string; prompt: string; count: number; from: string[] } | null> {
+export async function orphanModelPrompt(vault: VaultAccess, p: OrphanProposal): Promise<{ label: string; prompt: string; count: number } | null> {
 	const asked = p.homeless.filter((o) => (p.candidates[o]?.length ?? 0) > 0 && vault.exists(o));
 	if (asked.length === 0) return null;
 	const blocks: string[] = [];
@@ -549,5 +549,5 @@ export async function orphanModelPrompt(vault: VaultAccess, p: OrphanProposal): 
 		"Change nothing yet; I will tell you which links to add.",
 		NO_TASKS,
 	].join("\n");
-	return { label: `Ask the model about the ${asked.length === 1 ? "one" : asked.length} without a home`, prompt, count: asked.length, from: asked };
+	return { label: `Ask the model about the ${asked.length === 1 ? "one" : asked.length} without a home`, prompt, count: asked.length };
 }

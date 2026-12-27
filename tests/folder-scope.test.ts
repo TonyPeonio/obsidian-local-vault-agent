@@ -197,6 +197,11 @@ describe("folders in a message", () => {
 			"Which notes could go into A/?",
 			"What should I put in A/?",
 			"Find notes that belong in A/ but are somewhere else",
+			"What have I not finished outside A/?",
+			"Which notes are not linked from anything outside A/?",
+			"Can you ignore A/ and list my open tasks?",
+			"Can you leave out A/ and list my open tasks?",
+			"Which notes should they go in A/?",
 		])
 			expect(of(text), text).toBe("");
 		for (const [text, folders] of [
@@ -216,6 +221,21 @@ describe("folders in a message", () => {
 			["Put the tag #client on everything in A/", "A"],
 			["Put a date on every invoice in A/", "A"],
 			["Put my notes on every client in A/", ""],
+			// Everything but that folder is left out.
+			["What price did we agree? Don't look outside A/", "A"],
+			["Do not search outside of A/: what price did we agree?", "A"],
+			["Look nowhere outside A/", "A"],
+			["What price did we agree? Ignore everything except A/", "A"],
+			["Ignore everything that is not in A/", "A"],
+			["Don't use anything that isn't in A/", "A"],
+			["Don't use any notes other than those in A/", "A"],
+			["What price did we agree? Without looking outside A/", "A"],
+			["Fix the typos, but don't touch anything outside A/", "A"],
+			// It is not the assistant that is to leave it out.
+			["Which lectures did I skip in A/?", "A"],
+			["What did I leave out in A/?", "A"],
+			["Where should I go in A/?", "A"],
+			["Where could we go in A/?", "A"],
 		])
 			expect(of(text), text).toBe(folders);
 		// A slip in the name of one that is to be left out is told, or its notes would be changed as well.

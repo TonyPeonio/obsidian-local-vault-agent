@@ -25,16 +25,10 @@ export interface ChatMessage {
 	tool_call_id?: string;
 	/** For role === "user": the date, open note and daily note when the message was sent; appended to the content for the model, not shown in the chat. */
 	context?: string;
-	/** For role === "user": the setting *Excluded folders* when the message was sent, one entry to a line (see excluded-since.ts); not sent to the model. */
+	/** For role === "user": the setting *Excluded folders* when the message and what answers it were made, one entry to a line (see excluded-since.ts); not sent to the model. */
 	excluded?: string;
 	/** For role === "user": what of it the person said themselves, when a prompt of theirs put selected text of a note in. Not sent to the model. */
 	typed?: string;
-	/**
-	 * The notes whose text is in the message, as far as the plugin knows them: those a prompt or a button of its own took text from
-	 * (role "user"), those a call was about ("tool"), those it wrote a report or a quiz from itself ("assistant"; the ones it names
-	 * count as well). Not sent to the model (see excluded-since.ts).
-	 */
-	from?: string[];
 	/** For role === "user": a message the agent sent itself to keep the model going ("Yes, continue"); it does not start a new turn. */
 	nudge?: boolean;
 	/** For role === "tool": the agent's repeated-call cache key for this result (not sent to the model). */

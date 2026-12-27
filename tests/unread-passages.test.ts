@@ -234,6 +234,8 @@ describe("a note the server refused", () => {
 			expect(s.index.status().leftOut?.map((n) => n.path)).toEqual([path]);
 			return s.paths(query, { limit: 4 });
 		};
+		// (No word of these says what it is about, but for the day.)
+		for (const query of ["What did I do today?", "What do I need to do today?"]) expect((await ask("The crane was painted.", query, `Daily/${day(30)}.md`)).indexOf(`Daily/${day(30)}.md`), query).toSatisfy((place: number) => place === 0 || place === 1);
 		for (const query of ["What did I get done on September 23?", "What did I do on 9/23?", "What did I do last Wednesday?"]) expect((await ask("| rod | 23 | 4.00 |\n\nAs of last Wednesday.", query))[0], query).toBe(`Daily/${day(23)}.md`);
 		for (const query of ["What did I do on 2026-09-29?", "What did I get done on September 29?", "What did I do yesterday?"]) expect((await ask("The crane was painted.", query, `Daily/${day(29)}.md`)).indexOf(`Daily/${day(29)}.md`), query).toBeLessThan(2);
 	});

@@ -1069,12 +1069,12 @@ export class SemanticIndex {
 	 */
 	private async vouchedFor(query: string, limit: number, perNote: number, byWords: LexHit[], only?: (path: string) => boolean): Promise<Passage[]> {
 		const telling = meaningfulTerms(query);
-		if (!this.fewUnread || telling.length === 0) return [];
+		const days = dateTerms(query, this.opts.now?.() ?? new Date());
+		if (!this.fewUnread || (telling.length === 0 && days.length === 0)) return [];
 		if (!Array.from(this.unread.keys()).some((path) => !this.files.has(path))) return [];
 		const found = await this.aside.search(query, limit, perNote, { only: (path) => !this.files.has(path) && (!only || only(path)), beside: this.lex });
 		if (found.length === 0) return found;
 		const lacking = this.lex.lacking(query);
-		const days = dateTerms(query, this.opts.now?.() ?? new Date());
 		/** Those of these words that a passage has, by the same test as the notes. */
 		const which = (words: string[], path: string, p: { crumb?: string; text: string }) => {
 			const lex = new LexicalIndex();

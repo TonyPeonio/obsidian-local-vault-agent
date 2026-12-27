@@ -673,7 +673,8 @@ backs up that folder has them too.
 **A long chat.** When a chat outgrows what the model can read at once (*Settings → Context window*),
 the model no longer gets its beginning. You keep it: it stays on screen, in the saved chat, in **Copy
 conversation** and in the list of past chats. A thin line in the chat, *The model no longer reads what
-is above this line*, shows from where on it does. To ask about something above the line, name it again
+is above this line*, shows from where on it does (you see it as well after you have excluded a folder:
+nothing from before is sent to the model then). To ask about something above the line, name it again
 or start a new chat with the note. Only when the part above the line comes to more than about a million
 characters is it cut: first the text of the notes that were attached and read, which are still in your
 vault, and after that the oldest questions with their answers.
@@ -783,8 +784,12 @@ with a close match, the search before the first reply, the agent's searches), it
 others only if one of its passages has every word of the question, or a word that no indexed note
 has, or more words of the question than any indexed passage found, and at least two, or when it is of a day
 the question names. Words like *can* and *you* do not count for the second and the third. Such passages take at
-most half of the places (rounded up). A few words in common can be a coincidence, so one that has not
-every word of the question stands behind the passage that matches best, if there is one close to the question.
+most half of the places (rounded up). One with every word of the question stands right after the
+passages at the front that have every word too. A few words in common can be a coincidence, so one without
+every word stands behind the passage that matches best, or first when that passage is no close match itself and
+not of a day the question names (this is measured for `nomic-embed-text` only; with another embedding model it
+always stands behind). While more than a hundred changed notes wait to be indexed, no such note is shown beside
+passages found by meaning.
 
 A note that cannot be read is not found by its words either. It is not tried again with each search, but
 when it changes, when Obsidian starts, with *Update*, and when you open it with *Related notes* beside

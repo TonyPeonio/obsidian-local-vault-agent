@@ -206,6 +206,46 @@ describe("text that was typed and not sent", () => {
 		}
 	});
 
+	it("is in one panel only, however many are open, and is not there again once it was sent", async () => {
+		const both = async () => {
+			const p = await startPlugin({ notes, settings: { preSearch: false }, files: { [FILE]: "What did I write about" } });
+			await p.chat();
+			await until("the text", () => p.input.value !== "");
+			const leaf = p.app.workspace.getRightLeaf();
+			await leaf.setViewState({ type: VIEW_TYPE });
+			await settle();
+			const other: HTMLTextAreaElement = leaf.view.contentEl.querySelector(".lva-input");
+			expect(other.value).toBe("");
+			return { p, other, leaf };
+		};
+		const changed = await both();
+		changed.p.type("What did I write about hats?");
+		expect((await restart(changed.p)).input.value).toBe("What did I write about hats?");
+		const { p } = await both();
+		p.server.replies = [{ content: "Nothing." }];
+		await p.ask("What did I write about hats?");
+		await until("the answer", () => p.bubbles.at(-1)?.startsWith("Nothing."));
+		await p.answered();
+		const next = await restart(p);
+		await settle();
+		expect(next.input.value).toBe("");
+	});
+
+	it("goes into the other panel when its own is closed", async () => {
+		const p = await asked();
+		const leaf = p.app.workspace.getRightLeaf();
+		await leaf.setViewState({ type: VIEW_TYPE });
+		await settle();
+		const other: HTMLTextAreaElement = leaf.view.contentEl.querySelector(".lva-input");
+		other.value = "A long text I typed";
+		other.dispatchEvent(new Event("input", { bubbles: true }));
+		p.type("Half a thought");
+		p.app.closeLeaf(leaf);
+		await until("the text", () => p.input.value !== "Half a thought");
+		expect(p.input.value).toBe("A long text I typed\n\nHalf a thought");
+		expect((await restart(p)).input.value).toBe("A long text I typed\n\nHalf a thought");
+	});
+
 	it("but a question that has changed a note already stays in the chat, with the change: asked again, it would make it twice", async () => {
 		for (const end of [restart, async (p: Started) => {
 			(p.plugin as unknown as { unload(): void }).unload();

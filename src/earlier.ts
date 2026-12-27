@@ -3,7 +3,7 @@ import type { ChatMessage } from "./types";
 
 /**
  * What a chat keeps for the person after the model stopped getting it. A conversation is cut from the
- * front to fit the model's window (`fitHistory`), and what was cut there used to be gone from the saved
+ * front to fit the model's window (`fitHistory`), or when a folder was excluded (`cutExcluded`), and what was cut there used to be gone from the saved
  * chat, from its copy and from the list of past chats too. It is kept here, beside the conversation, and
  * never sent. No Obsidian imports.
  */

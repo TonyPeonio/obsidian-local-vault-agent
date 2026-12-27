@@ -57,9 +57,22 @@ const LEAVES_OUT = new RegExp(
 		`\\s+(?:(?:for|to|in|into|inside|from|under|within|of|at|the|those|these|ones?|that|which|are|is|lie|yet|already|only|just|anything|everything|any|all|my|notes?|files?|pages?)\\s+){0,6}${FOLDER_WORDS}$`,
 	"i",
 );
+/** "Don't look outside", "Ignore everything except", "nothing other than": what is left out there is all but the folder. */
+const DENIED = new RegExp(
+	`(?:\\b(?:do\\s+not|don['’]t|never|not|without|nothing|nowhere)\\s+(?:(?:look|search|read|go|us|touch|chang|edit|includ)(?:e|ing)?\\s+)?|\\b(?:ignor|skip|omit|exclud|leav)[a-z]*\\s+(?:out\\s+)?)` +
+		`(?:(?:at|in|for|anything|anywhere|everything|all|any|my|the|other|notes?|files?|pages?|that|which|is|are)\\s+){0,6}(?:is|are)?$`,
+	"i",
+);
+/** "Which lectures did I | skip in". */
+const ASKS_WHAT = /\b(?:did|do|does)\s+(?:I|we|he|she|they)\s+(?:\S+\s+)?$/i;
+/** Whether these words say that the folder behind them is not meant. */
+function leavesOut(before: string): boolean {
+	const out = LEAVES_OUT.exec(before);
+	return out !== null && !(/^(?:ignore|skip|leave|omit)/i.test(out[0]) ? ASKS_WHAT : DENIED).test(before.slice(0, out.index));
+}
 /** "Which notes should I move to", "What could go into", "Notes that belong in": the ones that are asked for are not there yet. */
 const SHOULD_GO = new RegExp(
-	`\\b(?:should|could|can|might|may|would|must|shall)\\s+(?!you\\s+go\\b)(?:\\S+\\s+){0,4}?(?:moved?|go|put|filed?|placed?)\\s+(?:(?:\\S+\\s+){0,5}?(?:to|into)|(?:(?:this|that|it|them|these|those)\\s+)?(?:in|under))\\s+${FOLDER_WORDS}$|\\bbelongs?\\s+(?:in|into|under)\\s+${FOLDER_WORDS}$`,
+	`\\b(?:should|could|can|might|may|would|must|shall)\\s+(?!(?:I|we|you|he|she)\\s+(?:\\S+\\s+)?go\\b)(?:\\S+\\s+){0,4}?(?:moved?|go|put|filed?|placed?)\\s+(?:(?:\\S+\\s+){0,5}?(?:to|into)|(?:(?:this|that|it|them|these|those)\\s+)?(?:in|under))\\s+${FOLDER_WORDS}$|\\bbelongs?\\s+(?:in|into|under)\\s+${FOLDER_WORDS}$`,
 	"i",
 );
 
@@ -137,7 +150,7 @@ export function folderMentions(text: string, vault: Pick<VaultAccess, "folderAt"
 		if (!wanted) continue;
 		const folder = vault.folderAt(wanted);
 		const before = wordsBefore(text, m.index);
-		if (LEAVES_OUT.test(before)) {
+		if (leavesOut(before)) {
 			// Told all the same: the notes in the one that was meant would not be left out.
 			if (!folder) missing.add(wanted);
 			continue;

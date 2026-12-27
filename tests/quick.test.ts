@@ -245,14 +245,14 @@ describe("a quick answer", () => {
 		expect(rest[1].content).not.toContain("Switch the gantry supply");
 	});
 
-	it("does not repeat what the question before it quoted from a folder that is excluded by now", async () => {
+	it("does not repeat the question before it once a folder was excluded", async () => {
 		const { agent, ollama } = setup([{ content: "24V." }], { excluded: "Private" });
 		const conv = newConversation();
 		conv.messages.push({ role: "user", content: 'About this selected text from "Private/Diary.md":\n"""\nsecret\n"""\n\nWhat does it mean?', context: "", excluded: "" }, { role: "assistant", content: "Not much." });
 		await agent.run(conv, QUESTION, {});
 		const { messages, tools } = ollama.requests[0];
 		expect(tools).toBeUndefined();
-		expect(messages[1].content).toContain("What does it mean?");
+		expect(messages.map((m) => m.role)).toEqual(["system", "user"]);
 		expect(JSON.stringify(messages)).not.toContain("secret");
 	});
 

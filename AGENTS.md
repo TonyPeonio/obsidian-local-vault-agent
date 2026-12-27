@@ -73,9 +73,10 @@ runs, a looser expectation. If the old expectation is wrong, say in the commit w
 
 ## Put text of a note into a chat
 
-Whoever does so has to say from which notes it is: `from` of the `ChatMessage` (`src/types.ts`), or of `Agent.run` and
-`AgentView.send`. By that it is left out of what is sent once its folder is excluded (`src/excluded-since.ts`). Add the way to
-`WAYS` in `tests/ui/excluded-later.test.ts`.
+Its folder can be excluded a moment later. So what is added to a chat carries the setting of the moment its text was read
+(`excluded` of the user's `ChatMessage`, `src/types.ts`), and so does a text that a button holds until it is clicked
+(`AgentView.send`). By that the model starts afresh once more is excluded (`src/excluded-since.ts`). Add the way to `WAYS` in
+`tests/ui/excluded-later.test.ts`; no other code is needed, and none that looks for the folder's text.
 
 ## Add a tool for the model
 

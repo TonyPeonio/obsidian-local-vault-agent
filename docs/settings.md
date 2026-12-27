@@ -131,10 +131,14 @@
   A command run on an open note in one of them (reformat, summarize, edit or ask about the
   selection, concept links) does nothing and shows a notice. Lectures recorded by Lecture
   Companion whose notes are in one of them are not listed or read out either.
-  Exclude a folder later, and what a chat already read from it (attached and quoted text, what the
-  tools found, reports, related notes, quizzes) is left out of what the model gets with your next
-  question. A quiz ends when the note of its question is in such a folder. What you wrote yourself and what
-  the model said in its own words stays, and so do reports and quizzes from before 0.18.0. The chat on your screen and in its file stays as it is; delete the chat to be rid of it.
+  Exclude a folder later, and with the next question of every chat the model starts afresh: it gets
+  nothing of what was said before, for that can hold text of the folder's notes. A thin line in the chat shows from
+  where on the model reads. The chat on your screen and in its file stays as it is; delete the chat to be rid of
+  it. A message that was still waiting to be sent goes back into the message box, and a quiz ends when the
+  note of its question is in such a folder. What stands in the message box is sent when you send it, so look
+  there for text of such a note. When you *move* a note into a folder that is excluded already, start a new
+  chat: a chat that has read the note goes on with it. A chat from before 0.18.0 starts afresh as well if you
+  have excluded more than *Templates*, once.
 - **Extra instructions** — appended to the system prompt. Tell it about your vault's conventions.
 - **Paragraph citations** — *Headings only* (default since 0.14.0; never writes), *Block ids*
   (exact paragraphs; an id a paragraph lacks is added on approval; the default until 0.13.0, kept by

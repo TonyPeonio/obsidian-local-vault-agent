@@ -34,8 +34,8 @@ or while a reply or a job has the model (`score` is then the share of the query'
 passage has, 0 to 1). A note the index lacks (the model server refused it, or it was written just
 now) has only its words: among passages found by meaning it is there when it has every word of the
 query, or one that no indexed note has, or at least two and more than any indexed passage found, or when it is
-of a day the query names, and its `score` is that share too. Without every word of the query it stands second at
-the best, behind the passage that matches best, unless that one is no close match (the whole rule is in the guide, under *How it works*). The two scores are not comparable with each other. Like `/find`, it
+of a day the query names, and its `score` is that share too. Without every word of the query it stands
+behind the passage that matches best, or first when that one is no close match itself (the whole rule is in the guide, under *How it works*). The two scores are not comparable with each other. Like `/find`, it
 returns passages found by meaning only when one is a close match, and an empty list when nothing
 matches. `heading` is the heading the passage stands under, empty for the
 text before the first heading. An empty `paths` list finds nothing.

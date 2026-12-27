@@ -896,7 +896,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		const uses = promptUses(content);
 		if ((replaces || uses.has("selection")) && editor?.file && this.stopsOnExcluded(editor.file.path)) return { missing: "told" };
 		if (uses.has("note") && note && this.stopsOnExcluded(note)) return { missing: "told" };
-		if (!replaces || !editor?.file) return editor?.file && filled.typed !== undefined ? { ...filled, from: [editor.file.path] } : filled;
+		if (!replaces || !editor?.file) return filled;
 		const pieces = promptPieces(content, { input, note });
 		const place = selectedText(editor.editor, editor.file.path);
 		return {
@@ -1457,7 +1457,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	 * with a button that adds the links. `ask` is the optional question to the model about the
 	 * orphans nothing placed, with the candidates worked out here.
 	 */
-	async proposeOrphanLinks(report: GardenReport): Promise<{ markdown: string; proposal: OrphanProposal | null; ask: { label: string; prompt: string; from: string[] } | null }> {
+	async proposeOrphanLinks(report: GardenReport): Promise<{ markdown: string; proposal: OrphanProposal | null; ask: { label: string; prompt: string } | null }> {
 		// The check may have been turned off since the report was shown; a check that is off proposes nothing.
 		if (!normalizeChecks(this.settings.gardenChecks).orphans) {
 			return { markdown: 'Orphans are not checked any more, so there is nothing to propose. Say "check orphans again" to turn the check back on.', proposal: null, ask: null };
