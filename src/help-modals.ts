@@ -209,8 +209,11 @@ export class SetupModal extends Modal {
 		new Setting(contentEl)
 			.addButton((b) => b.setButtonText(t("setup.recheck")).onClick(() => this.lookAnew()))
 			.addButton((b) => b.setButtonText(t("setup.sample")).onClick(() => void this.actions.trySample().then(() => this.close())));
-		this.stopListening = this.actions.run.onChange((news) => this.onRun(news), true);
-		this.lookAnew();
+		const { run } = this.actions;
+		this.stopListening = run.onChange((news) => this.onRun(news), (failed) => this.steps.some((step) => this.isFor(failed, step)));
+		// (Who comes from the notice about it has not seen yet what helps.)
+		if (run.failed && !run.failed.shown) void this.render();
+		else this.lookAnew();
 	}
 
 	/** The person wants to know how things are now. */
@@ -284,6 +287,7 @@ export class SetupModal extends Modal {
 				continue;
 			}
 			const failed = this.failedAt(step);
+			if (failed) failed.shown = true;
 			const said = failed ? failedText(failed) : step.detail;
 			text.createDiv({ cls: "lva-setup-detail", text: said });
 			row.setAttribute("aria-label", `${names[step.id]}: ${step.state}. ${said}`);
@@ -322,9 +326,13 @@ export class SetupModal extends Modal {
 
 	/** The download that broke off, when this is the step it was for and it is still the one to make (or the server is gone). */
 	private failedAt(step: SetupStep): FailedDownload | null {
-		const f = this.actions.run.failedHere;
-		if (!f || f.role !== step.id || step.state === "ok") return null;
-		return !step.fix || (step.fix.kind === "pull" && step.fix.model === f.model) ? f : null;
+		const failed = this.actions.run.failedHere;
+		return failed && this.isFor(failed, step) ? failed : null;
+	}
+
+	private isFor(failed: FailedDownload, step: SetupStep): boolean {
+		if (failed.role !== step.id || step.state === "ok") return false;
+		return !step.fix || (step.fix.kind === "pull" && step.fix.model === failed.model);
 	}
 
 	/** Does what a button stands for. The downloads and what follows them are the plugin's (`onRun` shows them here); the rest is done here at once. */
@@ -342,8 +350,8 @@ export class SetupModal extends Modal {
 				if (!(await this.runFix(fix))) return;
 			}
 		} catch (err) {
-			// (With this dialog closed, or another server in use, a download that broke off was told in a notice that stays, or stands in the dialog opened since.)
-			if (long.length === 0 || !run.failed || (!this.closed && run.failedHere)) new Notice((err as Error).message, 10000);
+			// (With this dialog closed, or without a row for it, a download that broke off was told in a notice that stays, or stands in the dialog opened since.)
+			if (long.length === 0 || !run.failed || (!this.closed && this.steps.some((step) => this.failedAt(step)))) new Notice((err as Error).message, 10000);
 			if (long.length > 0) return;
 		} finally {
 			this.busy = false;

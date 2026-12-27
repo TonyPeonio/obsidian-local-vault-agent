@@ -73,6 +73,14 @@ describe("recommend", () => {
 		expect(recommend({ ...base, numCtx, genSeconds: 12, vramBytes: 0 }, installed).suggestedModel).toBe("qwen3.5:4b");
 	});
 
+	it("does not propose a model that runs on Ollama's own servers: the notes would leave the computer", () => {
+		const cloud = { ...installed[0], name: "gpt-oss:120b-cloud", size: 384, capabilities: ["completion", "tools"] };
+		const slow = recommend({ ...base, model: "qwen3.5:4b", numCtx: 16384, genSeconds: 12 }, [...installed, cloud]);
+		expect(slow.suggestedModel).toBeUndefined();
+		expect(slow.lines.join("\n")).not.toContain("cloud");
+		expect(recommend({ ...base, model: "old-model:7b" }, [cloud]).suggestedModel).toBeUndefined();
+	});
+
 	it("flags a model without tool support and picks the largest tools model", () => {
 		const a = recommend({ ...base, model: "old-model:7b" }, installed);
 		expect(a.noTools).toBe(true);

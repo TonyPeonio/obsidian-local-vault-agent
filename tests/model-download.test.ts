@@ -42,7 +42,7 @@ describe("the notice about finished downloads", () => {
 	it("does not come while the checklist is open, nor when nothing was downloaded", async () => {
 		const { run, did } = make();
 		await run.run([{ kind: "use", model: "old", role: "chat" }, { kind: "index" }]);
-		const close = run.onChange(() => undefined, true);
+		const close = run.onChange(() => undefined, () => true);
 		await run.run([CHAT, EMBED]);
 		expect(did.join()).not.toContain("Local Vault Agent");
 		close();
@@ -97,7 +97,7 @@ describe("another server chosen during a download", () => {
 			},
 		});
 		// (Open, it shows the other server, which has no row for any of this.)
-		if (checklist === "open") run.onChange(() => undefined, true);
+		if (checklist === "open") run.onChange(() => undefined, () => true);
 		await run.run([CHAT, EMBED]).catch(() => undefined);
 		expect(did.filter((d) => !d.startsWith("use"))).toEqual([breaks ? `${t("setup.ready.elsewhere", { models: "qwen3.5:9b" })} ${t("setup.failed", { model: "nomic-embed-text", error: "network error" })}` : t("setup.ready.elsewhere", { models: "qwen3.5:9b, nomic-embed-text" })]);
 		// Why it broke off belongs into the checklist of the server it came from alone.

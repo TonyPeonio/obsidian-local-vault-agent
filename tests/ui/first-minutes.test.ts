@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { t } from "../../src/i18n";
-import { settle, startPlugin, stopPlugin, until, type StartOptions, type Started } from "./app";
+import { change, settle, startPlugin, stopPlugin, until, type StartOptions, type Started } from "./app";
 import { net } from "./obsidian";
 
 /** The setup checklist over the whole plugin, where things do not go in the order one thinks of first: the server comes up late, is changed during a download, or takes none from this device. */
@@ -312,6 +312,59 @@ describe("a server that takes no download from this device", () => {
 		p.server.down = true;
 		await press(p, "Download qwen3.5:4b");
 		await p.dialogWith("The download of qwen3.5:4b broke off (Cannot reach Ollama");
+	});
+});
+
+describe("a download that broke off with the checklist closed", () => {
+	const REFUSED = "takes no downloads from here";
+
+	it("the checklist its notice leads to says why and what helps, the first time", async () => {
+		const p = await startPlugin({ mobile: true, server: { models: [], blocked: true }, settings: { model: "qwen3.5:9b", ollamaUrl: "http://192.168.1.10:11434" } });
+		p.plugin.openSetup();
+		await until("the button", () => p.buttons().some((b) => b.startsWith("Download")));
+		const page = globalThis.fetch;
+		globalThis.fetch = (async (...args: Parameters<typeof fetch>) => {
+			await settle(60);
+			return page(...args);
+		}) as typeof fetch;
+		await press(p, "Download qwen3.5:4b");
+		p.dialog!.close();
+		await until("the notice", () => p.notices.some((n) => n.includes(REFUSED)));
+		p.plugin.openSetup();
+		await until("the list", () => shown(p).includes("models available"));
+		expect(shown(p)).toContain(REFUSED);
+		expect(p.buttons()).toContain(t("setup.network"));
+		// The link of the notice does not lay a second checklist over the open one.
+		const dialog = p.dialog;
+		p.plugin.openSetup();
+		expect(p.dialog).toBe(dialog);
+		// It has been read: whoever opens it after that may have done it.
+		p.dialog!.close();
+		p.plugin.openSetup();
+		await until("the list", () => shown(p).includes("models available"));
+		expect(shown(p)).not.toContain(REFUSED);
+	});
+
+	it.each(["24", "8"])("is told also when a checklist is open that offers another model by now (the one chosen was for %s GB)", async (tier) => {
+		const model = tier === "24" ? "qwen3.5:35b-a3b" : "qwen3.5:4b";
+		// Of another computer nothing is known: an opened checklist begins with the choice for 8 GB.
+		const p = await startPlugin({ notes: NOTES, server: { models: [] }, settings: { model: "none", ollamaUrl: "http://192.168.1.10:11434" } });
+		let fail: (err: Error) => void = () => undefined;
+		p.server.pulling = new Promise<void>((_r, j) => (fail = j));
+		p.plugin.openSetup();
+		await until("the list", () => shown(p).includes("models available"));
+		change(p.dialog!.modalEl.querySelector("select")!, tier);
+		await press(p, `Download ${model}`);
+		await until("the download", () => p.plugin.setupRun.download?.progress.includes("36%"));
+		p.dialog!.close();
+		p.plugin.openSetup();
+		await p.dialogWith(`Downloading ${model}`);
+		fail(new TypeError("network error"));
+		await until("the end", () => !p.plugin.setupRun.running);
+		await until("the list", () => shown(p).includes("models available"));
+		const text = t("setup.failed", { model, error: "network error" });
+		// Said once: in its row, or where there is none in a notice that stays.
+		expect([shown(p).includes(text), p.notices.filter((n) => n.includes(text)).length]).toEqual(tier === "8" ? [true, 0] : [false, 1]);
 	});
 });
 

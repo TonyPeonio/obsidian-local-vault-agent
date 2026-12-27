@@ -1,6 +1,6 @@
 import type { ModelInfo, OllamaClient } from "./ollama";
 import { t } from "./i18n";
-import { sameModel } from "./ollama";
+import { isCloudModel, sameModel } from "./ollama";
 import { unusableReason } from "./usable-model";
 
 /**
@@ -140,7 +140,8 @@ export function recommend(m: TuneMeasurement, installed: ModelInfo[] = []): Tune
 	}
 
 	// Installed alternatives, the same ones the model picker offers. Of some Ollama does not say what they can do.
-	const toolModels = installed.filter((i) => unusableReason(i) === null);
+	// (A model that runs on Ollama's own servers is quick, but the notes would leave the computer: it is for the user to choose.)
+	const toolModels = installed.filter((i) => unusableReason(i) === null && !isCloudModel(i.name));
 	const saysTools = (i: ModelInfo) => i.capabilities?.includes("tools") === true;
 	if (tooSlow || advice.noTools) {
 		const smaller = toolModels.filter((i) => !current || i.size < current.size).sort((a, b) => b.size - a.size);

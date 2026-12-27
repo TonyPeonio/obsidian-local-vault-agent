@@ -1919,6 +1919,8 @@ export default class LocalVaultAgentPlugin extends Plugin {
 
 	/** The setup checklist: server, models, index, each with a fix. */
 	openSetup(): void {
+		// (Its link stands in notices that come while it is open.)
+		if (this.setupRun.listed) return;
 		const local = !Platform.isMobile && isThisComputer(this.client.baseUrl);
 		const machine = local ? this.machine() : null;
 		// On a phone "localhost" is the phone, which runs no model: the address it has from the start names no computer.

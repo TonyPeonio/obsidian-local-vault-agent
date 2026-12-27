@@ -32,6 +32,8 @@ export interface FailedDownload {
 	error: string;
 	/** The server takes no downloads from this device: nothing has arrived, and another try cannot help. */
 	refused?: boolean;
+	/** A checklist has shown it. Before that, whoever opens one comes to read it. */
+	shown?: boolean;
 }
 
 /** Whether Ollama itself is too old for the model: another try cannot help, a newer Ollama does. */
@@ -78,14 +80,14 @@ export class SetupRun {
 	private stop: AbortController | null = null;
 	/** The server this run is for. */
 	private server = "";
-	/** Who wants to know, and whether it is an open checklist, which shows itself how a download ended. */
-	private listeners = new Map<(news: SetupNews) => void, boolean>();
+	/** Who wants to know. Of an open checklist also: whether it has a row that shows this download as broken off. */
+	private listeners = new Map<(news: SetupNews) => void, ((failed: FailedDownload) => boolean) | undefined>();
 
 	constructor(private jobs: SetupJobs) {}
 
 	/** Subscribe to what changes. Returns an unsubscribe function. */
-	onChange(listener: (news: SetupNews) => void, isChecklist = false): () => void {
-		this.listeners.set(listener, isChecklist);
+	onChange(listener: (news: SetupNews) => void, shows?: (failed: FailedDownload) => boolean): () => void {
+		this.listeners.set(listener, shows);
 		return () => this.listeners.delete(listener);
 	}
 
@@ -113,9 +115,18 @@ export class SetupRun {
 		for (const listener of Array.from(this.listeners.keys())) listener(news);
 	}
 
-	/** A notice for whoever does not see how the run ended: the checklist is closed, or shows another server, which has no row for it. */
-	private tell(text: string): void {
-		if (!this.here || !Array.from(this.listeners.values()).includes(true)) this.jobs.tell(text);
+	private get checklists(): ((failed: FailedDownload) => boolean)[] {
+		return Array.from(this.listeners.values()).filter((shows) => shows !== undefined);
+	}
+
+	/** Whether a checklist is open. */
+	get listed(): boolean {
+		return this.checklists.length > 0;
+	}
+
+	/** A notice for whoever does not see how the run ended: the checklist is closed, or has no row for it, because it shows another server or offers another model by now. */
+	private tell(text: string, failed?: FailedDownload): void {
+		if (!this.here || !this.checklists.some((shows) => !failed || shows(failed))) this.jobs.tell(text);
 	}
 
 	/** What a notice says of the models that have arrived. With another server in use none of them is ready, also not one that was chosen before. */
@@ -166,7 +177,7 @@ export class SetupRun {
 		} catch (err) {
 			if (stop.signal.aborted) throw new Error(t("setup.cancelled"));
 			this.failed = { model, role, error: (err as Error).message, ...(err instanceof DownloadRefusedError ? { refused: true } : {}) };
-			this.tell(`${ready.length > 0 ? this.arrivedText(ready) : "Local Vault Agent:"} ${failedText(this.failed)}`);
+			this.tell(`${ready.length > 0 ? this.arrivedText(ready) : "Local Vault Agent:"} ${failedText(this.failed)}`, this.failed);
 			throw err;
 		} finally {
 			this.stop = null;
