@@ -130,7 +130,7 @@ export async function mount(title: string): Promise<Mounted> {
 	const vault = new FakeVault({ "Ideas/Plan.md": "# Plan\nThree steps." });
 	const saved = new Map<string, ArrayBuffer>();
 	const plugin: any = {
-		settings: { provider: "ollama", numCtx: 32768, model: "qwen3.5:9b", autoApproveEdits: false, maxToolResultChars: 12000, setupShown: true, showThinking: true, quizQuestions: 5, quizReviewFolder: "Review" },
+		settings: { provider: "ollama", excludedFolders: [], numCtx: 32768, model: "qwen3.5:9b", autoApproveEdits: false, maxToolResultChars: 12000, setupShown: true, showThinking: true, quizQuestions: 5, quizReviewFolder: "Review" },
 		busy: new BusyGate(),
 		agent,
 		vault,
