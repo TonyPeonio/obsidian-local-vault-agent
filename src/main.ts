@@ -93,6 +93,9 @@ import { AgentView, VIEW_TYPE } from "./view";
 /** How often focusing the chat box may warm the model up again (under the default time Ollama keeps a model loaded). */
 const WARM_EVERY_MS = 4 * 60_000;
 
+/** The notes a change was made to: for a moved one its two places. */
+const placesOf = (change: ChangeRecord): string[] => (change.tool === "move_note" ? [change.before, change.after] : [change.path]);
+
 export default class LocalVaultAgentPlugin extends Plugin {
 	settings: LocalVaultAgentSettings = { ...DEFAULT_SETTINGS };
 	client!: OllamaClient;
@@ -286,12 +289,19 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		};
 		/** What waits a moment before it is written, written now. */
 		const writeWaiting = () => Promise.all([this.draft.flush(), this.writeChatNow?.(), historyTimer === null ? null : saveHistory()]);
-		// Switched off, or replaced by a new version, which reads these files at once.
-		this.register(() => void writeWaiting());
+		const keepAsked = () => {
+			for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) if (leaf.view instanceof AgentView) leaf.view.keepAsked();
+		};
+		// Switched off, or replaced by a new version, which reads these files at once: what ends after that is written nowhere.
+		this.register(() => {
+			keepAsked();
+			void writeWaiting();
+			this.chatPath = "";
+		});
 		// Quitting closes no panel, and what waits a moment before it is written would wait in vain.
 		this.registerEvent(
 			this.app.workspace.on("quit", (tasks) => {
-				for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) if (leaf.view instanceof AgentView) leaf.view.keepAsked();
+				keepAsked();
 				tasks.addPromise(writeWaiting());
 			}),
 		);
@@ -682,13 +692,19 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		};
 		this.registerDomEvent(activeDocument, "keydown", seen);
 		this.registerDomEvent(activeDocument, "pointerdown", seen);
-		// (Before the editor takes the key and lets nobody else see it.)
-		const watch = (doc: Document) => {
-			this.registerDomEvent(doc, "keydown", keyPressed, { capture: true });
-			this.registerDomEvent(doc, "pointerdown", pointerPressed, { capture: true });
+		// (On the window, as Obsidian's own: the command palette takes the Enter that chooses a command, and nothing further in sees it.)
+		const watched = new WeakSet<Window>();
+		const watch = (win: Window | null) => {
+			if (!win || watched.has(win)) return;
+			watched.add(win);
+			this.registerDomEvent(win, "keydown", keyPressed, { capture: true });
+			this.registerDomEvent(win, "pointerdown", pointerPressed, { capture: true });
 		};
-		watch(activeDocument);
-		this.registerEvent(this.app.workspace.on("window-open", (_, win) => watch(win.document)));
+		watch(activeWindow);
+		this.app.workspace.onLayoutReady(() => {
+			if (!this.unloaded) this.app.workspace.iterateAllLeaves((leaf) => watch(leaf.view.containerEl.ownerDocument.defaultView));
+		});
+		this.registerEvent(this.app.workspace.on("window-open", (_, win) => watch(win)));
 		this.registerInterval(window.setInterval(() => void this.tick(), 60_000));
 	}
 
@@ -756,9 +772,17 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		this.forgetChatSave();
 		this.writeChatNow = () => {
 			this.forgetChatSave();
-			return this.writeChat({ id: id ?? "", messages, earlier, usage, time: this.chatTime });
+			const end = this.unanswered ? messages.indexOf(this.unanswered) : -1;
+			return this.writeChat({ id: id ?? "", messages: end < 0 ? messages : messages.slice(0, end), earlier, usage, time: this.chatTime });
 		};
 		this.chatSaveTimer = window.setTimeout(() => void this.writeChatNow?.(), 500);
+	}
+
+	/** A question that goes into the message box instead: from it on the chat is not written any more. */
+	private unanswered: ChatMessage | null = null;
+	saveChatBefore(question: ChatMessage, save: () => void): void {
+		this.unanswered = question;
+		save();
 	}
 
 	private forgetChatSave(): void {
@@ -1662,7 +1686,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	 */
 	async revert(change: ChangeRecord): Promise<boolean> {
 		// Its folder may have been excluded since: what was in it is not shown then, and it would look like a note that is gone.
-		if ((change.tool === "move_note" ? [change.before, change.after] : [change.path]).some((path) => this.stopsOnExcluded(path))) return false;
+		if (placesOf(change).some((path) => this.stopsOnExcluded(path))) return false;
 		let plan;
 		try {
 			plan = await planRevert(change, this.vault);
@@ -1709,8 +1733,11 @@ export default class LocalVaultAgentPlugin extends Plugin {
 
 	/** Undo every change of one agent turn, newest first, stopping at the first rejection. */
 	async revertTurn(turn: number, chat?: string): Promise<void> {
-		const changes = this.undo.forTurn(turn, chat);
-		if (changes.length === 0) {
+		const all = this.undo.forTurn(turn, chat);
+		// What lies in a folder excluded since stays, and does not keep the others from being undone.
+		const changes = all.filter((c) => placesOf(c).every((path) => commandAllowedOn(path, this.settings.excludedFolders)));
+		if (changes.length < all.length) new Notice(t("notice.excludedNote"), 8000);
+		else if (changes.length === 0) {
 			new Notice("Nothing to undo.");
 			return;
 		}

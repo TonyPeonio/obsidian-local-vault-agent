@@ -603,7 +603,7 @@ searched for in the notes of that folder and the folders in it, and `search_pass
 and `grep_vault` look nowhere else until the answer is written. The line *Looking only in …* under the
 question says so, the next message is free again, and `/find price in [[Clients/B/]]` works the same
 way. Several folders may be named. A folder that something is to go to ("Move the notes about Ana to
-[[Clients/B/]]") limits nothing, and may be a new one. The model can still open any note by its path. An excluded folder is
+[[Clients/B/]]") limits nothing, and may be a new one; where that is not clear, the folder limits the message, and the line under it says so. The model can still open any note by its path. An excluded folder is
 neither offered nor searched; when a folder you typed is not there, the chat says so and puts your
 question back into the message box.
 PDFs and text files (.txt, .csv, .json, .html and the like) are in that list as well once you type part

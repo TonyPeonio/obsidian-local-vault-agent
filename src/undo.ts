@@ -108,8 +108,21 @@ export class UndoStack {
 	 */
 	forTurn(turn: number, chat?: string): ChangeRecord[] {
 		const all = this.changes.filter((c) => c.turn === turn && !c.undone && (chat === undefined || c.chat === chat)).reverse();
-		const made = all.filter((c) => c.undoes === undefined && c.tool !== "undo");
+		const made = all.filter((c) => !this.takesBack(c));
 		return made.length > 0 ? made : all;
+	}
+
+	/** Whether this is an undo, and not a change that was made or, by the undo of an undo, made again. */
+	private takesBack(change: ChangeRecord): boolean {
+		let takes = false;
+		for (let c: ChangeRecord | undefined = change; c; ) {
+			// (Before 0.18.0 an undo did not say of what it was one.)
+			if (c.undoes === undefined) return c.tool === "undo" ? !takes : takes;
+			takes = !takes;
+			const of: number = c.undoes;
+			c = of < c.id ? this.byId(of) : undefined;
+		}
+		return takes;
 	}
 
 	/** Nothing is known of earlier changes: the numbers go on above any that an old chat still names, or a button in it would take back a new change. */

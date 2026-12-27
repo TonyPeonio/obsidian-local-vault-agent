@@ -326,6 +326,7 @@ export class FakeApp {
 		getActiveViewOfType: (type: any) => (this.focused?.view instanceof type ? this.focused!.view : null),
 		getMostRecentLeaf: () => this.recent,
 		getLeavesOfType: (type: string) => this.leaves.filter((l) => l.type() === type),
+		iterateAllLeaves: (fn: (leaf: any) => void) => this.leaves.forEach(fn),
 		getRightLeaf: () => this.addLeaf(),
 		revealLeaf: async (leaf: FakeLeaf) => void (this.focused = leaf),
 		openLinkText: async (link: string, source: string, newTab?: unknown) => {
@@ -434,7 +435,9 @@ export class FakeServer {
 		}
 		if (sent.options?.num_predict === 1) {
 			this.warmUps++;
-			return stream([end], this.warming ?? undefined, init.signal);
+			// (A warm-up is one piece, and that is what is waited for.)
+			await Promise.race([this.warming, new Promise<void>((_, stop) => init.signal?.addEventListener("abort", () => stop(new DOMException("Aborted", "AbortError"))))]);
+			return stream([end], undefined, init.signal);
 		}
 		const { reply } = this.next(sent);
 		if ("error" in reply) return { ok: false, status: reply.status ?? 500, headers: new Map(), text: async () => JSON.stringify({ error: reply.error }) };

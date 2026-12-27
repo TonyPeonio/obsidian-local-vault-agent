@@ -170,6 +170,18 @@ describe("'Undo every change from the agent's last message'", () => {
 		expect(p.notices).toContain(t("notice.excludedNote"));
 	});
 
+	it("takes back the others when one of the notes lies in a folder excluded since", async () => {
+		const p = await startPlugin({ notes: { [NOTE]: "alpha\n", "Private/Diary.md": "beta\n" }, settings: { ...settings, autoApproveEdits: true } });
+		p.server.replies = [add("Line 1"), { tool: "append_to_note", args: { path: "Private/Diary.md", content: "Line" } }, { content: "Added." }];
+		await p.ask("Add a line to both");
+		await p.answered();
+		p.plugin.settings.excludedFolders = ["Private"];
+		expect(await undoAll(p)).toBe(1);
+		expect(lines(p)).toEqual([]);
+		expect(p.app.text("Private/Diary.md")).toContain("Line");
+		expect(p.notices).toContain(t("notice.excludedNote"));
+	});
+
 	it("takes back both forms of a question that was corrected and asked again, as the line above the box says", async () => {
 		const p = await startPlugin({ notes: { [NOTE]: "alpha\n" }, settings: { ...settings, autoApproveEdits: true } });
 		p.server.replies = [add("Line 0"), { content: "Added." }];

@@ -97,6 +97,8 @@ export class Modal extends ShimModal {
 	open(): void {
 		Modal.opened.push(this);
 		super.open();
+		// As Obsidian's own does it, after onOpen.
+		(this as any).modalEl.querySelector("a[href], button, input, select, textarea, [tabindex]")?.focus();
 	}
 	close(): void {
 		if (!Modal.opened.includes(this)) return;
@@ -201,9 +203,9 @@ class Component {
 	registerEvent(ref: { off?: () => void } | undefined): void {
 		if (ref?.off) this.cleanups.push(ref.off);
 	}
-	registerDomEvent(el: EventTarget, type: string, fn: (e: any) => void): void {
-		el.addEventListener(type, fn);
-		this.cleanups.push(() => el.removeEventListener(type, fn));
+	registerDomEvent(el: EventTarget, type: string, fn: (e: any) => void, options?: boolean | AddEventListenerOptions): void {
+		el.addEventListener(type, fn, options);
+		this.cleanups.push(() => el.removeEventListener(type, fn, options));
 	}
 	registerInterval(id: number): number {
 		this.cleanups.push(() => window.clearInterval(id));

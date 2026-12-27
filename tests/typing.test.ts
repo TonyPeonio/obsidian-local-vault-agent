@@ -5,14 +5,16 @@ import { keyPressed, pointerPressed, stillTyping } from "../src/typing";
 
 type Key = Parameters<typeof keyPressed>[0];
 const note = { tagName: "DIV", isContentEditable: true } as unknown as EventTarget;
-const box = { tagName: "TEXTAREA", isContentEditable: false } as unknown as EventTarget;
+const box = { tagName: "TEXTAREA", isContentEditable: false, isConnected: true, value: "a" };
 const button = { tagName: "BUTTON", isContentEditable: false } as unknown as EventTarget;
-const press = (key: string, target: EventTarget | null = note, more: Partial<Key> = {}) => keyPressed({ key, ctrlKey: false, metaKey: false, altKey: false, target, ...more });
+const press = (key: string, target: unknown = note, more: Partial<Key> = {}) => keyPressed({ key, ctrlKey: false, metaKey: false, altKey: false, target: target as EventTarget | null, ...more });
 
 describe("someone is typing", () => {
 	beforeEach(() => {
 		vi.useFakeTimers();
 		pointerPressed();
+		box.value = "a";
+		box.isConnected = true;
 	});
 	afterEach(() => vi.useRealTimers());
 
@@ -45,10 +47,23 @@ describe("someone is typing", () => {
 	});
 
 	it("not once they sent it, left it or clicked: what opens then is the answer to that", () => {
-		for (const end of [() => press("Enter", box), () => press("Escape", box), pointerPressed]) {
+		const sent = () => (press("Enter", box), (box.value = ""));
+		// (A command was chosen from the palette, a dialog was left.)
+		const gone = (key: string) => () => (press(key, box), (box.isConnected = false));
+		for (const end of [sent, gone("Enter"), gone("Escape"), pointerPressed, () => press("Enter", button)]) {
+			box.value = "a";
+			box.isConnected = true;
 			press("a", box);
 			end();
 			expect(stillTyping()).toBe(false);
+		}
+	});
+
+	it("after Enter as well when that begins a new line, takes a word from an input method, or picks from a list", () => {
+		for (const enter of [() => press("Enter"), () => press("Enter", box, { shiftKey: true }), () => press("Enter", box, { isComposing: true }), () => press("Enter", box), () => press("Escape", box), () => press("Escape")]) {
+			press("a", box);
+			enter();
+			expect(stillTyping()).toBe(true);
 		}
 	});
 });

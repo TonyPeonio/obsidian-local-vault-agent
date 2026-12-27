@@ -47,6 +47,21 @@ describe("stillApplied", () => {
 		}
 	});
 
+	it("counts a change that was undone and made again as one that was made", () => {
+		const stack = new UndoStack();
+		const base = { before: "1", after: "2", time: 1, turn: 4, chat: "c" };
+		stack.push({ ...base, tool: "edit_note", path: "X.md" });
+		let last = stack.push({ ...base, tool: "edit_note", path: "Y.md" });
+		for (const left of [["X.md"], ["Y.md", "X.md"], ["X.md"], ["Y.md", "X.md"]]) {
+			stack.markUndone(last.id);
+			last = stack.push({ ...base, tool: "undo", path: "Y.md", undoes: last.id });
+			expect(stack.forTurn(4, "c").map((c) => c.path)).toEqual(left);
+		}
+		// A damaged file: one that says it undoes itself ends the search.
+		stack.load([{ ...base, tool: "undo", path: "X.md", id: 3, undoes: 3 }, { ...base, tool: "undo", path: "Y.md", id: 4, undoes: 9 }]);
+		expect(stack.forTurn(4, "c")).toHaveLength(2);
+	});
+
 	it("gives no number twice when the list before is lost: a button in an old chat finds nothing then", () => {
 		const change = { tool: "edit_note", path: "X.md", before: "1", after: "2", time: 1, turn: 1 };
 		for (const lost of [null, [], [{ no: "change" }]]) {

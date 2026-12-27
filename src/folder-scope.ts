@@ -7,7 +7,7 @@ import type { NoteInfo, VaultAccess } from "./types";
  */
 
 // (Double brackets with a space behind them are a test of a shell, `[[ $dir != */ ]]`.)
-const LINK = "\\[\\[(?!\\s)([^\\]|\\n]{0,500}/)\\s*(?:\\|[^\\]\\n]{0,500})?\\]\\]";
+const LINK = "\\[\\[(?!\\s)([^\\][|\\n]{0,500}/)\\s*(?:\\|[^\\]\\n]{0,500})?\\]\\]";
 const tidy = (folder: string) => folder.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "").trim();
 
 export interface FolderMentions {
@@ -17,14 +17,80 @@ export interface FolderMentions {
 	missing: string[];
 }
 
-/** The words before a folder something is to go to: "Move the notes about Ana to", "Create a note in". It is not where to look. */
-const PUTS_INTO =
-	/\b(?:to|into|onto)\s+(?:(?:the|my|a|new)\s+){0,2}(?:folders?\s+)?$|\b(?:file|archive|put|place|cop(?:y|ies)|sav(?:e|es|ing)|store|creat(?:e|es|ing)|mak(?:e|es|ing)|writ(?:e|es|ing)|draft|start|add|generate|compile|collect|gather|export|new\s+notes?)\b.*\b(?:in|inside|under|within)\s+(?:(?:the|my|a|new)\s+){0,2}(?:folders?\s+)?$/is;
-/** "… the links in", "everything in": what is changed lies there already. */
-const LIES_IN = /\b(?:\w+s|everything|all|is|are)\s+(?:in|inside|under|within)\s+(?:(?:the|my)\s+){0,2}(?:folders?\s+)?$/i;
-const LINKS_BEFORE = new RegExp(`(?:${LINK}\\s*(?:,|and|or|&|/)*\\s*)+$`);
+const FOLDER_WORDS = "(?:(?:the|my|a|an|new|existing|other)\\s+){0,3}(?:(?:sub)?folders?\\s+)?(?:(?:called|named)\\s+)?";
+const NOTES = "(?:notes?|files?|pages?|documents?|folders?)";
+const THINGS = `(?:${NOTES}|headings?|sections?|tasks?|to-?dos?|lines?|links?)`;
+/** The words before a folder that say where: "Move the notes about Ana to", "Create a note in". */
+const AFTER_TO = new RegExp(`\\b(?:to|into|onto)\\s+${FOLDER_WORDS}$`, "i");
+const AFTER_IN = new RegExp(`\\b(?:in|inside|under|within)\\s+${FOLDER_WORDS}$`, "i");
+/** "Create the folder". */
+const MADE = new RegExp(`\\b(?:create|make|add|start)\\s+${FOLDER_WORDS}$`, "i");
+/** After these "in" says where a thing goes. */
+const MAKES = "put|place|sav(?:e|es|ing)|store|creat(?:e|es|ing)|mak(?:e|es|ing)|writ(?:e|es|ing)|draft|start|generate|build|prepare|add|new\\s+note";
+/** After these as often where it is: "Archive the notes in". */
+const TAKES = "archive|file|mov(?:e|es|ing)|cop(?:y|ies|ying)";
+/** After these where it is, when nothing is said to come of it ("into a page in"). */
+const READS = "split|convert|merge|combine|compile|collect|gather|export|turn|sort|summari[sz]e|extract|list";
+const VERBS = new RegExp(`\\b(?:(${MAKES})|(${TAKES})|${READS})\\b`, "gi");
+/** ("Every file in", "the first draft in": these words are nouns as well.) */
+const VERB_BEGINS = /(?:^\W*(?:(?:first|next|finally)\W+)?|[,:(–—-]\s*|\b(?:and|or|then|please|pls|kindly|to|you|u|me|us|also|now|just|not|should|let's)\s+)$/i;
+/** "… to every note in", "a summary of the calls in": what is changed or read lies there already. */
+const OF_WHAT_IS_THERE = new RegExp(
+	`\\bof\\s+(?:each|every|any|all|the|these|those|my|both)\\b|\\b(?:to|on|for|from|in|into|at|above|below|with|about|between)\\s+(?:each|every|any|all|the|these|those|my|both)(?:\\s+\\S+){0,8}?\\s+${THINGS}\\b|\\b(?:each|every|all)(?:\\s+\\S+){0,6}?\\s+${THINGS}\\b|\\beverything\\b`,
+	"i",
+);
+/** "Look in", "from", "the notes in": where to look, whatever the message asks for. */
+const LOOKS_IN = new RegExp(`\\b(?:from|out\\s+of)\\s+${FOLDER_WORDS}$|\\b(?:${THINGS}|everything|all|is|are|look|search|only)\\s+(?:in|inside|under|within)\\s+${FOLDER_WORDS}$`, "i");
 
-/** `change`: the message asks for a change, so a folder can be where something is to go. That folder may be new, and nothing is looked for in it alone. */
+/** The words from the beginning of the sentence, or of its last part, to the link that follows. */
+function wordsBefore(text: string, at: number): string {
+	let before = text
+		.slice(Math.max(0, at - 600), at)
+		// (No sentence ends in a name or in quotes, or after "Dr.")
+		.replace(/\[\[[^\][\n]{0,500}\]\]/g, (link) => (/\/\s*(?:\||\]\]$)/.test(link) ? link : "it"))
+		.replace(/"[^"\n]{0,200}"|“[^“”\n]{0,200}”/g, "it")
+		.replace(/\b(?:Dr|Mr|Mrs|Ms|Prof|St|vs|No|Nr|e\.g|i\.e|etc)\.(?=\s)/gi, "it");
+	before = before.split(/[.?!;](?=\s)|\n/).pop() ?? "";
+	// "… to [[A/]] and [[B/]]": the words stand before the first of them.
+	for (;;) {
+		const cut = before.replace(/(?:\s|,|&|\/|\b(?:and|or))+$/i, "");
+		const start = cut.endsWith("]]") ? cut.lastIndexOf("[[") : -1;
+		if (start < 0 || !new RegExp(`^${LINK}$`).test(cut.slice(start))) return before;
+		before = cut.slice(0, start);
+	}
+}
+
+/** Whether something is to go into the folder whose link follows these words (and is followed by `after`). */
+function isGoal(before: string, after: string): boolean {
+	const to = AFTER_TO.exec(before);
+	if (to) {
+		// "Add a tag to" is about the notes there, "Add a note to" makes a new one.
+		const adds = /\b(?:add|tag|append|insert|set)\b(?!.*\b(?:mov|cop|sav|put))(.*)$/i.exec(before.slice(0, to.index));
+		return !adds || new RegExp(`^\\s+(?:\\S+\\s+){0,4}?${NOTES}\\b`, "i").test(adds[1]);
+	}
+	if (MADE.test(before)) return true;
+	const at = AFTER_IN.exec(before);
+	if (!at) return false;
+	// "In [[Clients/New/]], create a note about the call".
+	if (!/\w/.test(before.slice(0, at.index))) {
+		const then = new RegExp(`^[\\s,:]*(?:please\\s+)?(?:${MAKES})\\s+(?:\\S+\\s+){0,4}?${NOTES}\\b`, "i").exec(after);
+		return then !== null && !OF_WHAT_IS_THERE.test(then[0]);
+	}
+	const words = before.slice(0, at.index);
+	const verb = Array.from(words.matchAll(VERBS)).filter((m) => /^new/i.test(m[0]) || VERB_BEGINS.test(words.slice(Math.max(0, m.index - 20), m.index))).pop();
+	if (!verb) return false;
+	const thing = words.slice(verb.index + verb[0].length);
+	if (/\b(?:into|to|as)\s+(?:a|an|one|two|three|\d+|several|another|its|their|new)\s/i.test(thing)) return true;
+	if (verb[1]) return !OF_WHAT_IS_THERE.test(thing);
+	// "Move this note in", "File them under".
+	return verb[2] !== undefined && (/^\s+(?:this|that|it|them)\b/i.test(thing) || /^under/i.test(at[0]) || !new RegExp(`\\b${THINGS}\\b`, "i").test(thing));
+}
+
+/**
+ * `change`: the message asks for a change, so a folder can be where something is to go. That folder may be new, and nothing is
+ * looked for in it alone. When it is not clear which of the two is meant, a folder that is there limits the question, which the
+ * line under it says; and one that is not there may be a new one.
+ */
 export function folderMentions(text: string, vault: Pick<VaultAccess, "folderAt">, change = false): FolderMentions {
 	const folders = new Set<string>();
 	const missing = new Set<string>();
@@ -33,8 +99,11 @@ export function folderMentions(text: string, vault: Pick<VaultAccess, "folderAt"
 		// "[[/]]" is the whole vault, which is where every question looks.
 		if (!wanted) continue;
 		const folder = vault.folderAt(wanted);
-		const before = change ? text.slice(0, m.index).split(/[.?!;](?=\s)|\n/).pop()!.replace(LINKS_BEFORE, "") : "";
-		if (PUTS_INTO.test(before) && !(folder && LIES_IN.test(before))) continue;
+		if (change) {
+			const before = wordsBefore(text, m.index);
+			if (isGoal(before, text.slice(m.index + m[0].length, m.index + m[0].length + 300))) continue;
+			if (!folder && !LOOKS_IN.test(before)) continue;
+		}
 		if (folder) folders.add(folder);
 		else missing.add(wanted);
 	}
@@ -59,7 +128,6 @@ export function folderSentence(folders: readonly string[]): string {
 
 const PLACE = new RegExp(`\\s*\\b(?:only\\s+)?(?:in|inside|within|from|under)\\s+(?:(?:the|my)\\s+)?(?:folders?\\s+)?${LINK}(?:\\s*(?:,|and|or|&)\\s*${LINK})*(?:\\s+folders?\\b)?`, "gi");
 const AT_START = new RegExp(`^\\s*(?:${LINK}\\s*)+[:,–—-]?\\s*`);
-const AT_END = new RegExp(`(\\S+)(?:\\s*${LINK})+\\s*$`);
 /** After one of these the folder belongs to the sentence: "What do I know about [[Clients/B/]]". */
 const LEADS_ON = /^(?:about|of|on|for|with|without|to|at|by|is|are|was|were|does|do|did|and|or|than|like|the|my)$/i;
 
@@ -69,14 +137,19 @@ const LEADS_ON = /^(?:about|of|on|for|with|without|to|at|by|is|are|was|were|does
  * it ("What do I know about [[Clients/B/]]?").
  */
 export function withoutFolders(question: string): string {
-	return question
-		.replace(PLACE, "")
-		.replace(AT_START, "")
-		.replace(AT_END, (all, before: string) => (LEADS_ON.test(before) ? all : before))
+	return withoutLinksAtEnd(question.replace(/[^\S\n]+/g, " ").replace(/\n\s+/g, "\n").replace(PLACE, "").replace(AT_START, ""))
 		.replace(new RegExp(LINK, "g"), (_, folder: string) => tidy(folder).split("/").pop() ?? "")
 		.replace(/[ \t]+/g, " ")
 		.replace(/ (?=[?.!,])/g, "")
 		.trim();
+}
+
+/** Without the folders a question ends in, unless the word before them leads on to them. */
+function withoutLinksAtEnd(question: string): string {
+	const link = new RegExp(`^${LINK}$`);
+	let rest = question.trimEnd();
+	for (let start = rest.lastIndexOf("[["); start > 0 && rest.endsWith("]]") && link.test(rest.slice(start)); start = rest.lastIndexOf("[[")) rest = rest.slice(0, start).trimEnd();
+	return rest === "" || LEADS_ON.test(/\S*$/.exec(rest.slice(-20))![0]) ? question : rest;
 }
 
 /**

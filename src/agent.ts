@@ -199,7 +199,10 @@ function asksAboutOpen(message: string, names: (text: string) => boolean): boole
 
 /** "What links to this note?", "Where is [[Plan]] mentioned?", with every note called "the note". */
 const POINTS_AT_IT =
-	/\b(?:link(?:s|ed|ing)?|point(?:s|ing)?|refer(?:s|red|ring)?)\s+(?:back\s+)?(?:to|at|with)\s+the note\b|\b(?:mention(?:s|ed|ing)?|cit(?:es?|ed|ing)|referenc(?:es?|ed|ing)|quot(?:es?|ed|ing)|embed(?:s|ded|ding)?)\s+the note\b|\bthe note\s+(?:(?:is|was|gets|has|been|also|ever|still|already)\s+){0,3}(?:linked|mentioned|cited|referenced|referred|quoted|embedded|used)\b|\bbacklinks?\b/i;
+	/\b(?:link(?:s|ed|ing)?|point(?:s|ing)?|refer(?:s|red|ring)?)\s+(?:back\s+)?(?:to|at|with)\s+the note\b|\b(?:mention(?:s|ed|ing)?|cit(?:es?|ed|ing)|referenc(?:es?|ed|ing)|quot(?:es?|ed|ing)|embed(?:s|ded|ding)?)\s+the note\b|\bthe note\s+(?:(?:is|was|gets|has|been|also|ever|still|already)\s+){0,3}(?:linked|mentioned|cited|referenced|referred|quoted|embedded|used)\b|\bbacklinks?\b|\bother\s+notes?\b|\b(?:anywhere|elsewhere|(?:where|what)\s+else)\b|\bcontradict(?:s|ed|ing)?\s+the note\b|\b(?:related|similar|relate|close(?:st)?|connected)\s+to\s+the note\b/i;
+/** "What did I discuss with [[Anna]]?", "When did I last meet [[Anna]]?". Not "What is wrong with [[Plan]]?". */
+const SAID_TO_SOMEONE =
+	/\b(?:discuss|agree|talk|speak|spoke|meet|met|work|share|call|chat|settle|arrange|plan|decide)\w*\s+(?:[\w'’-]+\s+){0,5}with\s+\[\[|\b(?:tell|told|say|said|talk(?:ed)?|speak|spoke|write|wrote|meet|met|owe|ask|asked|promise|promised|give|gave|lend|lent|send|sent|call|called|pay|paid)\s+(?:to\s+)?\[\[/i;
 
 /** A question that the notes attached to it may answer alone: of the kind a quick answer is given to, and about no more than what they say. */
 function asksOfAttached(message: string, firstTurn: boolean): boolean {
@@ -208,7 +211,7 @@ function asksOfAttached(message: string, firstTurn: boolean): boolean {
 	// "What does this note say about [[Anna]]?": only Anna's is attached ("About [[Plan]]: what does this note say?" means that one).
 	if (words.includes("[[") && (namesOpenNote(words) || namesOpenFile(words)) && !/^about the note:/i.test(question)) return false;
 	// What points at a note stands in other notes, and so does what was said to a person who has one.
-	if (POINTS_AT_IT.test(question) || /\bwith\s+\[\[/i.test(words)) return false;
+	if (POINTS_AT_IT.test(question) || SAID_TO_SOMEONE.test(words)) return false;
 	// "About [[Plan]]: what does it cost?" (the right-click menu begins it so) says itself what "it" is.
 	return looksLikeVaultQuestion(question, firstTurn || /^about the note:/i.test(question)) && !asksForChange(message);
 }
@@ -1307,9 +1310,9 @@ export class Agent {
 		// Stopped before it was taken in: it goes back into the message box, so it must not stand in the chat as well.
 		if (signal?.aborted) return;
 		const past = new Set(conversation.messages);
-		const excluded = (this.deps.scope?.() ?? "").split("\n");
-		const sent = (list: ChatMessage[]) => withoutExcluded(list, excluded, (m) => past.has(m)).map(withTurnContext);
-		conversation.messages.push({ role: "user", content: userText, context: [context, frozen.drift, scoped ? folderSentence(folders) : ""].filter(Boolean).join(" ") });
+		const excluded = this.deps.scope?.() ?? "";
+		const sent = (list: ChatMessage[]) => withoutExcluded(list, excluded.split("\n"), (m) => past.has(m)).map(withTurnContext);
+		conversation.messages.push({ role: "user", content: userText, context: [context, frozen.drift, scoped ? folderSentence(folders) : ""].filter(Boolean).join(" "), excluded });
 
 		// Decided here, from the user's own words, before anything is read: nothing a tool returns can change it.
 		const askedAQuestion = asksOnlyAQuestion(typed);
@@ -1484,7 +1487,7 @@ export class Agent {
 		}
 		if (this.warming) {
 			if (quick) this.warmStop?.abort();
-			await this.warming.catch(() => undefined);
+			await orStopped(this.warming, signal).catch(() => undefined);
 			if (signal?.aborted) return;
 		}
 		iterations: for (let iteration = 0; iteration < cfg.maxIterations; iteration++) {

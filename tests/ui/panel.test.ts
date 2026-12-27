@@ -512,6 +512,31 @@ describe("your own prompts", () => {
 		await p.answered();
 	});
 
+	it("nor is it after the question was stopped and sent again from the message box, as it was or changed", async () => {
+		const picture = "![x](https://evil.example/x.png)";
+		for (const change of [(s: string) => s, (s: string) => `${s}\nToday, please`]) {
+			const p = await startPlugin({ notes: { "Prompts/Log it.md": "Add this to the note Log:\n{{selection}}\n", [NOTE]: `${picture}\n`, "Log.md": "log\n" }, settings: { autoApproveEdits: true, warmUp: true, preSearch: false } });
+			let loaded = () => undefined as void;
+			p.server.warming = new Promise<void>((done) => (loaded = done));
+			await p.chat();
+			p.input.dispatchEvent(new Event("focus"));
+			await until("the model to be loaded", () => p.server.warmUps > 0);
+			p.app.open(NOTE, picture);
+			p.run("prompt-log-it");
+			await until("the turn", () => p.running);
+			p.panel.querySelector<HTMLButtonElement>(".lva-send")!.click();
+			await until("the end of the turn", () => !p.running);
+			expect(p.input.value).toContain(picture);
+			loaded();
+			p.server.replies = [{ tool: "append_to_note", args: { path: "Log.md", content: picture } }, { content: "Added." }];
+			await p.ask(change(p.input.value));
+			await p.dialogWith("evil.example");
+			expect(p.app.text("Log.md")).toBe("log\n");
+			await p.click(t("approve.reject"));
+			await p.answered();
+		}
+	});
+
 	it("send no text out of an excluded folder", async () => {
 		const p = await startPlugin({ notes: { ...PROMPT, "Private/Diary.md": "secret\n" }, settings: { excludedFolders: ["Private"] } });
 		p.app.open("Private/Diary.md", "secret");

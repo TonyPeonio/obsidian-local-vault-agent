@@ -129,6 +129,45 @@ describe("text that was typed and not sent", () => {
 		}
 	});
 
+	it("a question that is stopped or left while the model is still being loaded, and after the search for it found nothing, stays in the chat", async () => {
+		for (const stop of [(p: Started) => p.panel.querySelector<HTMLButtonElement>(".lva-send")!.click(), reopen]) {
+			const p = await startPlugin({ notes, settings: { warmUp: true } });
+			(p.plugin as unknown as { readSpeed: () => number }).readSpeed = () => 40;
+			// (On a slow computer in two parts, and the question comes during the second.)
+			Object.defineProperty(p.server, "warming", { get: () => (p.server.warmUps > 1 ? new Promise(() => {}) : null) });
+			await p.chat();
+			p.input.dispatchEvent(new Event("focus"));
+			await until("the second part", () => p.server.warmUps > 1);
+			await p.ask("What did I write about zebras?");
+			await until("the turn", () => p.running);
+			await settle(100);
+			await stop(p);
+			await until("the end of the turn", () => !p.running);
+			await until("the file", () => p.stored("chat.json")?.messages?.length > 0);
+			expect(p.stored("chat.json").messages[0].content).toBe("What did I write about zebras?");
+			expect(p.input.value).toBe("");
+		}
+	});
+
+	it("a question that was being answered when the plugin was switched off or updated is in the box of the next one", async () => {
+		const p = await asked();
+		p.server.replies = [{ content: "A long answer that does not end.", wait: new Promise(() => {}) }];
+		await p.ask("My long and careful question");
+		await until("the turn", () => p.running);
+		await settle(50);
+		const { hidden } = p.app;
+		(p.plugin as unknown as { unload(): void }).unload();
+		await settle(20);
+		const files = Object.fromEntries(hidden);
+		// Nothing of the old one writes over what the new one has read.
+		await settle(700);
+		expect(Object.fromEntries(hidden)).toEqual(files);
+		const next = await startPlugin({ notes, files });
+		await next.chat();
+		await until("the text", () => next.input.value !== "");
+		expect([next.input.value, next.bubbles]).toEqual(["My long and careful question", ["What is alpha?", "The first letter."]]);
+	});
+
 	it("two panels: a turn that begins or ends in one leaves what is typed in the other", async () => {
 		const p = await asked();
 		const leaf = p.app.workspace.getRightLeaf();

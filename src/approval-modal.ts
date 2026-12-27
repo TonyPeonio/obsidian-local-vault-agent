@@ -74,6 +74,12 @@ export class ApprovalModal extends Modal {
 		this.result = new Promise<ApprovalDecision>((res) => (this.resolve = res));
 	}
 
+	open(): void {
+		super.open();
+		// Obsidian gives the focus to the first thing in a dialog that can take it, here a box to untick.
+		this.focusFirst();
+	}
+
 	onOpen(): void {
 		const { contentEl, titleEl, modalEl } = this;
 		this.interrupts = stillTyping();
@@ -153,6 +159,12 @@ export class ApprovalModal extends Modal {
 
 	private get needsButton(): boolean {
 		return this.interrupts || this.risksShown !== "";
+	}
+
+	/** The button that approves has the focus. With a warning, or in the middle of a sentence, the diff has it: the first Enter or Space must not be an answer to what was not read. */
+	private focusFirst(): void {
+		if (this.needsButton) this.diffEl.focus();
+		else this.approveBtn?.focus();
 	}
 
 	private risksOf(text: string): Risk[] {
@@ -304,9 +316,7 @@ export class ApprovalModal extends Modal {
 			approve.addEventListener("click", (e) => this.act("approve", e));
 			this.approveBtn = approve;
 			this.writingBtns.push(approve);
-			// With a warning over the diff the focus is on the diff: the first Enter or Space must not be an answer to what was not read.
-			if (this.needsButton) this.diffEl.focus();
-			else approve.focus();
+			this.focusFirst();
 			this.showHint();
 			this.showTaken();
 			return;

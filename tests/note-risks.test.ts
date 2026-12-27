@@ -164,6 +164,14 @@ describe("what would be run", () => {
 describe("only what is new is named", () => {
 	const block = `${F}dataviewjs\ndv.pages()\n${F}`;
 
+	it("nothing, for a drawing with a very long line, which the model did not touch or did add", () => {
+		const drawing = `<svg viewBox="0 0 9 9"><path d="${"M1 1L2 2".repeat(1600)}" style="fill:#000"/><a href="https://a.example"><text>a</text></a></svg>`;
+		expect(newRisks(`${drawing}\n`, `${drawing}\n- [ ] pay\n`)).toEqual([]);
+		expect(newRisks("", `${drawing}\n`)).toEqual([]);
+		// What such a tag does load is still named, also behind the long part.
+		expect(newRisks("", `<svg><image alt="${"a ".repeat(8000)}" href="https://a.example/x.png"/></svg>`).map((r) => r.what)).toEqual(["a.example"]);
+	});
+
 	it("not what was there before, moved, or in another quote or list", () => {
 		const before = `# A\n\n![a](${U})\n\n${block}\n\nend`;
 		expect(newRisks(before, `# A\n\n${block}\n\nmore\n\n![b](${U})\n`)).toEqual([]);

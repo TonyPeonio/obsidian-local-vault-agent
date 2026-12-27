@@ -88,7 +88,7 @@ export class AgentView extends ItemView {
 	/** The question being edited, and what stood in the message box before; null when none is. */
 	private editing: { message: ChatMessage; draft: string } | null = null;
 	/** The message the model is answering; null when it answers none. */
-	private asking: { item: QueuedMessage; taken: () => boolean } | null = null;
+	private asking: { item: QueuedMessage; inChat: () => ChatMessage | undefined } | null = null;
 	/** The panel is gone: what still ends of its last turn no longer says what is typed in the message box. */
 	private closed = false;
 	private editBar!: HTMLElement;
@@ -391,7 +391,7 @@ export class AgentView extends ItemView {
 	async onClose(): Promise<void> {
 		this.stop();
 		// Stopped before the agent took the question in, it is in no chat.
-		if (this.asking && !this.asking.taken()) this.backToBox([this.asking.item]);
+		if (this.asking && !this.asking.inChat()) this.backToBox([this.asking.item]);
 		this.closed = true;
 		void this.plugin.draft.flush();
 		// A model list still on its way must not fill a picker that is gone.
@@ -745,9 +745,12 @@ export class AgentView extends ItemView {
 		return editing ? restoredDraft([{ text: editing.draft }], box === questionText(editing.message) ? "" : box) : box;
 	}
 
-	/** Obsidian is about to quit: a question that is still being answered is in no file yet, and would be gone. It stands in the message box after the restart. */
+	/** Obsidian is about to quit, or the plugin to be switched off: a question that is still being answered would be gone, or stand there without an answer. It is in the message box after the restart, and not in the chat. */
 	keepAsked(): void {
-		if (this.asking) this.keepDraft([this.asking.item, ...this.queue.list]);
+		if (!this.asking) return;
+		this.keepDraft([this.asking.item, ...this.queue.list]);
+		const question = this.asking.inChat();
+		if (question) this.plugin.saveChatBefore(question, () => this.saveChat());
 	}
 
 	private setSendState(running: boolean): void {
@@ -814,7 +817,7 @@ export class AgentView extends ItemView {
 		// After the saved chat is in place: a message that overtook it lost that chat (see `whenRestored`).
 		if (this.restored) await this.restored;
 		if (attach && !edit && this.noSuchFolder(typed ?? text)) {
-			this.backToBox([{ id: 0, text, attach, images }]);
+			this.backToBox([{ id: 0, text, attach, images, typed }]);
 			return;
 		}
 		if (this.mustWait(text, images.length, edit !== undefined)) {
@@ -926,9 +929,28 @@ export class AgentView extends ItemView {
 		}
 	}
 
+	/** Messages of one's own prompts that are in the message box again: what a prompt took from a note is none of the person's own words there either. */
+	private notTyped: { text: string; typed: string }[] = [];
+
+	/** What the person typed of a message, when it is not all of it. */
+	private typedOf(message: string): string | undefined {
+		let typed = message;
+		for (const from of this.notTyped) {
+			if (typed.includes(from.text)) typed = typed.replace(from.text, () => from.typed);
+			else {
+				// It was changed in the box: a line that was the note's and still is.
+				const own = new Set(from.typed.split("\n").map((line) => line.trim()));
+				const taken = new Set(from.text.split("\n").map((line) => line.trim()).filter((line) => line && !own.has(line)));
+				typed = typed.split("\n").filter((line) => !taken.has(line.trim())).join("\n");
+			}
+		}
+		return typed === message ? undefined : typed;
+	}
+
 	/** Puts messages that will not be sent back into the message box, before what is being typed there, with their pictures. */
 	private backToBox(messages: QueuedMessage[]): void {
 		if (messages.length === 0) return;
+		this.notTyped.push(...messages.flatMap(({ text, typed }) => (typed === undefined ? [] : [{ text, typed }])));
 		this.inputEl.value = restoredDraft(messages, this.inputEl.value);
 		this.autoGrow();
 		const images = messages.flatMap((m) => m.images);
@@ -1622,11 +1644,12 @@ export class AgentView extends ItemView {
 		// (No prompt has the name of a command of the plugin.)
 		const own = typed.startsWith("/") && !parseSlash(typed) ? parseOwnPrompt(typed, this.ownPrompts()) : null;
 		// Only a prompt has to be read first: every other message and command is sent in the same moment as ever.
-		const message: FilledPrompt | null = own ? await this.fillOwn(own.prompt, own.input) : { text: typed };
+		const message: FilledPrompt | null = own ? await this.fillOwn(own.prompt, own.input) : { text: typed, typed: this.typedOf(typed) };
 		if (!message) return;
 		const { text, edit } = message;
 		// Before anything is changed: the message stays in the box, and a question that is being edited stays in the chat.
 		if (!edit && this.noSuchFolder(message.typed ?? text)) return;
+		this.notTyped = [];
 		const editing = this.editing;
 		// What was being typed before the question was edited is there again.
 		this.inputEl.value = this.endEdit() ?? "";
@@ -1795,8 +1818,8 @@ export class AgentView extends ItemView {
 			this.setSendState(true);
 			const chat = (asked = this.conversation);
 			before = new Set(asked.messages);
-			const taken = () => chat.messages.some((m) => m.role === "user" && !m.aside && !before.has(m));
-			this.asking = { item: { id: 0, ...item }, taken };
+			const inChat = () => chat.messages.find((m) => m.role === "user" && !m.aside && !before.has(m));
+			this.asking = { item: { id: 0, ...item }, inChat };
 			ticker = window.setInterval(progress, 1000);
 			const user = this.userBubble(text);
 			const noted = attach ? await attachMentions(text, this.plugin.vault, this.plugin.settings.maxToolResultChars * 2, item.openNote, { text: (path, enough) => this.plugin.readAttachmentText(path, enough), seesPages: this.plugin.visionAvailable }) : { message: text, attached: [], unread: [] };
@@ -1840,7 +1863,7 @@ export class AgentView extends ItemView {
 				if (lease.stopped) {
 					// Stopped before the agent saw the message: it goes back into the message box, pictures included.
 					user.remove();
-					this.backToBox([{ id: 0, text, attach, images }]);
+					this.backToBox([{ id: 0, text, attach, images, typed: item.typed }]);
 					return;
 				}
 				message = withImages(message, read, this.plugin.settings.maxToolResultChars);
@@ -1929,9 +1952,9 @@ export class AgentView extends ItemView {
 				lease.signal,
 				{ thorough: item.thorough, typed: item.typed },
 			);
-			if (lease.stopped && !taken()) {
+			if (lease.stopped && !inChat()) {
 				user.remove();
-				this.backToBox([{ id: 0, text, attach, images }]);
+				this.backToBox([{ id: 0, text, attach, images, typed: item.typed }]);
 				return;
 			}
 			if (!lease.stopped && (await this.plugin.countAnswer())) this.showSurvey();

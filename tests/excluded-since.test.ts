@@ -54,6 +54,32 @@ describe("what a chat holds of a folder that is excluded by now", () => {
 		for (const nothing of ["", "/", " // "]) expect(withoutExcluded(chat, [nothing], () => true)).toBe(chat);
 	});
 
+	it("nor is anything that only looks alike: a folder that ends in the same word, words with a stroke, a search for the word", () => {
+		const chat = [
+			user(`When do we leave?${attached("Meeting Notes/Monday.md", "At nine.")}`, { context: "The user currently has this note open: Meeting Notes/Monday.md" }),
+			says("", call("read_note", { path: "My templates/Letter.md" }), call("search_passages", { query: "notes" }), call("edit_note", { path: "Ideas/Plan.md", old_text: "Notes", new_text: "Notes/Old.md" })),
+			result("# My templates/Letter.md\n---\nDear all"),
+			result("1 passage, best first\n--- [1] Ideas/Plan.md (score 0.7)\nA better work/life balance, 2026-Notes/x.md and my Notes/y.md"),
+			result("Edited Ideas/Plan.md"),
+			user("What does [[Ideas/Plan]] say about work/life balance?" + attached("Ideas/Plan.md", "work/life balance: see [[Notes/Monday]]")),
+		];
+		expect(sent(chat, ["Notes", "Work", "templates", "/", "./"])).toEqual(chat);
+	});
+
+	it("is found by what the tool answered when the model called the note by its bare name", () => {
+		const chat = [says("", call("edit_note", { path: "Diary", old_text: "secret one", new_text: "secret two" }), call("edit_notes", { edits: [{ path: "[[Private/Diary]]", old_text: "secret" }] }), call("search_notes", { query: "rain" })), result("Edited Private/Diary.md (1 change)."), result("Done."), result("Private/Diary.md  (2 kB)")];
+		const out = sent(chat);
+		expect(JSON.stringify(out)).not.toMatch(/secret|Diary/);
+		expect(out[0].tool_calls!.map((c) => c.function.arguments)).toEqual([{}, {}, { query: "rain" }]);
+	});
+
+	it("only what was excluded since is looked for: a question carries what was excluded then", () => {
+		const chat = [user("One", { excluded: "Private\nold" }), result("# Private/Diary.md\nx"), user("Two", { excluded: "Old" }), result("# Private/Diary.md\nx"), user("Yes, continue", { nudge: true }), result("# Private/Diary.md\nx"), user("Three", { excluded: "private/\nOld" }), result("# Private/Diary.md\nx")];
+		const out = sent(chat, ["Private", "Old"]).map((m) => m.content === LEFT_OUT);
+		expect(out).toEqual([false, false, false, true, false, true, false, false]);
+		expect(sent(chat.slice(0, 2), ["Private", "Old"])[1]).toBe(chat[1]);
+	});
+
 	it("is not sent by the assistant with the next question; what a tool says in the turn itself is", async () => {
 		const config: AgentConfig = { model: "fake", numCtx: 32768, temperature: 0, keepAlive: "30m", maxIterations: 4, maxToolResultChars: 4000, autoApprove: false, autoContinue: true, extraSystemPrompt: "", citations: "off" };
 		const ollama = new FakeOllama([{ content: "It rained." }, { tool: "read_note", args: { path: "Private/Diary.md" } }, { content: "I cannot see it." }]);
@@ -67,5 +93,6 @@ describe("what a chat holds of a folder that is excluded by now", () => {
 		expect(JSON.stringify(ollama.requests.slice(1).map((r) => r.messages))).not.toContain("secret");
 		expect(ollama.requests.at(-1)!.messages.at(-1)!.content).toContain("Private/Diary");
 		expect(chat.messages[0].content).toContain("secret");
+		expect(chat.messages.filter((m) => m.role === "user").map((m) => m.excluded)).toEqual(["", "Private"]);
 	});
 });

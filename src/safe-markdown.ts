@@ -412,11 +412,14 @@ function defuseOnce(text: string, drawn: boolean, stepwise: boolean, found?: (at
 			let address = addressOf(text.slice(at, Math.min(at + FAR, to)), remote);
 			// (Words longer than any label, and then the address.)
 			if (!address && m[0] === "![" && targets[passed] < end && closing(part, 1, LONG) < 0) address = addressIn(text.slice(targets[passed], Math.min(end, targets[passed] + LONG)));
-			// (Nobody writes a tag like that. What is in the rest of it is not known, so all of it is.)
-			let unread = !address && m[0] === "<" && to > at + FAR && sources.some((i) => i > at + FAR - 100 && i < to);
-			if (unread) {
+			// (Nobody writes a tag like that by hand, but a drawing has them. What is not known of the rest of it is said to be so.)
+			let unread = false;
+			if (!address && m[0] === "<" && to > at + FAR && sources.some((i) => i > at + FAR - 100 && i < to)) {
 				const whole = parseTag(text.slice(at, to).replace("</", "<"));
-				unread = whole.cut || whole.length > FAR;
+				// (Closing tags lose their stroke above.)
+				const ends = at + whole.length + 1;
+				unread = !whole.ended && sources.some((i) => i > at + FAR - 100 && (whole.cut || i < ends));
+				if (whole.ended && whole.length > FAR) address = addressOf(text.slice(at, ends), remote);
 			}
 			if (!found(at, address, unread)) return text;
 		}

@@ -9,6 +9,7 @@ import { ALL_TOOLS, grepVault, searchNotes, searchPassages } from "../src/tools"
 import type { ToolContext } from "../src/types";
 import { WordIndex } from "../src/word-index";
 import { bare, FakeOllama, FakeVault, type Scripted } from "./fakes";
+import { stopwatch } from "./spent";
 
 /** "What price did we agree in [[Clients/B/]]?": the searches of that message look in that folder and nowhere else. */
 
@@ -163,6 +164,60 @@ describe("folders in a message", () => {
 		expect(of("What price did we agree in [[Clients/B/]]?")).toEqual({ folders: ["Clients/B"], missing: [] });
 		expect(of("Which notes did I move to [[Clients/B/]]?")).toEqual({ folders: ["Clients/B"], missing: [] });
 		expect(of("What is in [[Clents/]]?")).toEqual({ folders: [], missing: ["Clents"] });
+	});
+
+	it("where something lies that is to be changed or read are where to look, and one that is not there is told", () => {
+		const at = (text: string, folder: string) => askedFolders(text.replace(/F(?=,| and|$)/, folder), vault);
+		for (const text of [
+			"Add the tag #client to every note about the price in F",
+			"Add a tag to each note in F",
+			"Add a heading to every file in F",
+			"Put a date on every note in F",
+			"Add a tag to the note about Ana in F",
+			"Add tags to F",
+			"Add a tag to all the notes in F",
+			"Archive the notes in F",
+			"Create a summary of the calls in F",
+			"Summarize my notes about Ana in F and fix the typos there",
+			"In F, add a tag to every note",
+			"Rename the notes in F",
+			"Delete the empty notes in F",
+			"Delete the empty file in F",
+			"Fix the typos in the first draft in F",
+		]) {
+			expect(at(text, "[[Clients/B/]]"), text).toEqual({ folders: ["Clients/B"], missing: [] });
+			if (/(?:notes?|file) in F/.test(text)) expect(at(text, "[[Clents/B/]]"), text).toEqual({ folders: [], missing: ["Clents/B"] });
+		}
+	});
+
+	it("where something goes, said in many ways, limits nothing", () => {
+		for (const text of [
+			"Summarize my notes about Ana and save the results in F",
+			"Archive the finished projects in F",
+			"Put the meeting minutes in F",
+			"Put the notes about Ana in F",
+			"Create two notes about tomatoes in F",
+			"Create the folder F",
+			"Create a note for Dr. Miller in F",
+			"Create a note called \"Q1. Plan\" in F",
+			"In F, create a note about the call",
+			"Move the notes about Ana to the subfolder F",
+			"Move the notes about Ana to a new folder called F",
+			"Move [[Ideas/Client work]] in F",
+			"Turn my notes about Ana into a page in F",
+			"Add a page about Ana to F",
+		])
+			for (const folder of ["[[Clients/B/]]", "[[Clients/New/]]"]) expect(askedFolders(text.replace(/F(?=,|$)/, folder), vault), text).toEqual({ folders: [], missing: [] });
+	});
+
+	it("are read quickly from very long lines", () => {
+		const long = 50_000;
+		const spent = stopwatch();
+		for (const text of [`Add ${"a".repeat(long)} in [[a/]]`, `Add [[a/]]${" ".repeat(long)}[[b/]]`, `${"[".repeat(long)} [[a/]]`, `What is in ${" ".repeat(long)}x`, "add in [[a/]] ".repeat(3000)]) {
+			folderMentions(text, vault, true);
+			withoutFolders(text);
+		}
+		expect(spent()).toBeLessThan(3000);
 	});
 
 	it("attach nothing, not even a note with the folder's name beside it", async () => {

@@ -73,7 +73,9 @@ describe("which messages are about the open note", () => {
 		expect(withoutNoteNames("What is on ![[Plan.png]]?")).toBe("What is on ![[Plan.png]]?");
 		expect(namesOpenNote("this note-taking habit")).toBe(false);
 		for (const q of ["Which vim command reloads the current file?", "How do I close the current page in Safari?", "Is this page layout good for a poster?", "Why is this file server so slow?", "What is this page speed score?"]) expect(asksAboutOpenNote(q), q).toBe(false);
-		for (const q of ["What does the file I have open say?", "Who wrote this file?", "What does my current note say?"]) expect(asksAboutOpenNote(q), q).toBe(true);
+		for (const q of ["What does the file I have open say?", "Who wrote this file?", "What does my current note say?", "What does the current file say about the budget?", "Summarize the current page", "Summarize the open file", "What is on my open page?"]) expect(asksAboutOpenNote(q), q).toBe(true);
+		expect(looksLikeVaultQuestion("What does the current file say about the budget?", true)).toBe(false);
+		expect(withoutNoteNames("What does the current file say?")).toBe("What does the note say?");
 	});
 });
 
@@ -172,15 +174,17 @@ describe("a question with a linked note", () => {
 	});
 
 	it("goes to the whole assistant when the answer stands in other notes, or in the open one that was not attached", async () => {
-		for (const q of ["What does this note say about [[2026-12-20 Kickoff]]?", "What links to [[2026-12-20 Kickoff]]?", "Where is [[2026-12-20 Kickoff]] mentioned?", "What did I discuss with [[2026-12-20 Kickoff]]?", "Who mentions [[2026-12-20 Kickoff]]?"]) {
+		for (const q of ["What does this note say about [[2026-12-20 Kickoff]]?", "What links to [[2026-12-20 Kickoff]]?", "Where is [[2026-12-20 Kickoff]] mentioned?", "What did I discuss with [[2026-12-20 Kickoff]]?", "Who mentions [[2026-12-20 Kickoff]]?", "What did I tell [[2026-12-20 Kickoff]]?", "When did I last talk to [[2026-12-20 Kickoff]]?", "What contradicts [[2026-12-20 Kickoff]]?", "What do my other notes say about the topic of [[2026-12-20 Kickoff]]?"]) {
 			const { ollama, ask } = setup([{ content: "Done." }, { content: "Done." }]);
 			await ask(q);
 			expect(ollama.requests[0].tools, q).toHaveLength(ALL_TOOLS.length);
 		}
 		// What a note mentions stands in it.
-		const { ollama, ask } = setup([{ content: "A garden." }]);
-		await ask("What does [[2026-12-20 Kickoff]] mention about the budget?");
-		expect(ollama.requests[0].tools).toBeUndefined();
+		for (const q of ["What does [[2026-12-20 Kickoff]] mention about the budget?", "What is wrong with [[2026-12-20 Kickoff]]?"]) {
+			const { ollama, ask } = setup([{ content: "A garden." }]);
+			await ask(q);
+			expect(ollama.requests[0].tools, q).toBeUndefined();
+		}
 	});
 
 	it("is sent to the letter as before on a fast computer", async () => {

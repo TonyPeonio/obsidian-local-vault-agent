@@ -9,8 +9,8 @@ import { InstructionModal, ProcessDailyModal, TuneModal } from "../../src/prompt
 import { SetupRun, type SetupJobs } from "../../src/model-download";
 import type { SetupStep } from "../../src/setup";
 import type { ApprovalRequest, ChangeRecord } from "../../src/types";
-import { keyPressed } from "../../src/typing";
-import { change, control, settle, until } from "./app";
+import { keyPressed, pointerPressed, stillTyping } from "../../src/typing";
+import { change, control, settle, startPlugin, stopPlugin, until } from "./app";
 import { Modal, Notice } from "./obsidian";
 
 /** Each dialog on its own: what it shows, what every button and key answers, and that closing it answers "no". */
@@ -132,6 +132,50 @@ describe("the approval dialog", () => {
 		await settle(SEPARATE_ACTION_MS + 20);
 		(next as unknown as Modal).press("Enter");
 		expect(await next.result).toBe("approve");
+	});
+
+	it("a dialog with parts that opens then does not have its boxes ticked by the spaces of the sentence", async () => {
+		const note = document.createElement("textarea");
+		keyPressed({ key: "a", ctrlKey: false, metaKey: false, altKey: false, target: note });
+		const parts = { ...req, tool: "edit_note", before: "a\nb\nc\nd\ne\n", after: "A\nb\nc\nd\nE\n", onParts: () => undefined };
+		const m = open(new ApprovalModal(app, parts, "chat"));
+		expect(el(m).querySelectorAll("input[type=checkbox]").length).toBeGreaterThan(1);
+		expect(document.activeElement).toBe(el(m).querySelector(".lva-diff"));
+		pointerPressed();
+		m.close();
+		const next = open(new ApprovalModal(app, parts, "chat"));
+		expect(document.activeElement?.textContent).toBe(t("approve.approve"));
+		next.close();
+	});
+
+	it("what is typed is seen in every window, also in one that was open before, and the Enter that chooses a command as well", async () => {
+		const p = await startPlugin({ notes: { "Plan.md": "one\n" }, ready: false });
+		// (Stands for the window of a note that was moved into its own.)
+		const other = new EventTarget();
+		(p.app as unknown as { leaves: unknown[] }).leaves.push({ type: () => "markdown", view: { containerEl: { ownerDocument: { defaultView: other } } } });
+		await p.app.ready();
+		const press = (on: EventTarget, key: string, target?: HTMLElement) => {
+			const e = new KeyboardEvent("keydown", { key, bubbles: true });
+			if (target) Object.defineProperty(e, "target", { value: target });
+			on.dispatchEvent(e);
+		};
+		pointerPressed();
+		press(other, "a", document.createElement("textarea"));
+		expect(stillTyping()).toBe(true);
+		pointerPressed();
+		// The command palette: a listener of Obsidian on the window takes the key, and the list is gone.
+		const palette = document.body.appendChild(document.createElement("input"));
+		palette.value = "undo";
+		const taken = (e: Event) => e.stopPropagation();
+		window.addEventListener("keydown", taken, true);
+		press(palette, "o");
+		expect(stillTyping()).toBe(true);
+		press(palette, "Enter");
+		palette.remove();
+		expect(stillTyping()).toBe(false);
+		window.removeEventListener("keydown", taken, true);
+		(p.app as unknown as { leaves: unknown[] }).leaves.length = 0;
+		await stopPlugin();
 	});
 
 	it("the warning leads to the line it means, also to one that does not change", () => {

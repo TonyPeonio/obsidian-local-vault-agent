@@ -25,6 +25,8 @@ export interface ChatMessage {
 	tool_call_id?: string;
 	/** For role === "user": the date, open note and daily note when the message was sent; appended to the content for the model, not shown in the chat. */
 	context?: string;
+	/** For role === "user": the setting *Excluded folders* when the message was sent, one entry to a line (see excluded-since.ts); not sent to the model. */
+	excluded?: string;
 	/** For role === "user": a message the agent sent itself to keep the model going ("Yes, continue"); it does not start a new turn. */
 	nudge?: boolean;
 	/** For role === "tool": the agent's repeated-call cache key for this result (not sent to the model). */
