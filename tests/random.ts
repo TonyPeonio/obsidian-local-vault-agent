@@ -28,11 +28,16 @@ export class Random {
 	}
 }
 
+/** (Kept here, because a test can put a clock of its own in its place.) */
+const later = setImmediate;
+
 /** Runs `check` on `runs` made-up inputs; the error says which seed failed. */
 export async function each(runs: number, check: (r: Random) => unknown, only?: number): Promise<void> {
 	for (let seed = only ?? 1; seed <= (only ?? runs); seed++) {
 		try {
 			await check(new Random(seed));
+			// Vitest asks a test file now and then how far it is, and takes a minute without an answer for an error.
+			if (seed % 100 === 0) await new Promise((done) => later(done));
 		} catch (err) {
 			const e = err as Error;
 			e.message = `seed ${seed}: ${e.message}`;

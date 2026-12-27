@@ -13,8 +13,6 @@ import type { Expression, Part } from "./expression";
  */
 
 export interface SteadyFinder {
-	/** How many steps the expression has. With many of them nearly every sign of a line can make another set. */
-	steps: number;
 	/** Where in the line the first match starts, or -1. Of the line only the first `most` signs are matched. */
 	find(line: string, most: number): number;
 }
@@ -214,7 +212,7 @@ export function steadyFinder(expression: Expression): SteadyFinder | null {
 		}
 		return at;
 	};
-	return { steps: steps.length, find };
+	return { find };
 }
 
 interface Step {
@@ -288,12 +286,7 @@ class Writer {
 	}
 
 	private repeat(part: Part, min: number, max: number): void {
-		for (let n = 0; n < min && !this.full(); n++) {
-			const before = this.steps.length;
-			this.write(part);
-			// "(){9999999}"
-			if (this.steps.length === before) return;
-		}
+		for (let n = 0; n < min && !this.full(); n++) this.write(part);
 		const forks: Step[] = [];
 		for (let n = min; n < max && !this.full(); n++) {
 			forks.push(this.add("fork"));

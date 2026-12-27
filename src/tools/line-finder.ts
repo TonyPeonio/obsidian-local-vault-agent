@@ -8,31 +8,37 @@
  * place of a word follows the first one too. That takes one look along the line for each word, and says yes to
  * the same lines.
  *
- * For any other expression looks.ts counts beforehand how many looks at a sign RegExp can need at most: the places of
- * the line, times the lengths a repeat can have, times those of the next one, a gap ".{0,200}" being one of 200
- * lengths, and what is repeated in a group being repeated in each round of it. When that is little, and for
- * "budget.{0,200}agreed" it is on any line, RegExp has the line: nothing is quicker. When it is much, as for a padded
- * row of a table or an embedded picture, steady-finder.ts has it, which goes along it once. Both say the same, so what
- * is found does not depend on how fast the computer is.
+ * For any other expression there are two ways, and both find the same place:
+ * - RegExp. It gets a few places of the line at a time, so that it can be stopped between them. looks.ts counts
+ *   beforehand that those few cannot take long themselves.
+ * - steady-finder.ts, which goes along the line once and follows all ways at the same time.
+ * Which one is quicker depends on the expression and on the line: RegExp by a hundred times for two names near each
+ * other in a page of prose, and the other one by far more for a padded row of a table. So it is tried. Now and then both
+ * get the same line, and whichever was quicker has the next ones. Because both find the same, the clock decides only how
+ * long a search takes, and never what it finds.
  *
- * Only what nothing but RegExp knows, "\1" and a look behind, is left to it also when that can be much, and then of a
- * long line as much as it turns out to be quick with.
+ * What only RegExp knows, "\1" and a look behind, is left to it alone. When a line takes it too long it gets the first
+ * half of it, or the half of that, and so on. Only there the clock has a say in what is found.
  */
 
-import { neededWords, quantifierAt, readExpression, repeatedSigns } from "./expression";
-import { FEW_LOOKS, MOST_LOOKS, longestRow, looksFor, takerOf, type Taker } from "./looks";
+import { neededWords, quantifierAt, readExpression } from "./expression";
+import { isWide, looksFor } from "./looks";
 import { steadyFinder } from "./steady-finder";
 
 /** Except for words with gaps, never more than this much of one line is searched. */
 export const MAX_REGEX_LINE = 10_000;
-/** The steady finder is asked at once about an expression of so few steps, before the looks in the line are counted. With more, such as the 400 of ".{0,200}", it can need some milliseconds where RegExp needs none. */
-const FEW_STEPS = 60;
-/** Of a line that RegExp may be slow with, so much is tried first, and after it twice as much each time. */
-const FIRST_PART = 50;
-/** A part that is likely to take more milliseconds than this is not tried. */
-const SLOW_PART_MS = 200;
-/** A time below this says nothing about the next part: most of it is the clock's. */
-const SHORT_MS = 0.5;
+/** RegExp gets a line whole when that cannot take long. Else it gets so many places of it at a time, or fewer when there is much to do in each of them. */
+const PLACES = [64, 16, 4, 1];
+/** So many looks at a sign it takes in a millisecond, and hardly ever fewer than half of them. */
+export const LOOKS_IN_MS = 500_000;
+/** What it gets at a time takes no more than this share of the time that is left. Only a single place may take more. */
+const STEP = 1 / 4;
+/** So long RegExp may take for a line that can also be looked through without it. */
+const NOT_ALONE_MS = 20;
+/** And so long when it cannot. The first half of the line then has half the time, and so on. */
+const ALONE_MS = 100;
+/** But no part has less than this: a short one is finished in it even while the computer has other things to do. */
+const PART_MS = 10;
 
 export interface FoundInLine {
 	/** Where in the line the match starts, or -1. */
@@ -47,20 +53,17 @@ export type LineFinder = (line: string) => FoundInLine;
 export function lineFinder(pattern: string): LineFinder {
 	const words = wordsOf(pattern);
 	const shorter = withoutOpenEnds(pattern);
-	const re = new RegExp(shorter, "i");
-	// An expression is translated into what the processor understands when it is used for the second time. Until then it is ten times as slow.
-	re.exec("");
-	const match = (text: string) => re.exec(text)?.index ?? -1;
 	const expression = readExpression(shorter);
-	const looks = expression && looksFor(expression.whole);
+	const byRegExp = regExpInSteps(shorter);
+	/** For the first part of a line. What reaches the end of it is no match: neither the line ends there nor, perhaps, a word. */
+	const beforeEnd = regExpInSteps(`(?:${shorter})(?=[^])`);
 	const steady = expression && steadyFinder(expression);
 	const needed = expression ? neededWords(expression.whole).map((word) => new RegExp(word, "i")) : [];
-	const repeated = expression && !steady ? repeatedSigns(expression.whole).map(takerOf) : [];
-	/** With so many looks at most RegExp has the line. */
-	const enough = steady ? FEW_LOOKS : MOST_LOOKS;
-	/** It has any line up to this length. */
-	let quick = looks ? MAX_REGEX_LINE : 0;
-	while (looks && quick > 0 && looks.atLength(quick) > enough) quick = quick >> 1;
+	const walk = (text: string) => steady?.find(text, text.length) ?? -1;
+	const either = quickerOf((text) => {
+		const { at, seen } = byRegExp(text, NOT_ALONE_MS);
+		return at < 0 && seen < text.length ? walk(text) : at;
+	}, walk);
 	const toEnd = shorter.replace(/\\[^]/g, "").includes("$");
 	return (line) => {
 		if (words && !(words.takesLineEnd && LINE_END.test(line))) return { at: findWords(words, line), seen: line.length };
@@ -68,62 +71,129 @@ export function lineFinder(pattern: string): LineFinder {
 		const seen = text.length;
 		// In a search of many notes nearly every line lacks one of them.
 		if (needed.some((word) => !word.test(text))) return { at: -1, seen };
+		if (!steady) return firstPart(text, seen === line.length ? byRegExp : beforeEnd, beforeEnd);
 		// ("$" is not where a line is cut.)
-		const whole = seen === line.length || !toEnd;
-		if (whole && seen <= quick) return { at: match(text), seen };
-		if (whole && looks && !(steady && steady.steps <= FEW_STEPS) && looks.inLine(text) <= enough) return { at: match(text), seen };
-		if (steady) return { at: steady.find(line, seen), seen };
-		if (!looks || expression.other) return inParts(match, text, expression?.repeats ?? 0, repeated, needed);
-		// It has too many steps: "\w{1,3000}\s?\w+".
-		let part = text;
-		while (part && looks.inLine(part) > MOST_LOOKS) part = part.slice(0, part.length >> 1);
-		return { at: match(part), seen: part.length };
+		return { at: seen < line.length && toEnd ? steady.find(line, seen) : either(text), seen };
 	};
 }
 
-/** Tries as much of a line as RegExp is quick with, as the clock tells: its beginning, and then twice as much each time. */
-function inParts(match: (text: string) => number, text: string, repeats: number, repeated: Taker[], needed: RegExp[]): FoundInLine {
-	const firsts = needed.map((word) => text.search(word));
-	const timed = (part: string) => {
-		const started = performance.now();
-		const at = match(part);
-		return { at, ms: performance.now() - started };
-	};
-	let before = 0;
-	for (let seen = FIRST_PART; seen < text.length; ) {
-		const part = text.slice(0, seen);
-		const { at, ms } = timed(part);
-		const next = nextPart(text, part, repeated, firsts);
-		/** What a part took times what twice the length made of it the last time; for a part that is only a little longer, only a little more than it took. */
-		const nextIsSlow = (took: number) => took > SHORT_MS && took * Math.min(took / before, 2 ** (repeats + 1)) ** Math.log2(next.longer) > SLOW_PART_MS;
-		// (Twice, because the computer may have had something else to do the first time. But not when that would take long itself.)
-		if (nextIsSlow(ms) && (ms > SLOW_PART_MS || nextIsSlow(timed(part).ms))) return { at, seen };
-		before = ms;
-		seen = next.end;
-	}
-	return { at: match(text), seen: text.length };
+/** What is only made when it is needed. */
+function once<T>(make: () => T): () => T {
+	let made: { it: T } | undefined;
+	return () => (made ??= { it: make() }).it;
 }
+
+/** RegExp on a line for so many milliseconds. When they are not enough no match begins before the place up to which it has `seen` the line. */
+type InSteps = (text: string, ms: number) => FoundInLine;
+
+export function regExpInSteps(source: string): InSteps {
+	const looks = once(() => looksFor(readExpression(source)));
+	const made = (pattern: string, flags: string) =>
+		once(() => {
+			const re = new RegExp(pattern, flags);
+			// It is translated into what the processor understands when it is used for the second time. Until then it is ten times as slow.
+			re.test("");
+			return re;
+		});
+	const whole = made(source, "gi");
+	/** Where the first match begins that is not before this place. */
+	const firstFrom = (text: string, place: number) => {
+		whole().lastIndex = place;
+		return whole().exec(text)?.index ?? -1;
+	};
+	/** Each tells whether a match begins at `lastIndex` or at one of the next places, so many together. */
+	const near = PLACES.map((places) => made(`[^]{0,${places - 1}}?(?:${source})`, "iy"));
+	const compares = /\\[1-9k]/.test(source);
+	return (line, ms) => {
+		// "\1" takes fifty times as long in a line that is kept in two bytes a sign, and each line of a note is when there is one dash in the note. Put together anew it is not.
+		const text = compares && !isWide(line) ? line.split("").join("") : line;
+		const { length } = text;
+		const step = ms * LOOKS_IN_MS * STEP;
+		const most = looks().most(text, step / PLACES[0]);
+		if (most * (length + 1) <= step) return { at: firstFrom(text, 0), seen: length };
+		let each: Float64Array | null = null;
+		/** The looks from so many places together, this one and the next. */
+		const looksFrom = (place: number, places: number) => {
+			if (!each) return places * most;
+			let all = 0;
+			for (let at = place; at < place + places && at <= length; at++) all += each[at];
+			return all;
+		};
+		let left = ms;
+		let now = performance.now();
+		for (let place = 0; place <= length; ) {
+			const may = left * LOOKS_IN_MS;
+			// To count for each place takes a while itself, and is only needed when a single one could be too much.
+			if (most > may) each ??= looks().each(text);
+			const few = PLACES.findIndex((places) => looksFrom(place, places) <= may * STEP);
+			const k = few < 0 ? PLACES.length - 1 : few;
+			const needs = looksFrom(place, PLACES[k]);
+			// (A match can also begin behind the last sign. When there is no time for that place, not all of the line was seen.)
+			if (needs > may) return { at: -1, seen: Math.max(0, Math.min(place, length - 1)) };
+			const re = near[k]();
+			re.lastIndex = place;
+			if (re.test(text)) return { at: firstFrom(text, place), seen: length };
+			place += PLACES[k];
+			const before = now;
+			now = performance.now();
+			// (When it took much longer than so many looks can, the computer had something else to do.)
+			left -= Math.min(now - before, (2 * needs) / LOOKS_IN_MS);
+		}
+		return { at: -1, seen: length };
+	};
+}
+
+/** As much of a line as RegExp is quick with: all of it, or its first half, and so on. */
+function firstPart(text: string, byRegExp: InSteps, beforeEnd: InSteps): FoundInLine {
+	let most = 0;
+	for (let part = text, ms = ALONE_MS; ; part = part.slice(0, part.length >> 1), ms = Math.max(ms / 2, PART_MS)) {
+		const { at, seen } = (part === text ? byRegExp : beforeEnd)(part, ms);
+		if (at >= 0) return { at, seen: text.length };
+		most = Math.max(most, seen);
+		if (seen === part.length) return { at, seen: most };
+	}
+}
+
+type Find = (text: string) => number;
+
+/** Both have the same lines until they took so many milliseconds for them: a clock may be right only to a tenth of one. */
+const BOTH_MS = 1;
+/** Then the quicker one has the lines for so many times as long as that took. */
+const TIMES_ALONE = 10;
 
 /**
- * Where the part after this one ends, and how many times as long it is. A picture that begins behind a page of prose
- * takes a thousand times as long as the prose did, and nothing in the prose tells it. So also the longest row of a
- * sign that is repeated gets only twice as long, and what stands behind the first place of a word that is needed:
- * before that word RegExp may not have come to the slow part of the expression at all.
+ * Two ways to look for the same thing as one: whichever was quicker when both had the same lines. That is tried again
+ * all the time, because the next note can be a table and not prose, but it never takes more than a tenth of the time.
  */
-function nextPart(text: string, part: string, repeated: Taker[], firsts: number[]): { end: number; longer: number } {
-	const behind = firsts.map((first) => Math.max(FIRST_PART, part.length - first));
-	let end = Math.min(text.length, part.length * 2, ...firsts.map((first, k) => first + (first < part.length ? behind[k] * 2 : FIRST_PART)));
-	const rows = repeated.map((takes) => longestRow(part, takes));
-	repeated.forEach((takes, k) => {
-		const most = Math.max(rows[k], FIRST_PART) * 2;
-		for (let i = part.length - rows[k], row = 0; i < end; i++) {
-			row = takes(text.charCodeAt(i)) ? row + 1 : 0;
-			if (row === most) end = i + 1;
+export function quickerOf(one: Find, other: Find): Find {
+	let [quicker, slower] = [one, other];
+	let isFirst = true;
+	/** How long each took for the lines that both had. */
+	let [took, slowerTook] = [0, 0];
+	/** For so many milliseconds of its work the quicker one still has the lines alone. */
+	let alone = 0;
+	return (text) => {
+		const started = performance.now();
+		const at = quicker(text);
+		const done = performance.now();
+		if (alone > 0) {
+			alone -= done - started;
+			return at;
 		}
-	});
-	const next = text.slice(0, end);
-	const longer = [...repeated.map((takes, k) => longestRow(next, takes) / Math.max(1, rows[k])), ...firsts.map((first, k) => (end - first) / behind[k])];
-	return { end, longer: Math.min(2, Math.max(end / part.length, ...longer)) };
+		slower(text);
+		// The first line says nothing: most of its time went into getting ready.
+		if (isFirst) {
+			isFirst = false;
+			return at;
+		}
+		took += done - started;
+		slowerTook += performance.now() - done;
+		if (took + slowerTook < BOTH_MS) return at;
+		alone = (took + slowerTook) * TIMES_ALONE;
+		if (slowerTook < took) [quicker, slower] = [slower, quicker];
+		took = slowerTook = 0;
+		return at;
+	};
 }
 
 /**
