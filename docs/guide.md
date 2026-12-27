@@ -781,12 +781,18 @@ search goes by words, it is found like any other (while more than a hundred chan
 indexed, they are searched only when nothing else matches). When a search goes by meaning (`/find`
 with a close match, the search before the first reply, the agent's searches), it is shown beside the
 others only if one of its passages has every word of the question, or a word that no indexed note
-has, or more words of the question than any indexed passage found, and at least two. Words like
-*can* and *you* do not count for the last two. A note that cannot be read is not found by its words
-either. It is not tried again with each search, but when it changes, when Obsidian starts and with
-*Update*; without an index, a minute later at the earliest. While the index holds your vault, a search
-does not wait for a changed note that comes slowly (out of a cloud): it goes on after a moment, and
-later searches find the note once it is there.
+has, or more words of the question than any indexed passage found, and at least two, or when it is of a day
+the question names. Words like *can* and *you* do not count for the second and the third. Such passages take at
+most half of the places (rounded up). A few words in common can be a coincidence, so one that has not
+every word of the question stands behind the passage that matches best.
+
+A note that cannot be read is not found by its words either. It is not tried again with each search, but
+when it changes, when Obsidian starts, with *Update*, and when you open it with *Related notes* beside
+it. A search also has it tried again when the last try was five minutes ago or more, and goes on after a
+moment if that takes longer; once the note can be read, the searches after that find it, and it is indexed.
+Without an index it is tried again a minute later at the earliest. While the index holds your vault, a
+search does not wait for a changed note that comes slowly (out of a cloud) either: it goes on after a
+moment, and later searches find the note once it is there.
 
 **The search index on each device.** While it is used, the whole index is in memory: tens to
 hundreds of megabytes, depending on your vault. *Settings → Use the search index on this device* is

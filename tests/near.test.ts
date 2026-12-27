@@ -35,6 +35,40 @@ describe("the closest notes by words", () => {
 		expect(await words.near("Projects/Chess Robot.md", 10, (p) => p === "Projects/Power.md")).toEqual([]);
 	});
 
+	it("are found for a note that could not be read before: whoever has it open can read it", async () => {
+		const path = "Projects/Power.md";
+		const vault = new FakeVault(NOTES);
+		const read = vault.read.bind(vault);
+		let held = true;
+		const reads: string[] = [];
+		vault.read = async (p: string) => {
+			reads.push(p);
+			if (held && p === path) throw new Error("EBUSY: resource busy or locked");
+			return read(p);
+		};
+		const shouldIndex = (p: string) => !p.startsWith("Private/");
+		const list = async (words: WordIndex, of = path) => (await words.near(of, 10))?.map((n) => n.path);
+		const words = new WordIndex(vault, { shouldIndex });
+		// Held still, that is said, and not that no note has anything in common with it.
+		await expect(words.near(path, 10)).rejects.toThrow("EBUSY");
+		held = false;
+		// (No search tries it for a minute.)
+		expect(await words.search("brownouts happened", 5)).toHaveLength(1);
+		expect(await list(words)).toEqual(["Projects/Chess Robot.md"]);
+		// What the search index could not read: it is told, once, and the others are left alone.
+		const told: string[] = [];
+		const beside = new WordIndex(vault, { shouldIndex, cannotBeRead: (n) => n.path === path || n.path === "Ideas/Lamp.md", canBeRead: (p) => void told.push(p) });
+		reads.length = 0;
+		expect(await list(beside)).toEqual(["Projects/Chess Robot.md"]);
+		expect(await list(beside)).toEqual(["Projects/Chess Robot.md"]);
+		expect(await list(beside, "Projects/Chess Robot.md")).toEqual([path]);
+		expect(await list(beside, "Private/Diary.md")).toBeUndefined();
+		expect(told).toEqual([path]);
+		expect(reads.filter((p) => p === path)).toHaveLength(1);
+		expect(reads).not.toContain("Ideas/Lamp.md");
+		expect(reads).not.toContain("Private/Diary.md");
+	});
+
 	it("do not count what every note has, in whatever language", async () => {
 		const near = await byWords({
 			"Wien.md": "Der Zug nach Wien ist immer voll und der Kaffee ist teuer.",

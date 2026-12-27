@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { SemanticIndex, UNREAD_CHECK_NOTES, type IndexData } from "../src/index";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { HELD_MS, SemanticIndex, UNREAD_CHECK_NOTES, type IndexData } from "../src/index";
 import LocalVaultAgentPlugin from "../src/main";
 import { OllamaError, type OllamaClient } from "../src/ollama";
 import { LexicalIndex, weakMatch } from "../src/retrieval";
@@ -18,7 +18,7 @@ const REFUSED = "Aside/Odd.md";
 const notes = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`N/${String(i).padStart(3, "0")}.md`, `# Topic ${i}\n\nThe gantry report on subject${i} was filed.`]));
 
 /** The plugin's own searches over a vault with an index whose server refuses each text with "zeppelin". */
-async function plugin(over: { count?: number; more?: Record<string, string>; dims?: number; held?: string[]; refuses?: string } = {}) {
+async function plugin(over: { count?: number; more?: Record<string, string>; dims?: number; held?: string[]; refuses?: string; model?: string; now?: Date } = {}) {
 	const all = new FakeVault({ ...notes(over.count ?? 100), [REFUSED]: "# Hangar\n\nThe zeppelin hangar was sold in spring.", ...over.more });
 	const state = {
 		excluded: "-",
@@ -28,6 +28,8 @@ async function plugin(over: { count?: number; more?: Record<string, string>; dim
 		slow: null as ((path: string) => Promise<void> | undefined) | null,
 	};
 	const refuses = over.refuses ?? "zeppelin";
+	const model = over.model ?? "nomic-embed-text";
+	const now = over.now && (() => over.now!);
 	const shown = (p: string) => p.endsWith(".md") && !p.startsWith(state.excluded);
 	const reads: string[] = [];
 	const vault = Object.assign(Object.create(all) as FakeVault, {
@@ -45,16 +47,16 @@ async function plugin(over: { count?: number; more?: Record<string, string>; dim
 	const client = {
 		embed: async (model: string, inputs: string[]) => {
 			if (state.down) throw new OllamaError("Cannot reach http://localhost:11434");
-			if (inputs.some((x) => x.startsWith("search_document") && x.includes(refuses))) throw new OllamaError("unsupported value: NaN", 500);
+			if (inputs.some((x) => x.includes("\n") && x.includes(refuses))) throw new OllamaError("unsupported value: NaN", 500);
 			return ollama.embed(model, inputs);
 		},
 	} as unknown as OllamaClient;
 	const disk: Disk = { data: null };
-	const make = () => new SemanticIndex(client, vault, { load: async () => (disk.data === null ? null : (JSON.parse(disk.data) as IndexData)), save: async (d) => void (disk.data = JSON.stringify(d)) }, { getModel: () => "nomic-embed-text", isEnabled: () => true, shouldIndex: shown });
+	const make = () => new SemanticIndex(client, vault, { load: async () => (disk.data === null ? null : (JSON.parse(disk.data) as IndexData)), save: async (d) => void (disk.data = JSON.stringify(d)) }, { getModel: () => model, isEnabled: () => true, shouldIndex: shown, now });
 	const index = make();
 	await index.syncAll();
-	const words = new WordIndex(vault, { shouldIndex: shown });
-	const p = bare(LocalVaultAgentPlugin, { index, vault, words, settings: { embeddingModel: "nomic-embed-text" }, app: { metadataCache: { getCache: () => null } } });
+	const words: WordIndex = new WordIndex(vault, { shouldIndex: shown, now, cannotBeRead: (note) => s.index.couldNotRead(note), canBeRead: (path) => s.index.readAgain(path), before: () => s.index.tryHeld() });
+	const p = bare(LocalVaultAgentPlugin, { index, vault, words, settings: { embeddingModel: model }, app: { metadataCache: { getCache: () => null } } });
 	reads.length = 0;
 	const s = {
 		all,
@@ -79,6 +81,8 @@ interface Disk {
 	data: string | null;
 }
 
+afterEach(() => void vi.restoreAllMocks());
+
 describe("a note the server refused", () => {
 	it("is found by its words: by /find, by the search before the first reply and by the model's own", async () => {
 		const s = await plugin();
@@ -86,7 +90,9 @@ describe("a note the server refused", () => {
 		expect(s.index.whole).toBe(true);
 		expect((await s.paths("zeppelin hangar", { closeOnly: true }))[0]).toBe(REFUSED);
 		expect((await s.paths("zeppelin hangar", { closeOnly: true, wordsOnly: true }))[0]).toBe(REFUSED);
-		expect((await s.paths("What did I decide about the zeppelin?", { limit: 4 }))[0]).toBe(REFUSED);
+		// (Behind the passage that matches best, if one does: in so few dimensions much is alike.)
+		expect((await s.paths("What did I decide about the zeppelin?", { limit: 4 })).indexOf(REFUSED)).toBe(1);
+		expect((await (await plugin({ dims: 256 })).paths("What did I decide about the zeppelin?", { limit: 4 }))[0]).toBe(REFUSED);
 		expect((await s.p.hybridSearch("zeppelin hangar", 8))[0]).toMatchObject({ path: REFUSED, heading: "Hangar" });
 		// By its name.
 		expect((await s.p.hybridSearch("Odd", 8))[0].path).toBe(REFUSED);
@@ -185,6 +191,51 @@ describe("a note the server refused", () => {
 			["Explain it again.", "Explain the gantry report"],
 		])
 			expect(await found(note, query), query).toBe(false);
+	});
+
+	it("with a word or two of the question stands behind the passage that matches best, and with all of them before it", async () => {
+		const query = "The gantry report on the topic was filed by a zeppelin?";
+		const s = await plugin({ dims: 256 });
+		for (const limit of [4, 3, 2]) {
+			const paths = await s.paths(query, { limit });
+			expect(paths, String(limit)).toHaveLength(limit);
+			expect(paths.indexOf(REFUSED), String(limit)).toBe(1);
+			// (/find, whose passages match well here, and the notes for the model's own search.)
+			expect(await s.paths(query, { limit, closeOnly: true })).toEqual(paths);
+			expect((await s.p.hybridSearch(query, limit)).map((h) => h.path).indexOf(REFUSED)).toBe(1);
+		}
+		expect((await s.paths(query, { limit: 1 }))[0]).toMatch(/^N\//);
+		// Of a model whose scores were not measured nobody knows whether a passage matches well.
+		const other = await plugin({ dims: 256, model: "some-model" });
+		expect(other.index.status().leftOut).toHaveLength(1);
+		expect((await other.paths("What did I decide about the zeppelin?", { limit: 4 })).indexOf(REFUSED)).toBe(1);
+		expect((await other.paths("zeppelin hangar", { limit: 4 }))[0]).toBe(REFUSED);
+	});
+
+	it("that has small words or a number by chance does not stand before the note that was asked for", async () => {
+		const others = { "Akku.md": "# Akku\n\nAkku im März gekauft, liegt im Keller.", "Wifi.md": "# Wifi\n\nThe wifi router stands in the hall.", "Passport.md": "# Passport\n\nThe passport lies in the blue box." };
+		for (const [note, query, first] of [
+			["Ich habe heute mit dem Arzt gesprochen, und wann ich den sehe, habe ich noch nicht.", "Wann habe ich den Akku gekauft?", "Akku.md"],
+			["They say we got one new boss, let us see.", "Have I got anything on the wifi router?", "Wifi.md"],
+			["A long day. Is the car where it was?", "Where is my passport?", "Passport.md"],
+		]) {
+			const s = await plugin({ count: 40, more: { ...others, [REFUSED]: `${note} zeppelin` }, dims: 256, model: "some-model" });
+			expect(s.index.status().leftOut).toHaveLength(1);
+			expect((await s.paths(query, { limit: 4 }))[0], query).toBe(first);
+			expect((await s.p.hybridSearch(query, 8))[0].path, query).toBe(first);
+		}
+	});
+
+	it("is found for the day it is of, and with a number out of a date does not stand before the notes of that day", async () => {
+		const day = (n: number) => `2026-09-${String(n).padStart(2, "0")}`;
+		const daily = Object.fromEntries(Array.from({ length: 28 }, (_, i) => [`Daily/${day(i + 1)}.md`, `# ${day(i + 1)}\n\n## Done\n\nWorked on the gantry, part${i}.\n\n## Next\n\nOrder screws.`]));
+		const ask = async (note: string, query: string, path = REFUSED) => {
+			const s = await plugin({ count: 0, more: { ...daily, [REFUSED]: "Nothing.", [path]: `${note} zeppelin` }, dims: 256, now: new Date(2026, 8, 30) });
+			expect(s.index.status().leftOut?.map((n) => n.path)).toEqual([path]);
+			return s.paths(query, { limit: 4 });
+		};
+		for (const query of ["What did I get done on September 23?", "What did I do on 9/23?", "What did I do last Wednesday?"]) expect((await ask("| rod | 23 | 4.00 |\n\nAs of last Wednesday.", query))[0], query).toBe(`Daily/${day(23)}.md`);
+		for (const query of ["What did I do on 2026-09-29?", "What did I get done on September 29?", "What did I do yesterday?"]) expect((await ask("The crane was painted.", query, `Daily/${day(29)}.md`)).indexOf(`Daily/${day(29)}.md`), query).toBeLessThan(2);
 	});
 
 	it("is searched within the folders asked for, and not at all once its own is excluded", async () => {
@@ -303,6 +354,52 @@ describe("a note that cannot be read", () => {
 			// The index has tried each of them.
 			expect(cloud(s), when).toEqual(HELD.slice(1));
 		}
+	});
+
+	/** A search some minutes after the last try, in an index that holds the vault but for these, and in one that lacks too many. */
+	const LATER = [200, 20];
+
+	it.each(LATER)("(beside %i others) is tried again some minutes later, by a search: there again, it is found and indexed", async (count) => {
+		const clock = vi.spyOn(performance, "now").mockReturnValue(1000);
+		const s = await plugin({ count, more: held, held: HELD });
+		expect(s.index.whole).toBe(count === 200);
+		const marmots = async () => (await s.paths("marmots", { wordsOnly: true })).sort();
+		s.state.held = [HELD[4]];
+		clock.mockReturnValue(1000 + HELD_MS - 1);
+		expect(await marmots()).toEqual([]);
+		expect(cloud(s)).toEqual([]);
+		clock.mockReturnValue(1000 + HELD_MS);
+		expect(await marmots()).toEqual(HELD.slice(0, 4));
+		await expect.poll(() => s.index.status().leftOut?.map((n) => n.path).sort(), { timeout: 5000 }).toEqual([REFUSED, HELD[4]]);
+		// The one that is still held was tried once, and is not again for some minutes.
+		expect(await marmots()).toEqual(HELD.slice(0, 4));
+		expect(s.reads.filter((p) => p === HELD[4])).toHaveLength(1);
+		// Excluded or deleted meanwhile, it is not touched.
+		s.state.excluded = "Cloud/";
+		clock.mockReturnValue(1000 + 2 * HELD_MS);
+		s.reads.length = 0;
+		expect(await marmots()).toEqual([]);
+		expect(cloud(s)).toEqual([]);
+	});
+
+	it.each(LATER)("(beside %i others) and that comes slowly then holds up one search for a moment, and the others not at all", async (count) => {
+		const clock = vi.spyOn(performance, "now").mockReturnValue(1000);
+		const s = await plugin({ count, more: held, held: HELD });
+		const marmots = async () => (await s.paths("marmots", { wordsOnly: true })).sort();
+		// (What goes by the words of the whole vault has read the others.)
+		await marmots();
+		const go: (() => void)[] = [];
+		s.state.slow = (p) => (p.startsWith("Cloud/") ? new Promise((resolve) => void go.push(resolve)) : undefined);
+		s.state.held = [];
+		clock.mockReturnValue(1000 + HELD_MS);
+		const waits = vi.spyOn(window, "setTimeout");
+		for (let i = 0; i < 3; i++) expect(await marmots()).toEqual([]);
+		// Not all of them are asked for at once.
+		expect(cloud(s)).toEqual([HELD[0]]);
+		expect(waits.mock.calls.filter(([, ms]) => ms === 100)).toHaveLength(1);
+		s.state.slow = null;
+		go.forEach((x) => x());
+		await expect.poll(marmots).toEqual(HELD);
 	});
 
 	it("which no comparison came to, because the server went away, is tried by one search", async () => {
@@ -464,8 +561,17 @@ describe("where such passages stand", () => {
 
 	it("among passages ranked by meaning: after those with every word, on at most half of the places", () => {
 		const found = [p("a", 2), { ...p("b", 0), words: undefined }, p("c", 2), p("d", 1)];
-		expect(names(amongMeaning(found, [p("x", 1), p("y", 2), p("z", 2)], 4))).toEqual(["a", "x", "y", "b"]);
-		expect(names(amongMeaning([p("a", 2)], [p("x", 2)], 4))).toEqual(["a", "x"]);
-		expect(amongMeaning(found, [], 4)).toBe(found);
+		const among = (list: Passage[], unread: Passage[], limit: number, close = true) => names(amongMeaning(list, unread, limit, close));
+		expect(among(found, [p("x", 2), p("y", 2), p("z", 2)], 4)).toEqual(["a", "x", "y", "b"]);
+		expect(among([p("a", 2)], [p("x", 2)], 4)).toEqual(["a", "x"]);
+		expect(amongMeaning(found, [], 4, true)).toBe(found);
+		// Those with some of the words: from the second place on, or the first when nothing is close.
+		const some = [p("m", 1), p("n", 1), p("o", 1)];
+		expect(among(found, some, 4)).toEqual(["a", "m", "n", "b"]);
+		expect(among(found.slice(1), some, 4)).toEqual(["b", "m", "n", "c"]);
+		expect(among(found.slice(1), some, 4, false)).toEqual(["m", "n", "b", "c"]);
+		expect(among(found.slice(1), [some[0], p("x", 2)], 4)).toEqual(["x", "b", "m", "c"]);
+		expect(among(found.slice(1), some, 1)).toEqual(["b"]);
+		expect(among([], some, 4)).toEqual(["m", "n"]);
 	});
 });

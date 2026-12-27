@@ -26,6 +26,10 @@ export interface WordIndexOptions {
 	patienceMs?: number;
 	/** What somebody else knows not to be readable, and tries again when there is a reason to: no search does. */
 	cannotBeRead?: (note: Version) => boolean;
+	/** Told of a note for which `cannotBeRead` said yes, and which could be read here all the same (`near`). */
+	canBeRead?: (path: string) => void;
+	/** Waited for before the vault is compared: that other one may try such notes once more. */
+	before?: () => Promise<void>;
 }
 
 /**
@@ -89,6 +93,12 @@ export class WordIndex {
 		return !!before && before.mtime === note.mtime && before.size === note.size && performance.now() - before.at < (this.opts.retryMs ?? RETRY_MS);
 	}
 
+	/** The notes that could not be read when that was last tried, so long ago or longer. */
+	heldFor(ms: number): Version[] {
+		const since = performance.now() - ms;
+		return Array.from(this.unreadable).flatMap(([path, { mtime, size, at }]) => (at <= since ? [{ path, mtime, size }] : []));
+	}
+
 	/**
 	 * The text of a note; null when it cannot be read, also when that is known from before. Undefined when it
 	 * has not come within `patienceMs`: no search tries it beside this one, and it is held once it has come.
@@ -150,6 +160,7 @@ export class WordIndex {
 
 	/** One pass over the vault's list of notes: reads the new and the changed, drops the gone and the excluded. */
 	private async compare(): Promise<void> {
+		if (this.opts.before) await this.opts.before();
 		const live = new Set<string>();
 		const breathe = breather();
 		let { patienceMs } = this.opts;
@@ -187,9 +198,25 @@ export class WordIndex {
 		});
 	}
 
-	/** The notes with the most telling words in common with this one, best first, each with the section that has most of them; null when the note is not to be read. */
+	/**
+	 * Reads the note somebody has on the screen. Obsidian could, so it is there, whatever is known from before: the sync that
+	 * held it has let go of it, or opening it brought it out of the cloud. Throws when it cannot be read all the same.
+	 */
+	private async readOpen(path: string): Promise<void> {
+		const note = this.opts.shouldIndex(path) ? this.vault.listNotes().find((n) => n.path === path) : undefined;
+		if (!note) return;
+		this.hold(note, await this.vault.read(path));
+		this.unreadable.delete(path);
+		if (this.opts.cannotBeRead?.(note)) this.opts.canBeRead?.(path);
+	}
+
+	/**
+	 * The notes with the most telling words in common with this one, best first, each with the section that has most of them;
+	 * null when the note is not to be read. It is one that somebody has open (`readOpen`).
+	 */
 	async near(path: string, limit: number, skip?: (path: string) => boolean): Promise<NearNote[] | null> {
 		await this.sync();
+		if (!this.files.has(path)) await this.readOpen(path);
 		const own = this.files.get(path);
 		if (!own || !this.opts.shouldIndex(path)) return null;
 		const words = new Map<string, number>();
