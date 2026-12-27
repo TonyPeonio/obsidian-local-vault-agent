@@ -13,13 +13,13 @@ export type Part =
 	| { is: "row"; parts: Part[] }
 	| { is: "choice"; parts: Part[] }
 	| { is: "repeat"; part: Part; min: number; max: number }
-	/** What only RegExp knows: "\1", or a look behind and what is in it. */
+	/** What has to stand before it, or must not: a look behind. Only RegExp knows this and the next one. */
+	| { is: "before"; part: Part }
+	/** "\1", with the group it repeats when that is known, and what else there is. */
 	| { is: "other"; part?: Part };
 
 export interface Expression {
 	whole: Part;
-	/** How many repeats without an upper limit, or of ten times and more, a match goes through: "(\w+ ){2}" has two, because the group is taken twice. */
-	repeats: number;
 	/** Whether something in it is known to RegExp only. */
 	other: boolean;
 }
@@ -28,7 +28,7 @@ export interface Expression {
 export function readExpression(pattern: string): Expression | null {
 	const reader = new Reader(pattern);
 	const whole = reader.choice();
-	return reader.done() ? { whole, repeats: reader.repeats, other: reader.other } : null;
+	return reader.done() ? { whole, other: reader.other } : null;
 }
 
 /** Whether a sign is one letter, and no class of them. */
@@ -46,21 +46,15 @@ export function neededWords(whole: Part): string[] {
 	return (whole.is === "row" ? whole.parts : [whole]).flatMap((part) => wordIn(part) ?? []);
 }
 
-/** So many times is as good as any number. */
-const MANY_TIMES = 10;
-
-/** The signs that are repeated ten times and more, or as often as there are. */
-export function repeatedSigns(part: Part): string[] {
-	if (part.is === "row" || part.is === "choice") return part.parts.flatMap(repeatedSigns);
-	if (part.is === "repeat" && part.max >= MANY_TIMES && part.part.is === "word") return part.part.signs;
-	return "part" in part && part.part ? repeatedSigns(part.part) : [];
-}
-
 /** Reads an expression from left to right. */
 class Reader {
 	private i = 0;
 	private lost = false;
-	repeats = 0;
+	/** The groups by their numbers and names. For a name that two groups have there is none: "\k<name>" can be either. */
+	private groups = new Map<string, Part | undefined>();
+	private opened = 0;
+	/** The letters of all groups like "(?s:" around this place. */
+	private flags = "";
 	other = false;
 
 	constructor(private pattern: string) {}
@@ -82,8 +76,7 @@ class Reader {
 	private row(): Part {
 		const parts: Part[] = [];
 		while (!this.lost && this.i < this.pattern.length && !"|)".includes(this.pattern[this.i])) {
-			const before = this.repeats;
-			const part = this.repeated(this.one(), before);
+			const part = this.repeated(this.one());
 			const last = parts[parts.length - 1];
 			if (part.is === "word" && last?.is === "word") last.signs.push(...part.signs);
 			else parts.push(part);
@@ -96,43 +89,60 @@ class Reader {
 		const place = /^(?:\^|\$|\\b|\\B)/.exec(rest)?.[0];
 		if (place) {
 			this.i += place.length;
+			// In "(?m:" that can be in the middle of the line too. (A look ahead for nothing is always fulfilled.)
+			if (this.flags.includes("m") && place.length === 1) return { is: "ahead", part: { is: "row", parts: [] }, wanted: true };
 			return { is: "place", which: place };
 		}
-		const opening = /^\((?:\?(?:[:=!]|<[=!]|<[^>]*>)|(?!\?))/.exec(rest)?.[0];
+		const opening = /^\((?:\?(?:[a-z-]*:|[=!]|<[=!]|<[^>]*>)|(?!\?))/.exec(rest)?.[0];
 		if (opening) {
 			this.i += opening.length;
+			const flags = this.flags;
+			this.flags += /^\(\?([a-z-]+):$/.exec(opening)?.[1] ?? "";
+			// Upper and lower case are the same in all of it, so "(?i:" is no more than "(?:". The others are left to RegExp.
+			if (/[^i]/.test(this.flags)) this.other = true;
+			const name = /^\(\?<([^=!>]+)>$/.exec(opening)?.[1];
+			const number = name || opening === "(" ? ++this.opened : 0;
 			const part = this.choice();
+			this.flags = flags;
 			if (this.pattern[this.i++] !== ")") this.lost = true;
-			if (/<[=!]$/.test(opening)) return this.unknown(part);
+			if (number) this.groups.set(String(number), part);
+			if (name) this.groups.set(name, this.groups.has(name) ? undefined : part);
+			if (/<[=!]$/.test(opening)) {
+				this.other = true;
+				return { is: "before", part };
+			}
 			return /[=!]$/.test(opening) ? { is: "ahead", part, wanted: opening.endsWith("=") } : part;
 		}
 		const sign = /^(?:\\(?:[wWdDsStrnfv]|x[\da-fA-F]{2}|u[\da-fA-F]{4}|[^a-zA-Z0-9])|\[\^?(?:\\[^]|[^\]\\])*\]|[^\\[()*+?])/.exec(rest)?.[0];
 		if (sign) {
 			this.i += sign.length;
-			return { is: "word", signs: [sign] };
+			return { is: "word", signs: [sign === "." && this.flags.includes("s") ? "[^]" : sign] };
 		}
-		const other = /^\\(?:\d+|c[a-zA-Z]|k<[^>]*>|[^])/.exec(rest)?.[0];
-		if (other) this.i += other.length;
+		const other = /^\\(?:(\d+)|c[a-zA-Z]|k<([^>]*)>|[^])/.exec(rest);
+		if (other) this.i += other[0].length;
 		else this.lost = true;
-		return this.unknown();
-	}
-
-	private unknown(part?: Part): Part {
 		this.other = true;
-		return { is: "other", part };
+		return { is: "other", part: this.groups.get(other?.[1] ?? other?.[2] ?? "") };
 	}
 
-	/** The part with the "*", "{2,}" and so on that follow it. There were `before` repeats before it. */
-	private repeated(part: Part, before: number): Part {
+	/** The part with the "*", "{2,}" and so on that follow it. */
+	private repeated(part: Part): Part {
 		const times = quantifierAt(this.pattern, this.i);
 		if (!times) return part;
 		this.i += times.length;
 		// How much is taken first makes no difference to whether there is a match, or to where it starts.
 		if (this.pattern[this.i] === "?") this.i++;
-		// What is repeated in a group is repeated in each round of it.
-		this.repeats = before + (this.repeats - before) * Math.max(1, Math.min(times.max, MANY_TIMES)) + (times.max >= MANY_TIMES ? 1 : 0);
-		return { is: "repeat", part, min: times.min, max: times.max };
+		// "(){999999999}": nothing is not more when it is there many times.
+		const most = takesNothing(part) ? 1 : Infinity;
+		return { is: "repeat", part, min: Math.min(times.min, most), max: Math.min(times.max, most) };
 	}
+}
+
+/** Whether a part never takes a sign of the line. */
+function takesNothing(part: Part): boolean {
+	if (part.is === "word" || part.is === "other") return false;
+	if (part.is === "row" || part.is === "choice") return part.parts.every(takesNothing);
+	return part.is !== "repeat" || part.max === 0 || takesNothing(part.part);
 }
 
 /** The quantifier at `i` (`*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}`): its length in the pattern and how many rounds it allows. */

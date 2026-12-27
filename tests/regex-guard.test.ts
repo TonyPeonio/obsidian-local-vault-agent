@@ -137,10 +137,10 @@ describe("grep_vault time budget", () => {
 		return vault;
 	}
 	it("stops a slow expression between notes and says the result is partial", async () => {
-		// Every look at the clock is a second later: each note "takes" one second of matching.
+		// Every look at the clock is a second later: each note "takes" one second of matching. (Words with a gap are looked for without a look at the clock.)
 		let clock = 0;
 		vi.spyOn(performance, "now").mockImplementation(() => (clock += 1000));
-		const out = await grepVault.execute({ pattern: "needle \\d+", regex: true }, makeCtx(manyNotes(100)));
+		const out = await grepVault.execute({ pattern: "needle.*\\d+", regex: true }, makeCtx(manyNotes(100)));
 		const searched = REGEX_BUDGET_MS / 1000 + 1;
 		expect(out).toBe(
 			`(This pattern is slow: the search was stopped after 3 s with ${searched} of 100 notes searched, so the result is incomplete. Narrow with folder or use a simpler pattern.)\n` +
@@ -162,7 +162,7 @@ describe("grep_vault time budget", () => {
 		let clock = 0;
 		vi.spyOn(performance, "now").mockImplementation(() => (clock += 2000));
 		const vault = new FakeVault({ "Big.md": Array.from({ length: 1000 }, (_, i) => `line ${i}`).join("\n") });
-		const out = await findInNote.execute({ path: "Big", pattern: "line \\d+", regex: true, limit: 2 }, makeCtx(vault));
+		const out = await findInNote.execute({ path: "Big", pattern: "line.*\\d+", regex: true, limit: 2 }, makeCtx(vault));
 		// The clock is looked at every 200 lines; the second look is past the budget.
 		expect(out).toMatch(/^\(This pattern is slow: the search was stopped after 3 s at line 399 of 1000, so the result is incomplete\. Use a simpler pattern\.\)\n399 matches in Big\.md/);
 	});
