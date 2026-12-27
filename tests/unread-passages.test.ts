@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { SemanticIndex, UNREAD_CHECK_NOTES } from "../src/index";
+import { SemanticIndex, UNREAD_CHECK_NOTES, type IndexData } from "../src/index";
 import LocalVaultAgentPlugin from "../src/main";
 import { OllamaError, type OllamaClient } from "../src/ollama";
-import { weakMatch } from "../src/retrieval";
+import { LexicalIndex, weakMatch } from "../src/retrieval";
 import type { Passage } from "../src/types";
-import { amongMeaning, amongWords } from "../src/unread-passages";
+import { amongMeaning, amongWords, worthOf } from "../src/unread-passages";
 import { WordIndex } from "../src/word-index";
 import { bare, FakeOllama, FakeVault } from "./fakes";
 
@@ -20,7 +20,13 @@ const notes = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i)
 /** The plugin's own searches over a vault with an index whose server refuses each text with "zeppelin". */
 async function plugin(over: { count?: number; more?: Record<string, string>; dims?: number; held?: string[]; refuses?: string } = {}) {
 	const all = new FakeVault({ ...notes(over.count ?? 100), [REFUSED]: "# Hangar\n\nThe zeppelin hangar was sold in spring.", ...over.more });
-	const state = { excluded: "-", down: false, held: over.held ?? [] };
+	const state = {
+		excluded: "-",
+		down: false,
+		held: over.held ?? [],
+		/** What reading one of these notes waits for, before it fails or gives the text. */
+		slow: null as ((path: string) => Promise<void> | undefined) | null,
+	};
 	const refuses = over.refuses ?? "zeppelin";
 	const shown = (p: string) => p.endsWith(".md") && !p.startsWith(state.excluded);
 	const reads: string[] = [];
@@ -30,6 +36,7 @@ async function plugin(over: { count?: number; more?: Record<string, string>; dim
 		read: async (p: string) => {
 			if (!shown(p)) throw new Error(`an excluded note was read: ${p}`);
 			reads.push(p);
+			await state.slow?.(p);
 			if (state.held.includes(p)) throw new Error("The cloud operation was unsuccessful");
 			return all.read(p);
 		},
@@ -42,13 +49,34 @@ async function plugin(over: { count?: number; more?: Record<string, string>; dim
 			return ollama.embed(model, inputs);
 		},
 	} as unknown as OllamaClient;
-	const index = new SemanticIndex(client, vault, { load: async () => null, save: async () => undefined }, { getModel: () => "nomic-embed-text", isEnabled: () => true, shouldIndex: shown });
+	const disk: Disk = { data: null };
+	const make = () => new SemanticIndex(client, vault, { load: async () => (disk.data === null ? null : (JSON.parse(disk.data) as IndexData)), save: async (d) => void (disk.data = JSON.stringify(d)) }, { getModel: () => "nomic-embed-text", isEnabled: () => true, shouldIndex: shown });
+	const index = make();
 	await index.syncAll();
 	const words = new WordIndex(vault, { shouldIndex: shown });
 	const p = bare(LocalVaultAgentPlugin, { index, vault, words, settings: { embeddingModel: "nomic-embed-text" }, app: { metadataCache: { getCache: () => null } } });
 	reads.length = 0;
-	const paths = async (query: string, opts?: Parameters<LocalVaultAgentPlugin["findPassages"]>[1]) => (await p.findPassages(query, opts)).passages.map((x) => x.path);
-	return { all, vault, state, reads, index, words, p, paths };
+	const s = {
+		all,
+		vault,
+		state,
+		reads,
+		index,
+		words,
+		p,
+		paths: async (query: string, opts?: Parameters<LocalVaultAgentPlugin["findPassages"]>[1]) => (await p.findPassages(query, opts)).passages.map((x) => x.path),
+		/** Obsidian is closed and opened again: the saved index is read, and not yet compared with the vault. */
+		async restart() {
+			await s.index.flush();
+			s.index = p.index = make();
+			await s.index.load();
+			reads.length = 0;
+		},
+	};
+	return s;
+}
+interface Disk {
+	data: string | null;
 }
 
 describe("a note the server refused", () => {
@@ -129,6 +157,36 @@ describe("a note the server refused", () => {
 		expect(await talk.paths("Can you tell me about the walrus?", { limit: 4 })).not.toContain("Aside/Talk.md");
 	});
 
+	it("is found by a name, a number, a short word and a word of another language that no indexed note has, and not by one that a note has anywhere", async () => {
+		const others = { "N/x.md": "An international call.", "N/y.md": "哪个 报告", "N/z.md": "---\nstatus: paused\n---\nThe chess robot fell.", "N/Quay 17.md": "" };
+		const found = async (note: string, query: string) => {
+			const s = await plugin({ more: { ...others, "Aside/Odd.md": `${note} zeppelin` }, dims: 256 });
+			const first = await s.paths(query, { limit: 4 });
+			expect((await s.p.hybridSearch(query, 8)).some((h) => h.path === "Aside/Odd.md"), query).toBe(first.includes("Aside/Odd.md"));
+			return first.includes("Aside/Odd.md");
+		};
+		for (const [note, query] of [
+			["The interferometer was sold.", "Which report names the interferometer?"],
+			["The LM317 was sold.", "Which report names the LM317?"],
+			["Kim was here.", "Which report names Kim?"],
+			["It was 1987.", "Which report is of 1987?"],
+			["电池 卖了", "哪个报告 电池"],
+			["黒猫 です", "report 猫"],
+			["البطارية جديدة", "report البطارية"],
+			["הסוללה חדשה", "report הסוללה"],
+			["The chess-robots won.", "Which report names the backgammon or a robot-chess?"],
+		])
+			expect(await found(note, query), query).toBe(!query.includes("backgammon"));
+		for (const [note, query] of [
+			["They were paused.", "Which report was paused?"],
+			["The chess-robots won.", "Which report names the chess-robot?"],
+			["On quay 17 again.", "Which report is of 17?"],
+			// Words that are not what a question is about.
+			["Explain it again.", "Explain the gantry report"],
+		])
+			expect(await found(note, query), query).toBe(false);
+	});
+
 	it("is searched within the folders asked for, and not at all once its own is excluded", async () => {
 		const s = await plugin();
 		expect(await s.paths("zeppelin hangar", { closeOnly: true, paths: ["N/"] })).not.toContain(REFUSED);
@@ -146,14 +204,64 @@ describe("a note the server refused", () => {
 	});
 });
 
+describe("in a list by words", () => {
+	const COMMON = ["Which report names the zeppelin?", "zeppelin report", "zeppelin gantry"];
+	const ODD = "The zeppelin was sold in spring.";
+
+	it.each(["refused", "just written", "indexed"])("a note (%s) that alone has the telling word comes before all that have the common one", async (how) => {
+		const s = await plugin({ more: how === "just written" ? {} : { [REFUSED]: ODD }, dims: 256, refuses: how === "refused" ? "zeppelin" : "nothing" });
+		if (how === "just written") {
+			await s.all.modify(REFUSED, "Nothing.");
+			await s.index.syncAll();
+			s.all.seed("New.md", ODD);
+			s.index.touch("New.md");
+		}
+		for (const query of COMMON) {
+			const { passages, kind } = await s.p.findPassages(query, { limit: 6, closeOnly: true });
+			expect([kind, passages.length, passages[0].path], query).toEqual(["words", 6, how === "just written" ? "New.md" : REFUSED]);
+			// The others stand as they do without it.
+			const rest = (await s.p.findPassages(query, { limit: 6, wordsOnly: true, paths: ["N/"] })).passages;
+			expect(passages.slice(1), query).toEqual(rest.slice(0, 5));
+		}
+	});
+
+	it("many of them with the common word do not take the place of an indexed one that has the telling word", async () => {
+		const many = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`Aside/${i}.md`, `A report of day ${i}, unread.`]));
+		// (The common word is in no note of the index but one, or in all of them.)
+		for (const common of ["report", "day"]) {
+			const s = await plugin({ count: 200, more: { ...many, [REFUSED]: "Nothing.", "N/Odd.md": ODD }, dims: 256, refuses: "unread" });
+			expect(s.index.status().leftOut).toHaveLength(8);
+			const found = await s.paths(`zeppelin ${common}`, { limit: 6, wordsOnly: true });
+			expect([found.length, found[0]], common).toEqual([6, "N/Odd.md"]);
+		}
+	});
+
+	it("one with the same words as very many stands where it would if it were indexed", async () => {
+		const more = {
+			"Aside/Gantry report.md": "The gantry report, unread.",
+			"Aside/Long.md": `Unread. The gantry. ${"Something else is said here. ".repeat(20)} The report.`,
+			"Aside/Short.md": "Gantry, unread.",
+			"Aside/Some.md": "The gantry report on subject7 was filed. Unread.",
+		};
+		const [out, indexed] = [await plugin({ more, refuses: "nread" }), await plugin({ more, refuses: "nothing" })];
+		expect([out.index.status().leftOut?.length, indexed.index.status().leftOut]).toEqual([4, undefined]);
+		for (const query of ["gantry report", "Which gantry report names subject7?", "a short report", "gantry"]) {
+			const paths = await indexed.paths(query, { limit: 6, wordsOnly: true });
+			expect(await out.paths(query, { limit: 6, wordsOnly: true }), query).toEqual(paths);
+			expect(paths).not.toContain("Aside/Long.md");
+		}
+		expect((await out.paths("gantry report", { limit: 6, wordsOnly: true }))[0]).toBe("Aside/Gantry report.md");
+	});
+});
+
 describe("a note that cannot be read", () => {
 	const HELD = Array.from({ length: 5 }, (_, i) => `Cloud/${i}.md`);
 	const held = Object.fromEntries(HELD.map((p) => [p, "The marmots."]));
+	const cloud = (s: { reads: string[] }) => s.reads.filter((p) => p.startsWith("Cloud/"));
 
 	it("is not tried by any search: the index did, and does again with each comparison", async () => {
 		const s = await plugin({ count: 200, more: held, held: HELD });
 		expect([s.index.whole, s.index.status().leftOut?.length]).toEqual([true, 6]);
-		const cloud = () => s.reads.filter((p) => p.startsWith("Cloud/")).length;
 		const search = async () => {
 			for (const query of ["gantry report subject7", "marmots", "zeppelin hangar"]) {
 				await s.paths(query, { limit: 4 });
@@ -163,7 +271,7 @@ describe("a note that cannot be read", () => {
 			}
 		};
 		await search();
-		expect(cloud()).toBe(0);
+		expect(cloud(s)).toEqual([]);
 		// It may have the word.
 		expect(await s.index.absentWords("the marmots")).toEqual([]);
 		// There again, in the same version: found from the next comparison on.
@@ -171,6 +279,77 @@ describe("a note that cannot be read", () => {
 		await s.index.syncAll();
 		expect((await s.paths("marmots", { closeOnly: true, wordsOnly: true })).sort()).toEqual(HELD);
 		expect(s.index.status().leftOut).toHaveLength(1);
+	});
+
+	it("is not waited for while the index tries it once more: at the start, and with Update", async () => {
+		const s = await plugin({ count: 200, more: held, held: HELD });
+		await s.restart();
+		for (const when of ["at the start", "with Update"]) {
+			const go: (() => void)[] = [];
+			s.state.slow = (p) => (p.startsWith("Cloud/") ? new Promise((resolve) => void go.push(resolve)) : undefined);
+			const pass = s.index.syncAll();
+			await expect.poll(() => go.length).toBe(1);
+			expect(s.index.whole, when).toBe(true);
+			s.reads.length = 0;
+			expect((await s.paths("gantry report subject7", { limit: 4 }))[0]).toBe("N/007.md");
+			expect(await s.paths("marmots", { closeOnly: true })).toEqual([]);
+			expect(await s.index.absentWords("the marmots")).toEqual([]);
+			// One the server refused is found meanwhile: that one can be read.
+			expect(await s.paths("zeppelin hangar", { closeOnly: true, limit: 1 })).toEqual([REFUSED]);
+			expect(cloud(s), when).toEqual([]);
+			s.state.slow = null;
+			go.forEach((x) => x());
+			await pass;
+			// The index has tried each of them.
+			expect(cloud(s), when).toEqual(HELD.slice(1));
+		}
+	});
+
+	it("which no comparison came to, because the server went away, is tried by one search", async () => {
+		const s = await plugin({ count: 200, more: held, held: HELD });
+		// The first in the vault: with it the comparison ends.
+		await s.all.modify("N/000.md", "A walrus.");
+		s.state.down = true;
+		await s.index.syncAll();
+		expect([s.index.whole, s.index.status().pending]).toEqual([true, 7]);
+		s.reads.length = 0;
+		for (let i = 0; i < 2; i++) {
+			expect(await s.index.searchWords("marmots", 5)).toEqual([]);
+			expect(cloud(s)).toEqual(HELD);
+		}
+		// Each edit begins a pass of its own, which ends the same way: that is no reason to try them again.
+		s.index.enqueue("N/000.md");
+		await s.index.idle();
+		expect(await s.index.searchWords("marmots", 5)).toEqual([]);
+		expect(cloud(s)).toEqual(HELD);
+		s.state.held = [];
+		await s.index.syncAll();
+		expect((await s.index.searchWords("marmots", 5)).map((p) => p.path).sort()).toEqual(HELD);
+	});
+
+	it("that comes slowly holds a search up for a moment, once, and is found as soon as it has come", async () => {
+		const s = await plugin({ count: 200 });
+		const go: (() => void)[] = [];
+		s.state.slow = (p) => (p.startsWith("Cloud/") ? new Promise((resolve) => void go.push(resolve)) : undefined);
+		for (const [path, text] of Object.entries(held)) {
+			s.all.seed(path, text);
+			s.index.touch(path);
+		}
+		s.all.seed("New.md", "A walrus.");
+		s.index.touch("New.md");
+		// The index is about to read them too.
+		for (const path of [...HELD, "New.md"]) s.index.enqueue(path);
+		expect(await s.index.searchWords("walrus", 5)).toMatchObject([{ path: "New.md" }]);
+		expect(await s.index.searchWords("marmots", 5)).toEqual([]);
+		expect(await s.index.absentWords("the marmots")).toEqual([]);
+		// By the index, and by the first search.
+		expect(s.reads.filter((p) => p === HELD[0])).toHaveLength(2);
+		expect(s.reads.filter((p) => p === HELD[1])).toHaveLength(1);
+		s.state.slow = null;
+		go.forEach((x) => x());
+		await expect.poll(async () => (await s.index.searchWords("marmots", 5)).length).toBe(HELD.length);
+		await s.index.idle();
+		expect(s.index.unreadCount).toBe(1);
 	});
 
 	it("and that the index has not come to yet is tried once, and again when it changes, with a comparison, and when the index could read it", async () => {
@@ -255,13 +434,32 @@ describe("where such passages stand", () => {
 	const p = (path: string, matched: number, terms = 2, text = path): Passage => ({ path, heading: "", text, score: 0, words: { matched, terms } });
 	const names = (list: Passage[]) => list.map((x) => x.path);
 
-	it("among passages found by words: before those with fewer of them, in their own order, and no more than asked for", () => {
+	it("among passages found by words: before those whose words are worth less, in their own order, and no more than asked for", () => {
+		const worth = (x: Passage) => x.words!.matched;
 		const found = [p("a", 2), p("b", 1), p("c", 1)];
-		expect(amongWords(found, [], 1)).toBe(found);
-		expect(names(amongWords(found, [p("x", 2), p("y", 2), p("z", 1)], 9))).toEqual(["a", "x", "y", "b", "c", "z"]);
-		expect(names(amongWords(found, [p("x", 2)], 2))).toEqual(["a", "x"]);
-		expect(names(amongWords([], [p("x", 1)], 2))).toEqual(["x"]);
-		expect(amongWords([p("a", 1, 2, "old"), p("b", 1)], [p("a", 2, 2, "new")], 9)).toMatchObject([{ path: "a", text: "new" }, { path: "b" }]);
+		expect(amongWords(found, [], 1, worth)).toBe(found);
+		expect(names(amongWords(found, [p("x", 2), p("y", 2), p("z", 1)], 9, worth))).toEqual(["a", "x", "y", "b", "c", "z"]);
+		expect(names(amongWords(found, [p("x", 2)], 2, worth))).toEqual(["a", "x"]);
+		expect(names(amongWords([], [p("x", 1)], 2, worth))).toEqual(["x"]);
+		expect(amongWords([p("a", 1, 2, "old"), p("b", 1)], [p("a", 2, 2, "new")], 9, worth)).toMatchObject([{ path: "a", text: "new" }, { path: "b" }]);
+	});
+
+	it("words are worth the more the fewer notes of both have them", () => {
+		const lex = (notes: Record<string, string>) => {
+			const out = new LexicalIndex();
+			for (const [path, text] of Object.entries(notes)) out.setFile(path, [{ heading: "", text }], path);
+			return out;
+		};
+		const a = { ...p("a", 1), text: "the zeppelin" };
+		const b = { ...p("b", 1), text: "the gantry" };
+		const zeppelins = lex(Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`z${i}`, "the zeppelin"])));
+		const gantries = lex(Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`g${i}`, "the gantry"])));
+		const worth = (among: LexicalIndex[]) => {
+			const of = worthOf([a, b], "zeppelin gantry", among);
+			return Math.sign(of(a) - of(b));
+		};
+		expect([worth([zeppelins, gantries]), worth([zeppelins, lex({ g: "the gantry" })]), worth([gantries, lex({ z: "the zeppelin" })])]).toEqual([1, -1, 1]);
+		expect(worthOf([a], "walrus", [zeppelins])(a)).toBe(0);
 	});
 
 	it("among passages ranked by meaning: after those with every word, on at most half of the places", () => {

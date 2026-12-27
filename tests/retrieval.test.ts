@@ -137,6 +137,22 @@ describe("LexicalIndex", () => {
 		expect(absentFrom([], "anything")).toEqual([]);
 	});
 
+	it("names the words of a question that no note has to the letter, also short ones and numbers, wherever a note may have them", () => {
+		const lex = new LexicalIndex();
+		lex.setFile("Calls.md", [{ heading: "", text: "An international call about the chess robot, and 黒猫." }], "Calls");
+		lex.setFile("Quay 17.md", [], "Quay 17", "status: paused\nowner: Kim 電池");
+		expect(lex.lacking("Can you explain the interferometer, the LM317 and 1987?")).toEqual(["interferometer", "lm317", "1987"]);
+		expect(lex.absentWords("Can you explain the interferometer, the LM317 and 1987?")).toEqual([]);
+		// In a text, in a name, in the properties; in the plural, apart, or within a longer word where no spaces are written.
+		expect(lex.lacking("calls 17 paused Kim chess-robots 猫 電")).toEqual([]);
+		// The two words of it in two notes are not the one word.
+		expect(lex.lacking("the call-status")).toEqual(["call-status"]);
+		lex.remove("Quay 17.md");
+		expect(lex.lacking("calls 17 paused Kim")).toEqual(["17", "paused", "kim"]);
+		lex.setFile("Calls.md", [{ heading: "", text: "Nothing." }], "");
+		expect(lex.lacking("the robots call")).toEqual(["robot", "call"]);
+	});
+
 	it("returns nothing for a question made only of unknown words or an empty index", () => {
 		expect(build().search("zzzz qqqq", 5)).toEqual([]);
 		expect(new LexicalIndex().search("gantry", 5)).toEqual([]);

@@ -27,7 +27,7 @@ export class NearView extends ItemView {
 	private shownFor: string | null = null;
 	/** What is on screen, to leave it alone (and the scroll position, and the focus) while it stays the same. */
 	private drawn = "";
-	/** Which line stands under the list on screen (`lineOf`); null when the list has none. */
+	/** Which line stands under the list on screen (`lineOf`), or under the one that is being made for it; null when the list has none. */
 	private line: string | null = null;
 	/** The list on screen may be out of date. */
 	private stale = true;
@@ -67,8 +67,12 @@ export class NearView extends ItemView {
 		this.registerEvent(vault.on("rename", () => this.outdated(OPENED_MS)));
 		this.register(
 			this.plugin.onIndexStatus((s) => {
+				const line = this.line === null ? null : lineOf(this.plugin.meaningSearch());
 				// All is read. Or it stopped before that, or goes on again: then the line under the list is no longer true.
-				if ((!s.building && s.pending === 0) || (this.line !== null && this.line !== lineOf(this.plugin.meaningSearch()))) this.outdated(OPENED_MS);
+				if ((s.building || s.pending > 0) && line === this.line) return;
+				// Once for each other line: a list may take longer to make than it is to the next report.
+				this.line = line;
+				this.outdated(OPENED_MS);
 			}),
 		);
 		this.look();

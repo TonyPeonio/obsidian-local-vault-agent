@@ -762,7 +762,8 @@ not have the model, the index stays as it is and *Settings → Index* says what 
 index is replaced only once a first note is embedded; a note without text (an empty one, or one with
 nothing but properties or a heading) does not count as one. Set the earlier model again before that, and
 the saved index is used again. Notes you exclude or delete meanwhile, or did while Obsidian was
-closed, are taken out of it.
+closed, are taken out of it. A part of it that is damaged is emptied, and the notes that were in it are
+embedded again.
 
 A note that cannot be read (another program holds it, or it is in a cloud and not on this
 computer), or that the model server refuses, is left out, and the others are indexed without it.
@@ -779,7 +780,9 @@ others only if one of its passages has every word of the question, or a word tha
 has, or more words of the question than any indexed passage found, and at least two. Words like
 *can* and *you* do not count for the last two. A note that cannot be read is not found by its words
 either. It is not tried again with each search, but when it changes, when Obsidian starts and with
-*Update*; without an index, a minute later at the earliest.
+*Update*; without an index, a minute later at the earliest. While the index holds your vault, a search
+does not wait for a changed note that comes slowly (out of a cloud): it goes on after a moment, and
+later searches find the note once it is there.
 
 **The search index on each device.** While it is used, the whole index is in memory: tens to
 hundreds of megabytes, depending on your vault. *Settings → Use the search index on this device* is

@@ -22,6 +22,10 @@ export interface WordIndexOptions {
 	now?: () => Date;
 	/** After how long a note that could not be read is tried again, though it has not changed: `RETRY_MS` when absent. */
 	retryMs?: number;
+	/** How long a search waits for one note's text; for as long as it takes when absent. */
+	patienceMs?: number;
+	/** What somebody else knows not to be readable, and tries again when there is a reason to: no search does. */
+	cannotBeRead?: (note: Version) => boolean;
 }
 
 /**
@@ -30,8 +34,11 @@ export interface WordIndexOptions {
  */
 export const RETRY_MS = 60_000;
 
+/** After one that did not come in time, the others get only this long: most of what is on this disk comes sooner. */
+const LITTLE_MS = 20;
+
 /** A note in the version the vault lists. */
-type Version = Pick<NoteInfo, "path" | "mtime" | "size">;
+export type Version = Pick<NoteInfo, "path" | "mtime" | "size">;
 
 interface WordFile {
 	mtime: number;
@@ -40,7 +47,8 @@ interface WordFile {
 }
 
 export class WordIndex {
-	private lex = new LexicalIndex();
+	/** The words of the notes that are held. */
+	readonly lex = new LexicalIndex();
 	private files = new Map<string, WordFile>();
 	/** The notes that could not be read: which version, and when that was tried. */
 	private unreadable = new Map<string, { mtime: number; size: number; at: number }>();
@@ -75,18 +83,55 @@ export class WordIndex {
 		else this.unreadable.delete(path);
 	}
 
-	/** The text of a note; null when it cannot be read, also when that is known from before. */
-	async read(note: Version): Promise<string | null> {
+	/** Whether this version of the note is known not to be readable, so that no search tries it. */
+	knownUnreadable(note: Version): boolean {
 		const before = this.unreadable.get(note.path);
-		if (before && before.mtime === note.mtime && before.size === note.size && performance.now() - before.at < (this.opts.retryMs ?? RETRY_MS)) return null;
+		return !!before && before.mtime === note.mtime && before.size === note.size && performance.now() - before.at < (this.opts.retryMs ?? RETRY_MS);
+	}
+
+	/**
+	 * The text of a note; null when it cannot be read, also when that is known from before. Undefined when it
+	 * has not come within `patienceMs`: no search tries it beside this one, and it is held once it has come.
+	 */
+	async read(note: Version, patienceMs = this.opts.patienceMs): Promise<string | null | undefined> {
+		if (this.knownUnreadable(note) || this.opts.cannotBeRead?.(note)) return null;
+		let late = false;
+		const reading = (async () => {
+			try {
+				const text = await this.vault.read(note.path);
+				this.unreadable.delete(note.path);
+				if (late) this.hold(note, text);
+				return text;
+			} catch {
+				this.cannotRead(note);
+				return null;
+			}
+		})();
+		if (patienceMs === undefined) return reading;
+		let timer = 0;
+		const tooLate = new Promise<undefined>((resolve) => {
+			timer = window.setTimeout(() => {
+				late = true;
+				this.cannotRead(note);
+				resolve(undefined);
+			}, patienceMs);
+		});
 		try {
-			const text = await this.vault.read(note.path);
-			this.unreadable.delete(note.path);
-			return text;
-		} catch {
-			this.cannotRead(note);
-			return null;
+			return await Promise.race([reading, tooLate]);
+		} finally {
+			window.clearTimeout(timer);
 		}
+	}
+
+	private hold(note: Version, content: string): void {
+		const chunks = chunkMarkdown(content);
+		this.files.set(note.path, { mtime: note.mtime, size: note.size, chunks });
+		this.lex.setFile(note.path, chunks.map((c) => ({ heading: c.crumb, text: c.text })), noteTitle(note.path), unchunkedText(content));
+	}
+
+	private drop(path: string): void {
+		this.files.delete(path);
+		this.lex.remove(path);
 	}
 
 	/** Brings the word index in line with the vault as it is now. */
@@ -107,40 +152,38 @@ export class WordIndex {
 	private async compare(): Promise<void> {
 		const live = new Set<string>();
 		const breathe = breather();
+		let { patienceMs } = this.opts;
 		for (const note of this.vault.listNotes()) {
 			if (!this.opts.shouldIndex(note.path)) continue;
 			live.add(note.path);
 			const have = this.files.get(note.path);
 			if (have && have.mtime === note.mtime && have.size === note.size) continue;
-			const content = await this.read(note);
-			if (content === null) {
-				// Gone since it was listed, or refused by the vault: not searched.
-				live.delete(note.path);
+			const content = await this.read(note, patienceMs);
+			if (typeof content !== "string") {
+				// Gone since it was listed, refused by the vault, or not here yet: not searched.
+				this.drop(note.path);
+				if (content === undefined) patienceMs = LITTLE_MS;
 				continue;
 			}
-			const chunks = chunkMarkdown(content);
-			this.files.set(note.path, { mtime: note.mtime, size: note.size, chunks });
-			this.lex.setFile(note.path, chunks.map((c) => ({ heading: c.crumb, text: c.text })), noteTitle(note.path), unchunkedText(content));
+			this.hold(note, content);
 			await breathe();
 		}
-		for (const path of Array.from(this.files.keys())) {
-			if (live.has(path)) continue;
-			this.files.delete(path);
-			this.lex.remove(path);
-		}
+		for (const path of Array.from(this.files.keys())) if (!live.has(path)) this.drop(path);
 	}
 
 	/**
 	 * The sections that best match the query's words, best first, at most `perNote` from one note
-	 * (see `wordPassages`). `only` narrows the search to the notes it says true for.
+	 * (see `wordPassages`). `only` narrows the search to the notes it says true for. `beside` is an index
+	 * of other notes, which count too for how rare a word is.
 	 */
-	async search(query: string, limit: number, perNote = 3, opts: { only?: (path: string) => boolean } = {}): Promise<Passage[]> {
+	async search(query: string, limit: number, perNote = 3, opts: { only?: (path: string) => boolean; beside?: LexicalIndex } = {}): Promise<Passage[]> {
 		await this.sync();
 		const only = opts.only;
 		return wordPassages(this.lex, query, limit, perNote, (path, idx) => this.files.get(path)?.chunks[idx], {
 			// Asked again at the moment of the search: the setting may have changed while the notes were read.
 			skip: (path) => !this.opts.shouldIndex(path) || (only !== undefined && !only(path)),
 			now: this.opts.now?.(),
+			...(opts.beside ? { among: [this.lex, opts.beside] } : {}),
 		});
 	}
 

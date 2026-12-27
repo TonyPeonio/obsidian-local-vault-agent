@@ -225,6 +225,9 @@ export function tellingWords(text: string): string[] {
 /** Of a language without spaces: a sign alone, one behind a number ("3月"), and two Hiragana, which are endings and small words. They say as little about a subject as a number does. */
 const smallSigns = (term: string) => hasSigns(term) && (signsOf(term).length < 2 || /^\p{Script=Hiragana}+$/u.test(term));
 
+/** Nothing but one such sign: "猫". */
+const oneSign = (term: string) => hasSigns(term) && signsOf(term)[0] === term;
+
 /** How many words these are. Two signs are about one, however many pairs they make: "锂电" and "电池" are the one word "锂电池". */
 function wordsAmong(terms: string[]): number {
 	const signs = new Set(terms.flatMap(signsOf));
@@ -246,12 +249,14 @@ export class LexicalIndex {
 	private docs: (LexDoc | null)[] = [];
 	private byPath = new Map<string, number[]>();
 	/**
-	 * path → the beginnings of the words a note has outside its chunks: its name, its properties and
+	 * path → the words a note has outside its chunks: its name, its properties and
 	 * its headings (`setFile`'s `rest`). They are not searched or scored; they are there so that
-	 * `absentWords` is about the whole note and not only the text that was chunked.
+	 * `absentWords` and `hasWord` are about the whole note and not only the text that was chunked.
 	 */
 	private outside = new Map<string, string[]>();
-	/** beginning → how many notes have a word that starts so outside their chunks. */
+	/** word → how many notes have it outside their chunks. */
+	private outsideWords = new Map<string, number>();
+	/** The same by the beginning of the word. */
 	private outsideStarts = new Map<string, number>();
 	private live = 0;
 	private dead = 0;
@@ -266,6 +271,7 @@ export class LexicalIndex {
 		this.docs = [];
 		this.byPath.clear();
 		this.outside.clear();
+		this.outsideWords.clear();
 		this.outsideStarts.clear();
 		this.live = 0;
 		this.dead = 0;
@@ -279,16 +285,13 @@ export class LexicalIndex {
 	/**
 	 * Replace a note's chunks. `title` is the note's name; it and each chunk's heading weigh more than body text.
 	 * `rest` is the text of the note that is in no chunk (its properties, a heading with nothing
-	 * under it): its words, and the name's, count as present for `absentWords` and for nothing else.
+	 * under it): its words, and the name's, count as present for `absentWords` and `hasWord`, and for nothing else.
 	 */
 	setFile(path: string, chunks: { heading: string; text: string }[], title = "", rest = ""): void {
 		this.remove(path);
-		const starts = new Set<string>();
-		for (const t of lexTokens(`${title}\n${rest}`)) if (t.length >= ABSENT_PREFIX) starts.add(t.slice(0, ABSENT_PREFIX));
-		if (starts.size) {
-			this.outside.set(path, Array.from(starts));
-			for (const s of starts) this.outsideStarts.set(s, (this.outsideStarts.get(s) ?? 0) + 1);
-		}
+		const outside = Array.from(new Set(lexTokens(`${title}\n${rest}`)));
+		if (outside.length) this.outside.set(path, outside);
+		this.countOutside(outside, 1);
 		if (chunks.length === 0) return;
 		const ids: number[] = [];
 		chunks.forEach((chunk, idx) => {
@@ -313,12 +316,20 @@ export class LexicalIndex {
 		this.byPath.set(path, ids);
 	}
 
-	remove(path: string): void {
-		for (const s of this.outside.get(path) ?? []) {
-			const n = (this.outsideStarts.get(s) ?? 1) - 1;
-			if (n > 0) this.outsideStarts.set(s, n);
-			else this.outsideStarts.delete(s);
+	private countOutside(words: string[], by: 1 | -1): void {
+		const count = (map: Map<string, number>, key: string) => {
+			const n = (map.get(key) ?? 0) + by;
+			if (n > 0) map.set(key, n);
+			else map.delete(key);
+		};
+		for (const w of words) {
+			count(this.outsideWords, w);
+			if (w.length >= ABSENT_PREFIX) count(this.outsideStarts, w.slice(0, ABSENT_PREFIX));
 		}
+	}
+
+	remove(path: string): void {
+		this.countOutside(this.outside.get(path) ?? [], -1);
 		this.outside.delete(path);
 		const ids = this.byPath.get(path);
 		if (!ids) return;
@@ -411,9 +422,32 @@ export class LexicalIndex {
 		return words.filter((w) => !(absenceKeys(w) ?? []).some((k) => found.has(k)));
 	}
 
+	/**
+	 * Whether a note has this word of a question (as `meaningfulTerms` yields it): in its text, its name, its
+	 * properties or a heading, and exactly this one, where `absentWords` is content with the same beginning.
+	 */
+	hasWord(term: string): boolean {
+		if (this.outsideWords.has(term)) return true;
+		const live = (packed: number) => !!this.docs[Math.floor(packed / TF_BASE)];
+		if (this.listOf(term)?.some(live)) return true;
+		if (oneSign(term)) return Array.from(this.outsideWords.keys()).some((w) => w.includes(term));
+		// "chess-robot" where a section writes "chess robot".
+		const [first, ...rest] = (allParts(term) ?? []).map((p) => new Set((this.listOf(p) ?? []).filter(live).map((packed) => Math.floor(packed / TF_BASE))));
+		return !!first && Array.from(first).some((id) => rest.every((r) => r.has(id)));
+	}
+
+	/**
+	 * The question's telling words that no note has (`hasWord`). For a passage that is let in by such a word,
+	 * where a mistake costs one passage more: so names, numbers and short words count, and those of any
+	 * language. That the notes lack a word is only said of `absentWords`.
+	 */
+	lacking(query: string): string[] {
+		return meaningfulTerms(query).filter((t) => !ASKS.has(t) && !this.hasWord(t));
+	}
+
 	/** The chunks that have a word, as `postings` holds them. A sign alone ("猫") stands there within pairs ("黒猫"), and each of them has it. */
 	private listOf(term: string): number[] | undefined {
-		if (!hasSigns(term) || signsOf(term)[0] !== term) return this.postings.get(term);
+		if (!oneSign(term)) return this.postings.get(term);
 		const most = new Map<number, number>();
 		for (const [other, list] of this.postings) {
 			if (!other.includes(term)) continue;
@@ -511,22 +545,25 @@ export class LexicalIndex {
 	 * `extraTerms` are searched as given, on top of the question's own words (the ISO dates a
 	 * question names in words, for one). A note for which `skip` says true takes no place in the
 	 * result (a note that is still in the index and no longer in view, see `SemanticIndex.inView`).
+	 * `among` are the indexes whose notes say how rare a word is: with the same ones, the scores of several
+	 * indexes can be compared.
 	 */
-	search(query: string, limit: number, textOf?: (path: string, idx: number) => string | undefined, extraTerms: string[] = [], skip?: (path: string) => boolean): LexHit[] {
+	search(query: string, limit: number, textOf?: (path: string, idx: number) => string | undefined, extraTerms: string[] = [], skip?: (path: string) => boolean, among: LexicalIndex[] = [this]): LexHit[] {
 		/** The words made of several, by the ones that say the same apart: a note that has all of those has the word. */
 		const joined = new Map<string, string[]>();
 		const named = lexQueryTerms(query).flatMap((t) => {
 			const parts = partsOf(t).filter((p) => !STOP.has(p)).map(stem);
 			// One that no note writes this way ("ESP32-C6") is looked for by its parts as well. When they are less than it
 			// ("mail" for "e-mail", "law" for "in-laws"), it stays one of the words, or a note about the law would have "every word".
-			const written = this.liveIn(this.postings.get(t) ?? []) > 0;
+			const written = among.some((lex) => lex.liveIn(lex.postings.get(t) ?? []) > 0);
 			if (!written && parts.length > 0 && parts.length === t.split(/[-_#]+/).length) return parts;
 			joined.set(t, allParts(t) ?? []);
 			return written ? [t] : [t, ...parts];
 		});
 		const terms = Array.from(new Set([...named, ...extraTerms.map((t) => t.toLowerCase())]));
 		if (terms.length === 0 || this.live === 0) return [];
-		const avgLen = this.totalLen / this.live;
+		const live = among.reduce((n, lex) => n + lex.live, 0);
+		const avgLen = among.reduce((n, lex) => n + lex.totalLen, 0) / live;
 		const acc = new Map<number, { score: number; matched: number }>();
 		const add = (id: number, score: number) => {
 			const a = acc.get(id);
@@ -539,9 +576,10 @@ export class LexicalIndex {
 		const scores = (term: string): Map<number, number> => {
 			const out = new Map<number, number>();
 			const list = this.listOf(term);
-			const df = list ? this.liveIn(list) : 0;
-			if (!list || df === 0) return out;
-			const idf = Math.log(1 + (this.live - df + 0.5) / (df + 0.5));
+			if (!list) return out;
+			const df = among.reduce((n, lex) => n + lex.liveIn((lex === this ? list : lex.listOf(term)) ?? []), 0);
+			if (df === 0) return out;
+			const idf = Math.log(1 + (live - df + 0.5) / (df + 0.5));
 			for (const packed of list) {
 				const id = Math.floor(packed / TF_BASE);
 				const doc = this.docs[id];
@@ -729,7 +767,7 @@ export function weakMatch(passages: Passage[], below: number | undefined, query?
  * asked (the model is busy). The chunks of `lex` that best match the question's words and the
  * days it names, best first, at most `perNote` from one note, with their text from `chunkOf`.
  * A passage's `score` is the share of the question's words it has (0 to 1), not a cosine, and
- * `by` says so. Needs no model.
+ * `by` says so. Needs no model. `among`: see `LexicalIndex.search`.
  */
 export function wordPassages(
 	lex: LexicalIndex,
@@ -737,12 +775,12 @@ export function wordPassages(
 	limit: number,
 	perNote: number,
 	chunkOf: (path: string, idx: number) => { heading: string; crumb?: string; text: string } | undefined,
-	opts: { skip?: (path: string) => boolean; now?: Date } = {},
+	opts: { skip?: (path: string) => boolean; now?: Date; among?: LexicalIndex[] } = {},
 ): Passage[] {
 	if (limit <= 0) return [];
 	const dates = dateTerms(query, opts.now ?? new Date());
 	// More than asked for, so that a note with many matching sections does not use up the result.
-	const hits = lex.search(query, Math.max(limit * 4, 24), (path, idx) => chunkOf(path, idx)?.text, dates, opts.skip);
+	const hits = lex.search(query, Math.max(limit * 4, 24), (path, idx) => chunkOf(path, idx)?.text, dates, opts.skip, opts.among);
 	const taken = new Map<string, number>();
 	const out: Passage[] = [];
 	for (const h of hits) {

@@ -1,3 +1,4 @@
+import { LexicalIndex, dateTerms } from "./retrieval";
 import type { Passage } from "./types";
 
 /**
@@ -9,15 +10,28 @@ import type { Passage } from "./types";
 const share = (p: Passage): number => (p.words && p.words.terms > 0 ? p.words.matched / p.words.terms : 0);
 
 /**
- * Among passages found by their words, best first: before the first that has fewer of them. What the
- * index found in such a note is its earlier text, and gives way to what it says now.
+ * What the question's words in a passage are worth, 0 without any: the more the fewer notes of `among`
+ * have them. Two passages with one word of two are not alike when every note has the one and no other
+ * note the other. Of passages from several indexes, each of which knows only its own notes.
  */
-export function amongWords(found: Passage[], unread: Passage[], limit: number): Passage[] {
+export function worthOf(passages: Passage[], query: string, among: LexicalIndex[], now = new Date()): (p: Passage) => number {
+	const lex = new LexicalIndex();
+	passages.forEach((p, i) => lex.setFile(String(i), [{ heading: p.crumb ?? p.heading, text: p.text }], (p.path.split("/").pop() ?? "").replace(/\.md$/i, "")));
+	const hits = lex.search(query, passages.length, (i) => passages[Number(i)].text, dateTerms(query, now), undefined, among);
+	const worth = new Map(hits.map((h) => [passages[Number(h.path)], h.score]));
+	return (p) => worth.get(p) ?? 0;
+}
+
+/**
+ * Among passages found by their words, best first: before the first whose words are worth less
+ * (`worthOf`). What the index found in such a note is its earlier text, and gives way to what it says now.
+ */
+export function amongWords(found: Passage[], unread: Passage[], limit: number, worth: (p: Passage) => number): Passage[] {
 	if (unread.length === 0) return found;
 	const read = new Set(unread.map((p) => p.path));
 	const out = found.filter((p) => !read.has(p.path));
 	for (const p of unread) {
-		const at = out.findIndex((q) => share(q) < share(p));
+		const at = out.findIndex((q) => worth(q) < worth(p));
 		out.splice(at < 0 ? out.length : at, 0, p);
 	}
 	return out.slice(0, limit);
