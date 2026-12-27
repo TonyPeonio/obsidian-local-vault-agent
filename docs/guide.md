@@ -526,8 +526,9 @@ It needs no chat model, and no model at all to begin with:
   stand in the same notes (the fields of a template, the two parts of a name) count about once. Each
   card names the words both have. The first list reads every note once: about four seconds for
   10,000 short notes on the laptop it was tried on, and a tenth of a second for each list after it.
-  With semantic search on, a line above the list says why it goes by words: your notes are still
-  being read, the reading stopped, or too many notes are left out of the index.
+  With semantic search on, a line under the list says why it goes by words: your notes are still
+  being read, the reading stopped, or too many notes are left out of the index. It changes by itself
+  when the reading stops or goes on.
 
 Unlike `/related`, which proposes links and names a note only when it stands out, this is a list to
 look through: the closest are always shown, in order, also when none is very close. Excluded
@@ -720,8 +721,8 @@ until the stored index has been compared with the vault, and after the excluded 
 edited, until the index has been compared with the vault again (about two seconds after the last
 key) and has embedded the notes that came into view. Only notes created since in an index that was complete, and notes
 that cannot be indexed at all (see below), are allowed for: while they are no
-more than about one note in twenty, the search stays by meaning, and these notes are found by
-their words beside it. By meaning there is always a nearest passage, so `/find` shows
+more than about one note in twenty, the search stays by meaning, and one of these notes is shown
+beside what it found when its words speak for it (see below). By meaning there is always a nearest passage, so `/find` shows
 passages found by meaning only when one is a close match (the same test as under *Found in your
 notes*, measured for `nomic-embed-text` only); otherwise the words decide, and when no note has
 them it says that nothing matches. Excluded folders are left out as in every other search. What
@@ -756,17 +757,27 @@ the search goes by words alone, and the settings say so. The same model written 
 Building the index again can take hours without a graphics card, so the one there is is not given up
 lightly. The model server is first asked for the vector of one word; when it does not answer, or does
 not have the model, the index stays as it is and *Settings → Index* says what is wrong. The saved
-index is replaced only once a first note is embedded. Set the earlier model again before that, and
-the saved index is used again. Notes you exclude or delete meanwhile are taken out of it.
+index is replaced only once a first note is embedded; a note without text (an empty one, or one with
+nothing but properties or a heading) does not count as one. Set the earlier model again before that, and
+the saved index is used again. Notes you exclude or delete meanwhile, or did while Obsidian was
+closed, are taken out of it.
 
 A note that cannot be read (another program holds it, or it is in a cloud and not on this
 computer), or that the model server refuses, is left out, and the others are indexed without it.
 *Settings → Index* names such notes and says why; they are tried again when they change, when
 Obsidian starts and with *Update*. A text that is only too long for the server is indexed by its
 beginning, and its words are found to the end. Search by meaning goes on while at most one note in
-twenty is left out; with more, notes are found by their words. A note the server refused is still
-found by its words, by `/find`, by the search before the first reply and by the agent; one that
-cannot be read is not.
+twenty is left out; with more, notes are found by their words.
+
+A note the server refused, or a new one that is not indexed yet, cannot be ranked by meaning. When a
+search goes by words, it is found like any other (while more than a hundred changed notes wait to be
+indexed, they are searched only when nothing else matches). When a search goes by meaning (`/find`
+with a close match, the search before the first reply, the agent's searches), it is shown beside the
+others only if one of its passages has every word of the question, or a word that no indexed note
+has, or more words of the question than any indexed passage found, and at least two. Words like
+*can* and *you* do not count for the last two. A note that cannot be read is not found by its words
+either. It is not tried again with each search, but when it changes, when Obsidian starts and with
+*Update*; without an index, a minute later at the earliest.
 
 **The search index on each device.** While it is used, the whole index is in memory: tens to
 hundreds of megabytes, depending on your vault. *Settings → Use the search index on this device* is

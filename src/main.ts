@@ -2709,8 +2709,8 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	 * (it then holds a part of the vault, and a search of that part would miss the rest without
 	 * saying so), and when `wordsOnly` says the embedding model must not be asked either, they are
 	 * ranked by their words alone, over the whole vault; `kind` says which it was. The few notes an
-	 * index that holds the vault still lacks are found by their words in every case (see
-	 * `SemanticIndex.searchPassages`). Notes in excluded
+	 * index that holds the vault still lacks are among them then like any other, and beside those ranked
+	 * by meaning when their words speak for them (see `SemanticIndex.vouchedFor`). Notes in excluded
 	 * folders are never searched: both ways ask the test the index asks. `paths` narrows the search
 	 * to those notes or folders.
 	 *

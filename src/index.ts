@@ -3,7 +3,7 @@ import { chunkMarkdown, unchunkedText } from "./chunker";
 import { PLAIN, RefusedNote, embedNote } from "./embed-note";
 import { shortReason, type LeftOut } from "./left-out";
 import { sameModel, type OllamaClient } from "./ollama";
-import { LexicalIndex, absentFrom, dateTerms, fuseKeyed, meaningfulTerms, wordPassages } from "./retrieval";
+import { LexicalIndex, absentFrom, dateTerms, fuseKeyed, hasTerm, lexTokens, meaningfulTerms, wordPassages, type LexHit } from "./retrieval";
 import { queryTerms, snippetNear } from "./search";
 import type { Passage, SearchHit, VaultAccess } from "./types";
 import { amongMeaning, amongWords } from "./unread-passages";
@@ -322,8 +322,9 @@ export class SemanticIndex {
 	private dirtyShards = new Set<number>();
 	/**
 	 * What is on the disk is another index than this one: that of another model, or the one a rebuild
-	 * is to replace. Hours of work are in it, and it stays until the first note of this one is embedded:
-	 * the server may embed none, or Obsidian may be closed before.
+	 * is to replace. Hours of work are in it, and it stays until this one has a passage: the server may
+	 * embed none, or Obsidian may be closed before. A note without text (empty, only properties) is in the
+	 * index without a passage and without the server, and proves nothing.
 	 */
 	private replacing = false;
 	/** The parts of that other index which may hold notes that are excluded or gone since (`siftKept`). */
@@ -374,7 +375,8 @@ export class SemanticIndex {
 		private opts: IndexOptions,
 	) {
 		this.model = opts.getModel();
-		this.aside = new WordIndex(vault, { shouldIndex: (path) => this.unread.has(path) && opts.shouldIndex(path), now: opts.now });
+		// (A note that could not be read is tried again with each comparison, by `drain`. No search waits for that.)
+		this.aside = new WordIndex(vault, { shouldIndex: (path) => this.unread.has(path) && opts.shouldIndex(path), now: opts.now, retryMs: Infinity });
 	}
 
 	private get sharded(): boolean {
@@ -387,7 +389,7 @@ export class SemanticIndex {
 		if (file) {
 			this.files.set(path, file);
 			this.totalChunks += file.chunks.length;
-			this.replacing = false;
+			if (file.chunks.length > 0) this.replacing = false;
 		} else this.files.delete(path);
 		this.refused.delete(path);
 		this.lexUpdate(path);
@@ -466,7 +468,7 @@ export class SemanticIndex {
 			// Begun by another call, or the earlier model was set again.
 			if (!force && !this.outdated) return true;
 			const model = this.opts.getModel();
-			if (this.files.size === 0 || answered === model) {
+			if (this.totalChunks === 0 || answered === model) {
 				this.clear();
 				return true;
 			}
@@ -485,9 +487,10 @@ export class SemanticIndex {
 		}
 	}
 
-	/** Back to where nothing saved was read yet, for an index without a single note: the model that is set again may be the one the saved index was made with. */
+	/** Back to where nothing saved was read yet, for an index without a single passage: the model that is set again may be the one the saved index was made with. */
 	private forget(): void {
 		if (this.inHand !== null) this.inHandGone = true;
+		for (const path of Array.from(this.files.keys())) this.setFile(path, null);
 		this.queue.clear();
 		this.unread.clear();
 		this.refused.clear();
@@ -622,6 +625,8 @@ export class SemanticIndex {
 				// not outlive the first save of the new one, or their old vectors are loaded as current next time.
 				this.replacing = true;
 				if (this.sharded) for (let i = 0; i < SHARDS; i++) this.dirtyShards.add(i);
+				// Which notes were excluded or deleted since it was saved, nobody has noted.
+				this.siftAll();
 			}
 		} catch (err) {
 			this.lastError = `Could not load index: ${(err as Error).message}`;
@@ -700,7 +705,7 @@ export class SemanticIndex {
 		if (!this.opts.isEnabled()) return;
 		const stops = this.stops;
 		// Nothing was embedded with the model that was set until now, so what is saved is still what it was before that one.
-		const saved = () => !force && !this.halfSaved && this.files.size === 0 && this.outdated;
+		const saved = () => !force && !this.halfSaved && this.totalChunks === 0 && this.outdated;
 		while (!this.loaded || saved()) {
 			if (this.loaded) this.forget();
 			await this.load();
@@ -727,7 +732,12 @@ export class SemanticIndex {
 			const stored = this.files.get(note.path);
 			// Another version than the one that was refused: nothing is known against it.
 			const refused = this.refused.get(note.path);
-			if (refused && !sameVersion(refused, note.mtime, note.size)) this.refused.delete(note.path);
+			if (refused && !sameVersion(refused, note.mtime, note.size)) {
+				this.refused.delete(note.path);
+				// (Excluded before it is tried again, its name would stay on the disk.)
+				this.dirty = true;
+				this.dirtyShards.add(shardOf(note.path));
+			}
 			if (!stored || !sameVersion(stored, note.mtime, note.size) || stored.title !== undefined) {
 				this.queue.add(note.path);
 				if (!this.unread.has(note.path)) this.unread.set(note.path, ++this.unreadSeq);
@@ -751,6 +761,7 @@ export class SemanticIndex {
 			if (!live.has(path)) this.unread.delete(path);
 		}
 		this.compared = true;
+		this.aside.tryAgain();
 		this.building = this.queue.size > 0;
 		const missing = this.missingCount();
 		if (missing === 0) this.short = false;
@@ -935,12 +946,14 @@ export class SemanticIndex {
 		const only = opts.only;
 		const inView = only ? (path: string) => indexed(path) && only(path) : indexed;
 		let ranked: Cand[];
+		let byWords: LexHit[] = [];
 		if (opts.lexical === false) ranked = this.firstInView(dense, limit, inView);
 		else {
 			await this.ensureLex();
 			// "September 10" is `2026-09-10` in a file name or a heading: search the day as notes write it.
 			const dates = opts.dates === false ? [] : dateTerms(query, this.opts.now?.() ?? new Date());
 			const lexical = this.lex.search(query, pool, (path, idx) => this.files.get(path)?.chunks[idx]?.text, dates, (path) => !inView(path));
+			byWords = lexical;
 			const densePool = this.firstInView(dense, pool, inView);
 			const cands = new Map<string, Cand>();
 			for (const d of densePool) cands.set(key(d), d);
@@ -1023,24 +1036,40 @@ export class SemanticIndex {
 			if (!chunk) return [];
 			return [{ path: r.path, heading: chunk.heading, crumb: chunk.crumb, text: chunk.text, score: r.dense, words: r.words }];
 		});
-		return opts.lexical === false ? found : amongMeaning(found, await this.vouchedFor(query, limit, perNote, only), limit);
+		return opts.lexical === false ? found : amongMeaning(found, await this.vouchedFor(query, limit, perNote, byWords, only), limit);
 	}
 
 	/**
 	 * Passages of the notes the index has nothing of (the server refused them, or they were written
 	 * just now), for a search by meaning, which cannot rank them. By their words then, and only where
-	 * these speak for the passage: it has all of the question, or a word of it that no note in the index has.
+	 * these speak for the passage: it has all of the question, or a word of it that no note in the index has,
+	 * or more of its words than any passage the index has (`byWords`). One word more than none is a coincidence.
 	 */
-	private async vouchedFor(query: string, limit: number, perNote: number, only?: (path: string) => boolean): Promise<Passage[]> {
-		if (!this.fewUnread || meaningfulTerms(query).length === 0) return [];
+	private async vouchedFor(query: string, limit: number, perNote: number, byWords: LexHit[], only?: (path: string) => boolean): Promise<Passage[]> {
+		const telling = meaningfulTerms(query);
+		if (!this.fewUnread || telling.length === 0) return [];
 		if (!Array.from(this.unread.keys()).some((path) => !this.files.has(path))) return [];
 		const found = await this.aside.search(query, limit, perNote, { only: (path) => !this.files.has(path) && (!only || only(path)) });
 		if (found.length === 0) return found;
 		const lacking = this.lex.absentWords(query);
-		return found.filter((p) => p.words?.matched === p.words?.terms || absentFrom(lacking, `${noteTitle(p.path)}\n${p.crumb ?? ""}\n${p.text}`).length < lacking.length);
+		const whole = (path: string, p: { crumb?: string; text: string }) => `${noteTitle(path)}\n${p.crumb ?? ""}\n${p.text}`;
+		// Counted without "can" and "you", which any note may have.
+		const count = (text: string) => {
+			const words = new Set(lexTokens(text));
+			return telling.filter((t) => hasTerm(words, t)).length;
+		};
+		let most = 1;
+		for (const h of byWords) {
+			const chunk = this.files.get(h.path)?.chunks[h.idx];
+			if (chunk) most = Math.max(most, count(whole(h.path, chunk)));
+		}
+		return found.filter((p) => {
+			const text = whole(p.path, p);
+			return p.words?.matched === p.words?.terms || absentFrom(lacking, text).length < lacking.length || count(text) > most;
+		});
 	}
 
-	/** Whether the notes the index has not got as they are now are read quickly. Those that are left out do not count: they are few (`whole`), and read once. */
+	/** Whether the notes the index has not got as they are now are read quickly. Those that are left out do not count: they are few (`whole`), and one is read once, or known not to be readable. */
 	private get fewUnread(): boolean {
 		return this.unread.size - this.refused.size <= UNREAD_CHECK_NOTES;
 	}
@@ -1104,18 +1133,14 @@ export class SemanticIndex {
 		if (this.unread.size > UNREAD_CHECK_NOTES) return [];
 		const seq = this.unreadSeq;
 		let chars = 0;
-		for (const path of Array.from(this.unread.keys())) {
-			// Gone without a word from the vault: there is no text to hold the word; the next sync forgets the note.
-			if (!this.vault.exists(path)) continue;
-			let text: string;
-			try {
-				text = await this.vault.read(path);
-			} catch {
-				return [];
-			}
+		// (One that is gone without a word from the vault is not listed: there is no text to hold the word; the next sync forgets the note.)
+		for (const note of this.vault.listNotes()) {
+			if (!this.unread.has(note.path) || !this.vault.exists(note.path)) continue;
+			const text = await this.aside.read(note);
+			if (text === null) return [];
 			chars += text.length;
 			if (chars > UNREAD_CHECK_CHARS) return [];
-			absent = absentFrom(absent, `${noteTitle(path)}\n${text}`);
+			absent = absentFrom(absent, `${noteTitle(note.path)}\n${text}`);
 			if (absent.length === 0) return absent;
 		}
 		// A note changed while these were being read: what was checked is not the vault as it is now.
@@ -1233,11 +1258,15 @@ export class SemanticIndex {
 				let content: string;
 				try {
 					content = await this.vault.read(path);
+					this.aside.tryAgain(path);
 				} catch (err) {
 					// Deleted between the look and the read: one note less, not an error that ends the pass.
 					if (!this.vault.exists(path)) this.remove(path);
 					// There and not to be read (held by another program, or not on this disk but in a cloud): the others are.
-					else this.leaveOut(path, stat, (err as Error).message, mark);
+					else {
+						this.leaveOut(path, stat, (err as Error).message, mark);
+						if (stat) this.aside.cannotRead({ path, ...stat });
+					}
 					continue;
 				}
 				// By the name that is set now: it may be written another way than the index has it, and a server may know only that one.
@@ -1262,7 +1291,7 @@ export class SemanticIndex {
 				} catch (err) {
 					if (err instanceof RefusedNote) {
 						this.leaveOut(path, stat, err.message, mark);
-						if (this.files.size > 0 || refusedFirst.push(path) < REFUSED_FROM_THE_FIRST) continue;
+						if (this.totalChunks > 0 || refusedFirst.push(path) < REFUSED_FROM_THE_FIRST) continue;
 						for (const p of refusedFirst) if (this.refused.delete(p)) this.queue.add(p);
 						throw err;
 					}
@@ -1343,8 +1372,7 @@ export class SemanticIndex {
 		}
 		// (Read halfway, it would be written without the other half.)
 		if (!this.loaded) return;
-		// (Unless there is nothing to embed: then what is saved is of notes that are gone or excluded.)
-		if (this.replacing && (!this.dirty || this.unread.size > 0 || !this.compared)) return this.siftKept();
+		if (this.replacing) return this.siftKept();
 		if (!this.dirty) return;
 		this.dirty = false;
 		this.lastFlush = Date.now();

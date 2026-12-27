@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Agent, PRE_SEARCH_LIMIT, newConversation, type AgentConfig } from "../src/agent";
 import { BusyGate } from "../src/busy";
 import { headingTarget } from "../src/citations";
@@ -15,7 +15,7 @@ import { isExcluded } from "../src/settings";
 import { describePassage } from "../src/tool-cards";
 import { ALL_TOOLS, searchPassages } from "../src/tools";
 import type { ChatMessage, FoundBlock, Passage, ToolContext } from "../src/types";
-import { WordIndex } from "../src/word-index";
+import { RETRY_MS, WordIndex } from "../src/word-index";
 import { bare, FakeOllama, FakeVault, type Scripted } from "./fakes";
 
 /**
@@ -266,6 +266,35 @@ describe("searching by words alone", () => {
 		const second = new WordIndex(broken, { shouldIndex });
 		expect((await second.search("gantry", 10)).length).toBeGreaterThan(0);
 		expect(await second.search("hall sensors", 10)).toEqual([]);
+	});
+
+	it("tries a note that cannot be read again when it changed, or a minute later, and not with every search", async () => {
+		const { all, vault, shouldIndex } = vaultWith();
+		let held = true;
+		let tried = 0;
+		const read = vault.read.bind(vault);
+		vault.read = async (p: string) => {
+			if (p === "Ideas/Sensors.md" && ++tried && held) throw new Error("EBUSY: resource busy or locked");
+			return read(p);
+		};
+		const clock = vi.spyOn(performance, "now").mockReturnValue(1000);
+		try {
+			const words = new WordIndex(vault, { shouldIndex });
+			for (const query of ["gantry", "hall sensors", "pump"]) await words.search(query, 5);
+			expect(tried).toBe(1);
+			await all.modify("Ideas/Sensors.md", "Hall sensors, and a capybara.");
+			await words.search("gantry", 5);
+			await words.search("capybara", 5);
+			expect(tried).toBe(2);
+			held = false;
+			clock.mockReturnValue(1000 + RETRY_MS - 1);
+			expect(await words.search("capybara", 5)).toEqual([]);
+			clock.mockReturnValue(1000 + RETRY_MS);
+			expect((await words.search("capybara", 5)).map((h) => h.path)).toEqual(["Ideas/Sensors.md"]);
+			expect(tried).toBe(3);
+		} finally {
+			clock.mockRestore();
+		}
 	});
 
 	it("runs one comparison with the vault for searches made at the same moment", async () => {
@@ -709,6 +738,9 @@ describe("the passages the agent's own search found", () => {
 		const out = await searchPassages.execute({ query: QUESTION }, byWords);
 		expect(out).toMatch(/words only/);
 		expect(out).not.toMatch(/None of these is a close match/);
+		// A note the index lacks among others that are far: the best score is that of a meaning, not a share of words.
+		const both = { ...ctx, searchPassages: async () => [{ ...PASSAGE, score: 0.75, by: "words" as const, words: { matched: 3, terms: 4 } }, { ...PASSAGE, score: 0.21, words: undefined }] } as unknown as ToolContext;
+		expect(await searchPassages.execute({ query: QUESTION }, both)).toContain("None of these is a close match (best score 0.21)");
 	});
 });
 
@@ -845,6 +877,12 @@ describe("passages that are no close match", () => {
 		// Nothing is claimed for a model the threshold was not measured on, for passages found by words, or for none.
 		expect(weakMatch([far(0.1)], undefined)).toBe(false);
 		expect(weakMatch([{ ...far(0.1), by: "words" }], 0.64)).toBe(false);
+		// One found by some of its words says nothing of the others, however high its share is; one with every word does.
+		const share = (matched: number, terms: number) => ({ ...far(matched / terms, { matched, terms }), by: "words" as const });
+		expect(weakMatch([share(1, 4), far(0.21)], 0.64)).toBe(true);
+		expect(weakMatch([share(3, 4), far(0.21)], 0.64)).toBe(true);
+		expect(weakMatch([share(3, 4), far(0.7)], 0.64)).toBe(false);
+		expect(weakMatch([share(4, 4), far(0.21)], 0.64, "gantry supply")).toBe(false);
 		expect(weakMatch([], 0.64)).toBe(false);
 	});
 

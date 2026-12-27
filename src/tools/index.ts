@@ -540,7 +540,7 @@ export const searchPassages: ToolDefinition = {
 		}
 		// When nothing is close in meaning and no passage has the question's words, say so: six
 		// plausible-looking passages otherwise read as "the answer is in here somewhere".
-		const best = Math.max(...passages.map((p) => p.score));
+		const best = Math.max(...passages.filter((p) => p.by !== "words").map((p) => p.score));
 		// Found by their words alone (no embedding index, or it could not be asked): the score is
 		// the share of the question's words a passage has, so the cosine threshold does not apply,
 		// and the model is told what kind of match these are.

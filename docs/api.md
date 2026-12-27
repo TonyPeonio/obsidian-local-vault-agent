@@ -32,7 +32,9 @@ query can come before one with a higher score. Do not sort or cut the result by 
 searches by the words alone otherwise: without the index, while the index is still being built,
 or while a reply or a job has the model (`score` is then the share of the query's words the
 passage has, 0 to 1). A note the index lacks (the model server refused it, or it was written just
-now) is found by its words in both cases, with that share as its `score`. The two scores are not comparable with each other. Like `/find`, it
+now) has only its words: among passages found by meaning it is there when it has every word of the
+query, or one that no indexed note has, or at least two and more than any indexed passage found, and its
+`score` is that share too. The two scores are not comparable with each other. Like `/find`, it
 returns passages found by meaning only when one is a close match, and an empty list when nothing
 matches. `heading` is the heading the passage stands under, empty for the
 text before the first heading. An empty `paths` list finds nothing.

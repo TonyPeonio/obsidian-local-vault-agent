@@ -179,6 +179,17 @@ describe("one note of a hundred that is not to be had", () => {
 		await x.index.syncAll();
 		await x.index.flush();
 		expect(x.disk.entry(BAD)).toBeUndefined();
+		// Changed, and its folder excluded before it is tried again.
+		const z = start();
+		z.server.says = refusing("subject50.");
+		await z.index.syncAll();
+		await z.vault.modify(BAD, "Shorter now.");
+		const first = z.index.syncAll();
+		z.state.excluded = BAD;
+		z.index.scopeChanged();
+		await Promise.all([first, z.index.syncAll()]);
+		await z.index.flush();
+		expect(z.disk.entry(BAD)).toBeUndefined();
 		// Deleted while Obsidian was closed.
 		const y = start();
 		y.server.says = refusing("subject50.");
@@ -299,6 +310,15 @@ describe("more than a few of them", () => {
 		await s.index.syncAll();
 		expect(s.index.status()).toMatchObject({ indexedFiles: 100, pending: 0, lastError: undefined });
 		expect(s.index.whole).toBe(true);
+	});
+
+	it("the same when the first note is empty: that one is in the index without the server", async () => {
+		const s = start({ vault: new FakeVault({ "A.md": "", ...notes(100) }) });
+		s.server.says = refusing("Note");
+		await s.index.syncAll();
+		expect(s.server.asked.filter((x) => x[0] !== "note").length).toBe(2 * REFUSED_FROM_THE_FIRST);
+		expect(s.index.status()).toMatchObject({ indexedFiles: 1, pending: 100, building: false, lastError: TOO_LONG });
+		expect(s.leftOut()).toBeUndefined();
 	});
 
 	it("neighbours in one folder do not end the pass, however many they are", async () => {

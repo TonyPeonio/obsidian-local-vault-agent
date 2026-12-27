@@ -347,6 +347,34 @@ describe("another embedding model", () => {
 		}
 	});
 
+	it.each(["excluded", "deleted"])("from the start on, which the server lacks: a note that was %s while Obsidian was closed is taken out of the saved index", async (how) => {
+		const first = await indexed();
+		first.vault.seed("Private/Diary.md", "The secret.");
+		await first.index.syncAll();
+		await first.index.flush();
+		expect(JSON.stringify(first.disk.files)).toContain("The secret.");
+		const s = await reopened(first, "god");
+		if (how === "excluded") s.state.excluded = "Private/";
+		else await s.vault.trash("Private/Diary.md");
+		s.server.says = (model) => (model === "god" ? MISSING : null);
+		await s.index.load();
+		await s.index.syncAll();
+		await s.index.flush();
+		expect(JSON.stringify(s.disk.files)).not.toContain("The secret.");
+		expect([s.disk.model, Object.keys(s.disk.files).length]).toEqual(["good", N]);
+	});
+
+	it("set before the last change was saved: a deleted note does not stay in the index that is kept", async () => {
+		const s = await indexed(1);
+		await s.vault.trash(name(0));
+		s.index.remove(name(0));
+		s.state.model = "god";
+		s.server.says = () => MISSING;
+		await s.index.syncAll();
+		await s.index.flush();
+		expect(s.disk.files).toEqual({});
+	});
+
 	it("the same one under its other name is no other: nothing is embedded again", async () => {
 		const first = await indexed();
 		for (const spelt of ["good:latest", "Good", " good "]) {
@@ -370,5 +398,113 @@ describe("another embedding model", () => {
 		s.state.model = "good";
 		await s.index.syncAll();
 		expect(s.index.status()).toMatchObject({ indexedFiles: 1, lastError: undefined });
+	});
+});
+
+/** Such a note gets into the index without the server, so it says nothing of what the server can do. */
+describe("a note without text", () => {
+	const TEXTLESS = [
+		["empty", ""],
+		["only properties", "---\ntags: a\n---\n"],
+		["only a heading", "# Ideas\n"],
+	];
+	/** The index of `N` notes and of one more, the first in the vault. */
+	async function withFirst(text: string) {
+		const vault = new FakeVault({ "A.md": text, ...Object.fromEntries(Array.from({ length: N }, (_, i) => [name(i), `Note ${i} is about subject${i}.`])) });
+		const s = start(vault, new Disk(), "good");
+		await s.index.syncAll();
+		await s.index.flush();
+		expect([s.disk.model, Object.keys(s.disk.files).length]).toEqual(["good", N + 1]);
+		return s;
+	}
+
+	it.each(TEXTLESS)("(%s) read first with a model the server lacks: the saved index stays, and serves again with its own", async (_what, text) => {
+		const s = await reopened(await withFirst(text), "god");
+		const before = s.disk.text;
+		s.server.says = (model) => (model === "god" ? MISSING : null);
+		await s.index.load();
+		await s.index.syncAll();
+		await s.index.flush();
+		expect(s.disk.text === before).toBe(true);
+		expect(s.index.status().lastError).toBe(MISSING.message);
+		s.state.model = "good";
+		s.server.asked.length = 0;
+		await s.index.syncAll();
+		expect([s.server.asked, s.index.whole, s.index.status().indexedFiles]).toEqual([[], true, N + 1]);
+		await s.index.flush();
+		expect(s.disk.text === before).toBe(true);
+	});
+
+	it("made later (Ctrl+N), renamed and deleted: the saved index stays", async () => {
+		const s = await reopened(await indexed(), "god");
+		const before = s.disk.text;
+		s.server.says = (model) => (model === "god" ? MISSING : null);
+		await s.index.syncAll();
+		s.vault.seed("Untitled.md", "");
+		s.index.touch("Untitled.md");
+		s.index.enqueue("Untitled.md");
+		await s.index.idle();
+		// Each pass tries the next note of the queue, until it is the turn of the empty one.
+		for (let i = 0; i <= N && s.index.status().indexedFiles === 0; i++) await s.index.syncAll();
+		expect(s.index.status().indexedFiles).toBe(1);
+		await s.index.flush();
+		expect(s.disk.text === before).toBe(true);
+		await s.vault.rename("Untitled.md", "Later.md");
+		s.index.rename("Untitled.md", "Later.md");
+		await s.index.idle();
+		await s.index.flush();
+		expect(s.disk.text === before).toBe(true);
+		await s.vault.trash("Later.md");
+		s.index.remove("Later.md");
+		await s.index.flush();
+		expect(s.disk.text === before).toBe(true);
+	});
+
+	it.each(TEXTLESS)("(%s) read first in a rebuild whose server goes away: the index on the disk is there at the next start", async (_what, text) => {
+		const s = await withFirst(text);
+		const before = s.disk.text;
+		s.server.says = (_model, inputs) => (inputs[0] === "note" ? null : DOWN);
+		await s.index.syncAll(true);
+		await s.index.flush();
+		expect(s.disk.text === before).toBe(true);
+		const again = await reopened(s, "good");
+		await again.index.syncAll();
+		expect([again.index.status().indexedFiles, again.server.asked]).toEqual([N + 1, []]);
+	});
+
+	it("nothing but such notes in the vault: another model, or a rebuild, does not cost what is saved", async () => {
+		const first = await indexed(3);
+		const before = first.disk.text;
+		for (const how of ["another model", "a rebuild"]) {
+			const s = await reopened(first, how === "a rebuild" ? "good" : "other");
+			for (let i = 0; i < 3; i++) await s.vault.modify(name(i), "");
+			await s.index.syncAll(how === "a rebuild");
+			await s.index.flush();
+			expect([s.index.status().indexedFiles, s.index.status().pending, s.disk.text === before], how).toEqual([3, 0, true]);
+		}
+		// With its own model the index on the disk follows the notes again.
+		const s = await reopened(first, "good");
+		await s.index.syncAll();
+		await s.index.flush();
+		expect(Object.values(s.disk.files).map((f) => f.chunks)).toEqual([[], [], []]);
+	});
+
+	it("is saved with the others once one of them is embedded, and by itself where nothing was saved", async () => {
+		const s = await reopened(await withFirst(""), "other");
+		await s.index.syncAll();
+		await s.index.flush();
+		expect([s.disk.model, Object.keys(s.disk.files).length]).toEqual(["other", N + 1]);
+		const fresh = start(new FakeVault({ "A.md": "" }), new Disk(), "good");
+		await fresh.index.syncAll();
+		await fresh.index.flush();
+		expect([fresh.disk.model, Object.keys(fresh.disk.files)]).toEqual(["good", ["A.md"]]);
+		// The next model finds no passage to keep, and is not asked for a word before there is a text.
+		fresh.state.model = "other";
+		await fresh.index.syncAll();
+		expect(fresh.server.asked).toEqual([]);
+		await fresh.vault.modify("A.md", "Some text.");
+		await fresh.index.syncAll();
+		await fresh.index.flush();
+		expect([fresh.disk.model, fresh.embedded()]).toEqual(["other", ["A\nSome text."]]);
 	});
 });

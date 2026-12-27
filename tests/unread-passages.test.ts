@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { SemanticIndex, UNREAD_CHECK_NOTES } from "../src/index";
 import LocalVaultAgentPlugin from "../src/main";
 import { OllamaError, type OllamaClient } from "../src/ollama";
+import { weakMatch } from "../src/retrieval";
 import type { Passage } from "../src/types";
 import { amongMeaning, amongWords } from "../src/unread-passages";
 import { WordIndex } from "../src/word-index";
@@ -17,9 +18,10 @@ const REFUSED = "Aside/Odd.md";
 const notes = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`N/${String(i).padStart(3, "0")}.md`, `# Topic ${i}\n\nThe gantry report on subject${i} was filed.`]));
 
 /** The plugin's own searches over a vault with an index whose server refuses each text with "zeppelin". */
-async function plugin(over: { count?: number; more?: Record<string, string> } = {}) {
+async function plugin(over: { count?: number; more?: Record<string, string>; dims?: number; held?: string[]; refuses?: string } = {}) {
 	const all = new FakeVault({ ...notes(over.count ?? 100), [REFUSED]: "# Hangar\n\nThe zeppelin hangar was sold in spring.", ...over.more });
-	const state = { excluded: "-", down: false };
+	const state = { excluded: "-", down: false, held: over.held ?? [] };
+	const refuses = over.refuses ?? "zeppelin";
 	const shown = (p: string) => p.endsWith(".md") && !p.startsWith(state.excluded);
 	const reads: string[] = [];
 	const vault = Object.assign(Object.create(all) as FakeVault, {
@@ -28,14 +30,15 @@ async function plugin(over: { count?: number; more?: Record<string, string> } = 
 		read: async (p: string) => {
 			if (!shown(p)) throw new Error(`an excluded note was read: ${p}`);
 			reads.push(p);
+			if (state.held.includes(p)) throw new Error("The cloud operation was unsuccessful");
 			return all.read(p);
 		},
 	});
-	const ollama = new FakeOllama([], 32);
+	const ollama = new FakeOllama([], over.dims ?? 32);
 	const client = {
 		embed: async (model: string, inputs: string[]) => {
 			if (state.down) throw new OllamaError("Cannot reach http://localhost:11434");
-			if (inputs.some((x) => x.startsWith("search_document") && x.includes("zeppelin"))) throw new OllamaError("unsupported value: NaN", 500);
+			if (inputs.some((x) => x.startsWith("search_document") && x.includes(refuses))) throw new OllamaError("unsupported value: NaN", 500);
 			return ollama.embed(model, inputs);
 		},
 	} as unknown as OllamaClient;
@@ -92,6 +95,40 @@ describe("a note the server refused", () => {
 		expect(mixed[0].startsWith("N/")).toBe(true);
 	});
 
+	it("does not make a close match of what is far: one word of many in it is one word of many", async () => {
+		const query = "What did the dentist say about my wisdom teeth?";
+		const more = { "Aside/Gears.md": "The gear has worn teeth, zeppelin." };
+		const out = await plugin({ more, dims: 256 });
+		const indexed = await plugin({ more, dims: 256, refuses: "nothing" });
+		expect([out.index.status().leftOut?.length, indexed.index.status().leftOut]).toEqual([2, undefined]);
+		for (const s of [out, indexed]) {
+			const { passages } = await s.p.findPassages(query, { limit: 4 });
+			// The model is given it, with the remark that none is close, and the chat shows no cards.
+			expect(passages[0].path).toBe("Aside/Gears.md");
+			expect(weakMatch(passages, 0.64, query)).toBe(true);
+			// And /find shows it alone, not the notes that are merely the nearest.
+			expect(await s.p.findPassages(query, { closeOnly: true })).toMatchObject({ kind: "words", passages: [{ path: "Aside/Gears.md" }] });
+			expect(await s.paths(query, { closeOnly: true })).toHaveLength(1);
+		}
+	});
+
+	it("is found by most of the words of a question, each of which is in some other note", async () => {
+		const query = "Who approved the crane budget for the harbour?";
+		const others = { "N/a.md": "Anna called again.", "N/b.md": "The visa was approved.", "N/c.md": "A crane flew by.", "N/d.md": "The budget is tight.", "N/e.md": "The harbour is deep." };
+		const more = { ...others, "Aside/Answer.md": "Anna approved the crane budget. zeppelin" };
+		const s = await plugin({ more, dims: 256 });
+		expect((await s.paths(query, { limit: 4 }))[0]).toBe("Aside/Answer.md");
+		expect((await s.p.hybridSearch(query, 8))[0].path).toBe("Aside/Answer.md");
+		expect((await s.paths(query, { closeOnly: true }))[0]).toBe("Aside/Answer.md");
+		// Not where a note of the index has as many of them: that one is ranked by its meaning too.
+		const as = await plugin({ more: { ...more, "N/f.md": "The crane budget was approved." }, dims: 256 });
+		expect(await as.paths(query, { limit: 4 })).not.toContain("Aside/Answer.md");
+		// One word of it is a coincidence, and so are "can" and "you".
+		expect(await s.paths("Which crane did the walrus see?", { limit: 4 })).not.toContain("Aside/Answer.md");
+		const talk = await plugin({ more: { "Aside/Talk.md": "You can do it, zeppelin." }, dims: 256 });
+		expect(await talk.paths("Can you tell me about the walrus?", { limit: 4 })).not.toContain("Aside/Talk.md");
+	});
+
 	it("is searched within the folders asked for, and not at all once its own is excluded", async () => {
 		const s = await plugin();
 		expect(await s.paths("zeppelin hangar", { closeOnly: true, paths: ["N/"] })).not.toContain(REFUSED);
@@ -106,6 +143,67 @@ describe("a note the server refused", () => {
 		await s.index.syncAll();
 		expect(await s.paths("zeppelin hangar", { closeOnly: true })).toEqual([]);
 		expect(s.reads).toEqual([]);
+	});
+});
+
+describe("a note that cannot be read", () => {
+	const HELD = Array.from({ length: 5 }, (_, i) => `Cloud/${i}.md`);
+	const held = Object.fromEntries(HELD.map((p) => [p, "The marmots."]));
+
+	it("is not tried by any search: the index did, and does again with each comparison", async () => {
+		const s = await plugin({ count: 200, more: held, held: HELD });
+		expect([s.index.whole, s.index.status().leftOut?.length]).toEqual([true, 6]);
+		const cloud = () => s.reads.filter((p) => p.startsWith("Cloud/")).length;
+		const search = async () => {
+			for (const query of ["gantry report subject7", "marmots", "zeppelin hangar"]) {
+				await s.paths(query, { limit: 4 });
+				await s.paths(query, { closeOnly: true, wordsOnly: true });
+				await s.p.hybridSearch(query, 8);
+				await s.index.absentWords(query);
+			}
+		};
+		await search();
+		expect(cloud()).toBe(0);
+		// It may have the word.
+		expect(await s.index.absentWords("the marmots")).toEqual([]);
+		// There again, in the same version: found from the next comparison on.
+		s.state.held = [];
+		await s.index.syncAll();
+		expect((await s.paths("marmots", { closeOnly: true, wordsOnly: true })).sort()).toEqual(HELD);
+		expect(s.index.status().leftOut).toHaveLength(1);
+	});
+
+	it("and that the index has not come to yet is tried once, and again when it changes, with a comparison, and when the index could read it", async () => {
+		const s = await plugin({ held: HELD });
+		s.state.down = true;
+		const NEW = HELD[0];
+		s.all.seed(NEW, "The marmots.");
+		// (The pause after an edit is not over.)
+		s.index.touch(NEW);
+		const found = async () => {
+			s.reads.length = 0;
+			const paths = [...(await s.index.searchWords("marmots", 5)), ...(await s.index.searchWords("marmots", 5))].map((p) => p.path);
+			return [[...paths, ...(await s.index.absentWords("the marmots"))], s.reads.filter((p) => p === NEW).length];
+		};
+		expect(await found()).toEqual([[], 1]);
+		expect(await found()).toEqual([[], 0]);
+		await s.all.modify(NEW, "Two marmots.");
+		s.index.touch(NEW);
+		expect(await found()).toEqual([[], 1]);
+		s.state.held = [];
+		expect(await found()).toEqual([[], 0]);
+		await s.index.syncAll();
+		expect((await found())[0]).toEqual([NEW, NEW]);
+		// Held once more, and free again when the index takes it up; the server refuses it then.
+		s.state.held = HELD;
+		await s.all.modify(NEW, "Three marmots and a zeppelin.");
+		s.index.touch(NEW);
+		expect(await found()).toEqual([[], 1]);
+		Object.assign(s.state, { held: [], down: false });
+		s.index.enqueue(NEW);
+		await s.index.idle();
+		expect(s.index.status().leftOut?.map((n) => n.path)).toContain(NEW);
+		expect((await found())[0]).toEqual([NEW, NEW]);
 	});
 });
 

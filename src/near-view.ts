@@ -14,6 +14,10 @@ const EDITED_MS = 2000;
 /** A list that takes longer than this says that it is being made (the first one reads every note once). */
 const SLOW_MS = 400;
 
+type Meaning = ReturnType<LocalVaultAgentPlugin["meaningSearch"]>;
+/** Which line stands under a list by words. The notes that are read by and by change the count in it, and not the line. */
+const lineOf = (state: Meaning): string => (typeof state === "string" ? state : "leftOut" in state ? "leftOut" : "building");
+
 /** The notes closest to the open one, in the sidebar, kept up with whatever note is open. */
 export class NearView extends ItemView {
 	navigation = false;
@@ -23,6 +27,8 @@ export class NearView extends ItemView {
 	private shownFor: string | null = null;
 	/** What is on screen, to leave it alone (and the scroll position, and the focus) while it stays the same. */
 	private drawn = "";
+	/** Which line stands under the list on screen (`lineOf`); null when the list has none. */
+	private line: string | null = null;
 	/** The list on screen may be out of date. */
 	private stale = true;
 	private timer: number | null = null;
@@ -59,7 +65,12 @@ export class NearView extends ItemView {
 		this.registerEvent(metadataCache.on("changed", (file) => file.path === this.shownFor && this.outdated(EDITED_MS)));
 		this.registerEvent(vault.on("delete", () => this.outdated(OPENED_MS)));
 		this.registerEvent(vault.on("rename", () => this.outdated(OPENED_MS)));
-		this.register(this.plugin.onIndexStatus((s) => !s.building && s.pending === 0 && this.outdated(OPENED_MS)));
+		this.register(
+			this.plugin.onIndexStatus((s) => {
+				// All is read. Or it stopped before that, or goes on again: then the line under the list is no longer true.
+				if ((!s.building && s.pending === 0) || (this.line !== null && this.line !== lineOf(this.plugin.meaningSearch()))) this.outdated(OPENED_MS);
+			}),
+		);
 		this.look();
 	}
 
@@ -115,6 +126,7 @@ export class NearView extends ItemView {
 
 	/** One line instead of a list. */
 	private say(text: string): void {
+		this.line = null;
 		if (this.drawn === text) return;
 		this.drawn = text;
 		this.contentEl.empty();
@@ -123,6 +135,7 @@ export class NearView extends ItemView {
 
 	private draw(list: NearList): void {
 		const state = this.plugin.meaningSearch();
+		this.line = list.kind === "words" ? lineOf(state) : null;
 		const drawn = JSON.stringify([list, state]);
 		if (drawn === this.drawn) return;
 		this.drawn = drawn;
@@ -171,7 +184,7 @@ export class NearView extends ItemView {
 	}
 
 	/** Under a list made by words: what search by meaning would add, or how far it is. */
-	private drawHint(root: HTMLElement, state: ReturnType<LocalVaultAgentPlugin["meaningSearch"]>): void {
+	private drawHint(root: HTMLElement, state: Meaning): void {
 		if (state === "on") return;
 		const hint = root.createDiv({ cls: "lva-near-hint" });
 		if (state !== "off") {
