@@ -73,6 +73,10 @@ describe("a double-click that closed one dialog and lands in the next", () => {
 		expect([strayClick(1, 0), strayClick(2, 100), strayClick(2, SEPARATE_ACTION_MS + 100)]).toEqual([true, true, true]);
 		expect([strayClick(1, SEPARATE_ACTION_MS), strayClick(2, 2 * SEPARATE_ACTION_MS), strayClick(0, 0), strayClick(1, Date.now())]).toEqual([false, false, false, false]);
 	});
+
+	it("but a click after one on something else is meant for the dialog that opened, however quick it is", () => {
+		expect([strayClick(1, 0, 1), strayClick(1, 0, 2), strayClick(2, 0, 2)]).toEqual([true, false, true]);
+	});
 });
 
 describe("a double-click on the dialog", () => {

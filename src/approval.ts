@@ -61,9 +61,11 @@ export function separateAction(swappedAt: number | null, now: number): boolean {
  * Whether a click is the second one of a double-click whose first closed the dialog before: the next change of the same
  * message is shown at the same place at once, and nobody has read it yet. `detail` is what the browser counts, 0 for a
  * click that no pointer made; `since` is how long ago a pointer closed a dialog. (People can set a double-click to be slow.)
+ * It can count a second click as a first one when the button under it is another. But when the pointer was pressed more
+ * than once since then, there was a click on something else, and this one is meant for the dialog that it opened.
  */
-export function strayClick(detail: number, since: number): boolean {
-	return detail >= 1 && since < (detail > 1 ? 2 : 1) * SEPARATE_ACTION_MS;
+export function strayClick(detail: number, since: number, presses = 1): boolean {
+	return detail > 1 ? since < 2 * SEPARATE_ACTION_MS : detail === 1 && presses <= 1 && since < SEPARATE_ACTION_MS;
 }
 
 export interface KeyPress {

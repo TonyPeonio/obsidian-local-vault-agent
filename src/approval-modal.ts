@@ -5,7 +5,7 @@ import { PartChoice } from "./diff-parts";
 import { t } from "./i18n";
 import { newRisks, riskText, type Risk } from "./note-risks";
 import type { ApprovalDecision, ApprovalRequest } from "./types";
-import { stillTyping } from "./typing";
+import { pointerPresses, stillTyping } from "./typing";
 
 /** More than these are only counted: the box must not push the diff out of sight. */
 const RISKS_SHOWN = 5;
@@ -13,8 +13,8 @@ const RISKS_SHOWN = 5;
 /** So much of a part's first line is in the name of its box. */
 const PART_NAME_CHARS = 80;
 
-/** When a pointer last closed one of these dialogs (ms): the next one can open under it at once. */
-let closedByClickAt = 0;
+/** When a pointer last closed one of these dialogs (ms), and how often it had been pressed by then: the next one can open under it at once. */
+let closedByClick = { at: 0, presses: 0 };
 
 const sameRisk = (a: Risk, b: Risk) => a.kind === b.kind && a.key === b.key;
 
@@ -340,7 +340,7 @@ export class ApprovalModal extends Modal {
 	}
 
 	private act(action: ApprovalAction, click?: MouseEvent): void {
-		if (click && strayClick(click.detail, Date.now() - closedByClickAt)) return;
+		if (click && strayClick(click.detail, Date.now() - closedByClick.at, pointerPresses() - closedByClick.presses)) return;
 		// Nor does the second click on what opened the dialog.
 		if (click && click.detail > 1 && writes(action) && strayClick(click.detail, Date.now() - this.openedAt)) return;
 		// With nothing ticked there is nothing to approve, and "all further changes" is not what an empty choice says.
@@ -349,7 +349,7 @@ export class ApprovalModal extends Modal {
 		if (writes(action) && !separateAction(this.swappedAt, Date.now())) return;
 		const next = approvalStep(this.stage, action, this.all);
 		if (next.decision) {
-			if (click && click.detail > 0) closedByClickAt = Date.now();
+			if (click && click.detail > 0) closedByClick = { at: Date.now(), presses: pointerPresses() };
 			this.finish(next.decision);
 			return;
 		}

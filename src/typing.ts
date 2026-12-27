@@ -14,6 +14,10 @@ let typedAt: number | null = null;
 /** The field in which Enter or Esc was pressed last. What was typed there is finished once the field is empty or gone: the message was sent, the command chosen. */
 let left: HTMLInputElement | null = null;
 
+/** How often a pointer was pressed. */
+let presses = 0;
+export const pointerPresses = (): number => presses;
+
 /** To be told of every key pressed in a window of Obsidian. */
 export function keyPressed(e: Key): void {
 	const el = e.target as Partial<HTMLElement> | null;
@@ -38,6 +42,7 @@ export function keyPressed(e: Key): void {
 
 /** A click is something else than typing: what opens after it was asked for. */
 export function pointerPressed(): void {
+	presses++;
 	typedAt = null;
 }
 

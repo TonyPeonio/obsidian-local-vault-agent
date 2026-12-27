@@ -209,6 +209,29 @@ describe("the approval dialog", () => {
 		expect(await second.result).toBe("approve");
 	});
 
+	it("a click counts at once when something else was clicked since the last dialog closed", async () => {
+		const press = (b: HTMLElement) => {
+			pointerPressed();
+			b.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+		};
+		pointerPressed();
+		const first = open(new ApprovalModal(app, req));
+		press(button(first, t("approve.approve")));
+		expect(await first.result).toBe("approve");
+		// The next one of a batch, under the same pointer.
+		const second = open(new ApprovalModal(app, req));
+		press(button(second, t("approve.approve")));
+		expect(Modal.opened).toHaveLength(1);
+		second.close();
+		// (The tests in a real Obsidian are this quick: they waited for a change that was never written.)
+		const chip = document.body.appendChild(document.createElement("button"));
+		press(chip);
+		chip.remove();
+		const third = open(new ApprovalModal(app, req));
+		press(button(third, t("approve.approve")));
+		expect(await third.result).toBe("approve");
+	});
+
 	it("offers 'approve all' only where it has a meaning", () => {
 		const labels = (scope: "none" | "chat" | "batch") => Array.from(el(open(new ApprovalModal(app, req, scope))).querySelectorAll("button"), (b) => b.textContent);
 		expect(labels("none")).toEqual([t("approve.reject"), t("approve.approve")]);
