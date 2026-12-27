@@ -64,15 +64,15 @@ const DENIED = new RegExp(
 	"i",
 );
 /** "Which lectures did I | skip in", and not "What open tasks do I have, | skip". */
-const ASKS_WHAT = /\b(?:did|do|does)\s+(?:I|we|he|she|they)\s+(?:(?!(?:have|need|want|know|see|read|write|get|use|do)\s)[\w'’]+\s+)?$/i;
+const ASKS_WHAT = /\b(?:did|do|does)\s+(?:I|we|he|she|they)\s+(?:(?:[a-z]+ly|often|sometimes|always|never|ever|also|just|even|not|still|already|first|last|then|once|all|both)\s+)?$/i;
 /** "What have I not read | outside", "Is there nothing | outside": asked is what is missing elsewhere, and nothing is forbidden. */
-const NO_ORDER = /\b(?:there\s+(?:(?:is|was)\s+)?(?:nothing|not)|(?:have|has|had|did|do|does|am|are|is|was|were|should|must|may|can|could|shall|would)\s+(?:I|we|you|he|she|they)\s+not(?:\s+[\w'’]+)?)\s+$/i;
+const NO_ORDER = /\b(?:there\s+(?:(?:is|was)\s+)?(?:nothing|not)|(?:have|has|had|did|does)\s+(?:[\w'’]+\s+){0,3}?not(?:\s+[\w'’]+){0,4}?|(?:do|am|are|is|was|were|should|must|may|can|could|shall|would)\s+(?:I|we|you|he|she|they)\s+not(?:\s+[\w'’]+)?)\s+$/i;
 /** Whether these words say that the folder behind them is not meant. */
 function leavesOut(before: string): boolean {
 	const out = LEAVES_OUT.exec(before);
 	if (!out) return false;
 	const words = before.slice(0, out.index);
-	return !(/^(?:ignore|skip|leave|omit)/i.test(out[0]) ? ASKS_WHAT : DENIED).test(words) || NO_ORDER.test(words);
+	return /^(?:ignore|skip|leave|omit)/i.test(out[0]) ? !ASKS_WHAT.test(words) : !DENIED.test(words) || NO_ORDER.test(words);
 }
 /** "Which notes should I move to", "What could go into", "Notes that belong in": the ones that are asked for are not there yet. */
 const SHOULD_GO = new RegExp(
