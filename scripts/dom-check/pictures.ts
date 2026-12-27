@@ -49,6 +49,9 @@ W.__icons = {
 	clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
 	copy: '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
 	"undo-2": '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
+	history: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>',
+	"file-plus": '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M9 15h6"/><path d="M12 18v-6"/>',
+	pencil: '<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/>',
 	"refresh-cw": '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
 	"clipboard-copy": '<rect width="8" height="4" x="8" y="2" rx="1"/><path d="M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/><path d="M16 4h2a2 2 0 0 1 2 2v4"/><path d="M21 14H11"/><path d="m15 10-4 4 4 4"/>',
 	"file-input": '<path d="M4 22h14a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v4"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M2 15h10"/><path d="m9 18 3-3-3-3"/>',
@@ -189,8 +192,8 @@ const scenes: Record<string, () => Promise<HTMLElement>> = {
 
 /** The pictures of the store's page (docs/store-listing.md): what stands beside each scene, and how much the scene is enlarged. */
 const POSTERS: Record<string, { scene: string; title: string; text: string; zoom: number }> = {
-	answer: { scene: "demo", title: "Ask your notes", text: "The answer links to the passages it came from. The model that writes it runs on your own computer.", zoom: 1.05 },
-	diff: { scene: "diff", title: "Every edit is a diff first", text: "Approve it or not. What was written can be undone later, one change or a whole message at a time.", zoom: 0.9 },
+	answer: { scene: "demo", title: "Ask your notes", text: "The answer links to the passages it came from. The model that writes it runs on your own computer.", zoom: 0.95 },
+	diff: { scene: "diff", title: "Every edit is a diff first", text: "Approve it or not. What was written can be undone later, one change or a whole message at a time.", zoom: 1.05 },
 	garden: { scene: "garden", title: "Tidy the whole vault", text: "Broken links, unlinked mentions, duplicates, orphans: found without any model, with buttons that repair many of them.", zoom: 1 },
 	setup: { scene: "setup", title: "Set up in one click", text: "A checklist finds the model that fits your computer. No account, no API key, no telemetry.", zoom: 0.98 },
 };
@@ -205,9 +208,6 @@ W.__poster = async (name: string) => {
 		demoChat.box.classList.add("tall");
 		await demoChat.type(recorded.question);
 		await until("the turn to end", () => !!demoChat.box.querySelector(".lva-stats"), 20000);
-		demoChat.messages.scrollTop = 0;
-		await sleep(100);
-		demoChat.box.querySelector(".lva-jump")?.remove();
 	}
 	const poster = gallery.createDiv({ cls: "poster" }) as any;
 	const words = poster.createDiv({ cls: "poster-words" });
@@ -216,8 +216,17 @@ W.__poster = async (name: string) => {
 	words.createDiv({ cls: "poster-text", text: p.text });
 	const scene = poster.createDiv({ cls: "poster-scene" });
 	scene.style.setProperty("zoom", String(p.zoom));
+	const height = `${760 / p.zoom}px`;
+	scene.style.setProperty("max-height", height);
+	if (el.classList.contains("tall")) el.style.setProperty("height", height);
 	scene.appendChild(el);
 	await sleep(200);
+	// (Only now: a list that is moved to another place begins at its top, and the chat follows its end again.)
+	const messages = el.querySelector<HTMLElement>(".lva-messages");
+	if (!messages) return;
+	messages.scrollTop = p.scene === "demo" ? 0 : messages.scrollHeight;
+	await sleep(100);
+	el.querySelector(".lva-jump")?.remove();
 };
 
 /** Draws one scene, alone on the page, and says where it is. */

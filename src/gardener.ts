@@ -723,7 +723,7 @@ function sectionLines(r: GardenReport, section: GardenSection): string[] {
 		case "broken":
 			return r.broken.map((b) => `${link(b.path)} links to \`[[${b.target}]]\`${b.suggestion ? ` — it is now ${link(b.suggestion)}${b.learned ? " (from your earlier fixes)" : ""}` : ""}`);
 		case "inboxes":
-			return r.inboxes.map((i) => `${link(i.path)} — ${i.lines} lines`);
+			return r.inboxes.map((i) => `${link(i.path)} — ${plural(i.lines, "line")}`);
 		case "mentions":
 			return r.mentions.map((m) => `${link(m.path)} mentions ${link(m.target)} ${m.count === 1 ? "once" : `${m.count} times`} without linking`);
 		case "duplicates":
@@ -733,7 +733,7 @@ function sectionLines(r: GardenReport, section: GardenSection): string[] {
 		case "orphans":
 			return r.orphans.map((o) => link(o));
 		case "stubs":
-			return r.stubs.map((s) => `${link(s.path)} — ${s.chars} characters`);
+			return r.stubs.map((s) => `${link(s.path)} — ${plural(s.chars, "character")}`);
 	}
 }
 

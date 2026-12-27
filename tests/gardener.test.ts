@@ -491,6 +491,12 @@ describe("duplicates", () => {
 const EMPTY: GardenReport = { generated: "2026-11-07", notes: 3, broken: [], orphans: [], mentions: [], stubs: [], inboxes: [], duplicates: [] };
 
 describe("renderGardenChat", () => {
+	it("says one line and one character where there is one", () => {
+		const md = renderGardenChat({ ...EMPTY, stubs: [{ path: "Templates/Person.md", chars: 1 }], inboxes: [{ path: "Daily/2026-10-01.md", lines: 1 }] }, { hasIndex: false });
+		expect(md).toContain("- [[Templates/Person]] — 1 character\n");
+		expect(md).toContain("- [[Daily/2026-10-01]] — 1 line\n");
+	});
+
 	it("lists each section as plain bullets, never as tasks", async () => {
 		const r = await gardenVault(vaultWithProblems(), { ...OPTS, now: new Date("2026-11-07") });
 		const md = renderGardenChat(r, { hasIndex: false });

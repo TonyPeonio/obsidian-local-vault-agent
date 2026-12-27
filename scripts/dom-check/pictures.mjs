@@ -63,7 +63,7 @@ pre { font-family: "Cascadia Mono", Consolas, ui-monospace, monospace; }
 .poster-name { font-size: 18px; color: var(--text-accent); }
 .poster-title { font-size: 46px; line-height: 1.12; font-weight: 700; margin: 14px 0 18px; color: #fff; }
 .poster-text { font-size: 22px; line-height: 1.45; color: var(--text-muted); }
-.poster-scene .modal { width: 640px; }
+.poster-scene .modal { width: 640px; } .poster-scene .lva-dialog-panel { width: 640px; }
 .poster-scene { flex: none; max-height: 760px; overflow: hidden; border-radius: 10px; border: 1px solid var(--background-modifier-border); box-shadow: 0 18px 50px rgba(0,0,0,.55); background: var(--background-primary); }
 `;
 
@@ -106,6 +106,15 @@ async function build() {
 	const file = join(work, "index.html");
 	writeFileSync(file, `<!doctype html><html><head><meta charset="utf-8"><title>Local Vault Agent: pictures</title><style>${THEME}</style><style>${css}</style></head><body class="theme-dark"><div id="gallery"></div><script>${data}</script><script>${safe(result.outputFiles[0].text)}</script></body></html>`);
 	return file;
+}
+
+/** How many seconds a GIF runs: each of its pictures says for how many hundredths it stands. */
+function lengthOf(gif) {
+	let hundredths = 0;
+	for (let i = gif.indexOf("\x21\xf9\x04", 0, "latin1"); i >= 0; i = gif.indexOf("\x21\xf9\x04", i + 8, "latin1")) {
+		if (gif[i + 7] === 0) hundredths += gif.readUInt16LE(i + 4);
+	}
+	return hundredths / 100;
 }
 
 async function main() {
@@ -162,26 +171,43 @@ async function main() {
 			console.log("demo.gif skipped: ffmpeg is not on the PATH");
 			return;
 		}
-		await size(480, 600);
-		await evaluate("window.__scene('demo')");
 		// Every frame the page draws, with the time it was drawn at, so the recording runs at the speed of the page.
-		const frames = [];
+		let frames = [];
+		/** When the browser last sent one in the size of its window and not of the page (a PNG has its width and height there). ffmpeg would begin anew at it, and drop all before. */
+		let otherSize = 0;
 		cdp.on("Page.screencastFrame", (f) => {
-			const file = join(work, `f${String(frames.length).padStart(5, "0")}.png`);
-			writeFileSync(file, Buffer.from(f.data, "base64"));
-			frames.push({ file, at: f.metadata.timestamp });
 			void cdp.send("Page.screencastFrameAck", { sessionId: f.sessionId });
+			const png = Buffer.from(f.data, "base64");
+			if (png.readUInt32BE(16) !== 480 || png.readUInt32BE(20) !== 600) {
+				otherSize ||= f.metadata.timestamp;
+				return;
+			}
+			const file = join(work, `f${String(frames.length).padStart(5, "0")}.png`);
+			writeFileSync(file, png);
+			frames.push({ file, at: f.metadata.timestamp });
 		});
-		await cdp.send("Page.startScreencast", { format: "png", everyNthFrame: 1, maxWidth: 960, maxHeight: 1200 });
-		await evaluate("window.__demo()");
-		const end = Date.now() / 1000;
-		await cdp.send("Page.stopScreencast");
+		let end = 0;
+		for (let attempt = 1; ; attempt++) {
+			frames = [];
+			otherSize = 0;
+			await size(480, 600);
+			await evaluate("window.__scene('demo')");
+			await cdp.send("Page.startScreencast", { format: "png", everyNthFrame: 1, maxWidth: 960, maxHeight: 1200 });
+			await evaluate("window.__demo()");
+			end = Date.now() / 1000;
+			await cdp.send("Page.stopScreencast");
+			// Its window can change its size at any time, and from then on no frame fits. (In the last four seconds nothing moves.)
+			if (!otherSize || otherSize > end - 4) break;
+			if (attempt === 3) throw new Error("the browser changed the size of its window in each of three recordings");
+		}
 		const list = frames.map((f, i) => `file '${f.file.replace(/\\/g, "/")}'\nduration ${Math.max(0.001, (frames[i + 1]?.at ?? end) - f.at).toFixed(4)}`).join("\n");
 		writeFileSync(join(work, "frames.txt"), `${list}\nfile '${frames[frames.length - 1].file.replace(/\\/g, "/")}'\n`);
 		const gif = join(images, "demo.gif");
 		const made = spawnSync("ffmpeg", ["-y", "-v", "error", "-threads", "2", "-f", "concat", "-safe", "0", "-i", join(work, "frames.txt"), "-vf", "fps=20,scale=720:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=96:stats_mode=diff[p];[b][p]paletteuse=dither=none:diff_mode=rectangle", "-loop", "0", gif], { encoding: "utf8" });
 		if (made.status !== 0) throw new Error(`ffmpeg: ${made.stderr}`);
-		console.log(`${relative(root, gif)}: ${frames.length} frames, ${(end - frames[0].at).toFixed(1)} s, ${Math.round(statSync(gif).size / 1024)} KB`);
+		const seconds = lengthOf(readFileSync(gif));
+		if (Math.abs(seconds - (end - frames[0].at)) > 6) throw new Error(`demo.gif has ${seconds.toFixed(1)} s of the ${(end - frames[0].at).toFixed(1)} s that were recorded`);
+		console.log(`${relative(root, gif)}: ${frames.length} frames, ${seconds.toFixed(1)} s, ${Math.round(statSync(gif).size / 1024)} KB`);
 		if (cdp.thrown.length) throw new Error(cdp.thrown.join("; "));
 		cdp.close();
 	} finally {
