@@ -784,7 +784,7 @@ others only if one of its passages has every word of the question, or a word tha
 has, or more words of the question than any indexed passage found, and at least two, or when it is of a day
 the question names. Words like *can* and *you* do not count for the second and the third. Such passages take at
 most half of the places (rounded up). A few words in common can be a coincidence, so one that has not
-every word of the question stands behind the passage that matches best.
+every word of the question stands behind the passage that matches best, if there is one close to the question.
 
 A note that cannot be read is not found by its words either. It is not tried again with each search, but
 when it changes, when Obsidian starts, with *Update*, and when you open it with *Related notes* beside
