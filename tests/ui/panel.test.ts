@@ -645,11 +645,62 @@ describe("Related notes beside the open one", () => {
 		expect(hint()).toBeUndefined();
 	});
 
+	it("on a computer where a list takes longer than a note does to be read: one list for each other line, not one for each report", async () => {
+		const many = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`N${String(i).padStart(2, "0")}.md`, `The gantry motor number ${i} is about subject${i}.\n`]));
+		const p = await startPlugin({ notes: many, settings: { semanticSearch: true }, server: { models: [{ name: "test-model", capabilities: ["tools"] }, { name: "nomic-embed-text", capabilities: ["embedding"] }] }, ready: false });
+		const { read } = p.app.vault;
+		let waitAt = "N10.md";
+		let go = () => {};
+		p.app.vault.read = p.app.vault.cachedRead = async (file) => {
+			if (file.path === waitAt) {
+				waitAt = "";
+				await new Promise<void>((resolve) => (go = resolve));
+			}
+			return read(file);
+		};
+		await p.app.ready();
+		const { index } = p.plugin;
+		await until("ten notes", () => index.status().indexedFiles === 10 && waitAt === "");
+		p.app.open("N03.md");
+		p.run("related-notes-panel");
+		const root: HTMLElement = (await until("the panel", () => p.app.workspace.getLeavesOfType(NEAR_VIEW_TYPE)[0])).view.contentEl;
+		const hint = () => root.querySelector(".lva-near-hint")?.textContent;
+		p.server.down = true;
+		go();
+		await until("that it stopped", () => hint() === t("near.stopped"), 5000);
+		/** The lists that are being made: each is done when it is let go. */
+		const lists: (() => void)[] = [];
+		const near = p.plugin.nearNotes.bind(p.plugin);
+		p.plugin.nearNotes = async (path) => {
+			await new Promise<void>((resolve) => void lists.push(resolve));
+			return near(path);
+		};
+		p.server.down = false;
+		waitAt = "N20.md";
+		const update = index.syncAll();
+		await until("the note it waits at", () => waitAt === "");
+		await until("a list", () => lists.length === 1);
+		// Reports, further apart than the panel waits before it makes a list.
+		for (let i = 0; i < 3; i++) {
+			index.remove("Nowhere.md");
+			await new Promise((r) => setTimeout(r, 300));
+		}
+		expect(lists).toHaveLength(1);
+		lists[0]();
+		await until("that it goes on", () => hint()?.startsWith("Your notes are being read"), 5000);
+		go();
+		await until("the list by meaning", () => lists.length === 2, 5000);
+		lists[1]();
+		await update;
+		await until("the percentages", () => root.querySelector(".lva-near-percent"), 5000);
+	});
+
 	it("under a list by words says why it is one: too many notes are left out, or the reading stopped", async () => {
 		const p = await startPlugin({ notes, settings: { excludedFolders: ["Private"], semanticSearch: true }, server: { models: [{ name: "test-model", capabilities: ["tools"] }, { name: "nomic-embed-text", capabilities: ["embedding"] }] }, ready: false });
 		const { read } = p.app.vault;
 		let held = true;
-		p.app.vault.read = p.app.vault.cachedRead = async (file) => (held && file.path === "Linked.md" ? Promise.reject(new Error("EBUSY: resource busy or locked")) : read(file));
+		let tried = 0;
+		p.app.vault.read = p.app.vault.cachedRead = async (file) => (held && file.path === "Linked.md" && ++tried ? Promise.reject(new Error("EBUSY: resource busy or locked")) : read(file));
 		await p.app.ready();
 		await until("the index", () => p.plugin.index.status().leftOut && !p.plugin.index.status().building);
 		p.app.open(NOTE);
@@ -657,6 +708,9 @@ describe("Related notes beside the open one", () => {
 		const root: HTMLElement = (await until("the panel", () => p.app.workspace.getLeavesOfType(NEAR_VIEW_TYPE)[0])).view.contentEl;
 		const hint = () => root.querySelector(".lva-near-hint")?.textContent;
 		await until("the reason", () => hint() === t("near.leftOut", { n: 1 }), 5000);
+		// The index tried it. What goes by the words of the whole vault does not wait for it once more.
+		expect((await p.plugin.findPassages("stepper motor")).kind).toBe("words");
+		expect(tried).toBe(1);
 		held = false;
 		p.server.down = true;
 		await p.plugin.index.syncAll();

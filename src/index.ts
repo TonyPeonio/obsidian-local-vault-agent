@@ -3,11 +3,11 @@ import { chunkMarkdown, unchunkedText } from "./chunker";
 import { PLAIN, RefusedNote, embedNote } from "./embed-note";
 import { shortReason, type LeftOut } from "./left-out";
 import { sameModel, type OllamaClient } from "./ollama";
-import { LexicalIndex, absentFrom, dateTerms, fuseKeyed, hasTerm, lexTokens, meaningfulTerms, wordPassages, type LexHit } from "./retrieval";
+import { LexicalIndex, absentFrom, dateTerms, fuseKeyed, meaningfulTerms, wordPassages, type LexHit } from "./retrieval";
 import { queryTerms, snippetNear } from "./search";
 import type { Passage, SearchHit, VaultAccess } from "./types";
-import { amongMeaning, amongWords } from "./unread-passages";
-import { WordIndex } from "./word-index";
+import { amongMeaning, amongWords, worthOf } from "./unread-passages";
+import { WordIndex, type Version } from "./word-index";
 
 /**
  * Semantic index: embeds note chunks with an Ollama embedding model and answers
@@ -56,6 +56,8 @@ export interface StoredFile {
 	 * it. There are no chunks then. (An earlier build takes the entry for one that is out of date.)
 	 */
 	leftOut?: string;
+	/** Beside `leftOut`: it could not be read. (The text of a note the server refused can be, and a search does.) */
+	unreadable?: true;
 }
 
 export interface IndexData {
@@ -176,6 +178,12 @@ export const UNREAD_CHECK_NOTES = 100;
 export const UNREAD_CHECK_CHARS = 2_000_000;
 
 /**
+ * So long a search waits for a note the index has not read, which is on this disk as a rule and there at
+ * once. One that has to come out of a cloud first is found by the searches after it has come.
+ */
+const PATIENCE_MS = 100;
+
+/**
  * The index counts as holding the vault while at most one note in this many of those it holds is
  * still missing from it (see `SemanticIndex.whole`): a note or two just created, not the nine
  * tenths of a vault that a first index has yet to reach. The allowance is for notes created in an
@@ -290,7 +298,7 @@ export class SemanticIndex {
 	 * each `syncAll` (at every start, and with "Update"). They stay in `unread`. Saved with the index,
 	 * so that such a note is known for one after a start before the server answers, too.
 	 */
-	private refused = new Map<string, { mtime: number; size?: number; reason: string }>();
+	private refused = new Map<string, { mtime: number; size?: number; reason: string; unreadable?: true }>();
 	/** Whether the index has been compared with the vault (`syncAll`) since it was loaded or switched on: before that, what it lacks is unknown. */
 	private compared = false;
 	/**
@@ -376,7 +384,7 @@ export class SemanticIndex {
 	) {
 		this.model = opts.getModel();
 		// (A note that could not be read is tried again with each comparison, by `drain`. No search waits for that.)
-		this.aside = new WordIndex(vault, { shouldIndex: (path) => this.unread.has(path) && opts.shouldIndex(path), now: opts.now, retryMs: Infinity });
+		this.aside = new WordIndex(vault, { shouldIndex: (path) => this.unread.has(path) && opts.shouldIndex(path), now: opts.now, retryMs: Infinity, patienceMs: PATIENCE_MS });
 	}
 
 	private get sharded(): boolean {
@@ -523,7 +531,7 @@ export class SemanticIndex {
 	}
 
 	/** The note was tried and is not to be had: the others go on without it. */
-	private leaveOut(path: string, version: { mtime: number; size?: number } | undefined, message: string, mark: number | undefined): void {
+	private leaveOut(path: string, version: { mtime: number; size?: number } | undefined, message: string, mark: number | undefined, unreadable?: true): void {
 		// Deleted, renamed or excluded while it was tried: nobody's to name.
 		if (this.inHandGone || !this.opts.shouldIndex(path)) return;
 		// Asked for twice, and held by another program only the second time: the index has it as it is.
@@ -533,10 +541,10 @@ export class SemanticIndex {
 			return;
 		}
 		const before = this.refused.get(path);
-		const now = { mtime: version?.mtime ?? 0, size: version?.size, reason: shortReason(message) };
+		const now = { mtime: version?.mtime ?? 0, size: version?.size, reason: shortReason(message), unreadable };
 		this.refused.set(path, now);
 		// A note with an earlier text in the index is saved with that, and is tried again for its time.
-		if (this.files.has(path) || (before && before.reason === now.reason && sameVersion(before, now.mtime, now.size))) return;
+		if (this.files.has(path) || (before && before.reason === now.reason && before.unreadable === unreadable && sameVersion(before, now.mtime, now.size))) return;
 		this.dirtyShards.add(shardOf(path));
 		// Before the first note is embedded there is nothing to save, and the index of another model may still be on the disk.
 		if (this.files.size === 0) return;
@@ -549,7 +557,8 @@ export class SemanticIndex {
 			// Renamed to this name while the index was being read: that is the newer one.
 			if (this.files.has(path)) continue;
 			if (typeof f.leftOut === "string") {
-				this.refused.set(path, { mtime: f.mtime, ...(typeof f.size === "number" ? { size: f.size } : {}), reason: f.leftOut });
+				this.refused.set(path, { mtime: f.mtime, ...(typeof f.size === "number" ? { size: f.size } : {}), reason: f.leftOut, ...(f.unreadable ? { unreadable: true } : {}) });
+				if (f.unreadable && typeof f.size === "number") this.aside.cannotRead({ path, mtime: f.mtime, size: f.size });
 				continue;
 			}
 			const chunks = f.chunks.map((c) => ({ heading: c.heading, crumb: c.crumb ?? c.heading, text: c.text, vec: normalize(decodeVec(c.vec)) }));
@@ -761,7 +770,6 @@ export class SemanticIndex {
 			if (!live.has(path)) this.unread.delete(path);
 		}
 		this.compared = true;
-		this.aside.tryAgain();
 		this.building = this.queue.size > 0;
 		const missing = this.missingCount();
 		if (missing === 0) this.short = false;
@@ -1051,24 +1059,22 @@ export class SemanticIndex {
 		const telling = meaningfulTerms(query);
 		if (!this.fewUnread || telling.length === 0) return [];
 		if (!Array.from(this.unread.keys()).some((path) => !this.files.has(path))) return [];
-		const found = await this.aside.search(query, limit, perNote, { only: (path) => !this.files.has(path) && (!only || only(path)) });
+		const found = await this.aside.search(query, limit, perNote, { only: (path) => !this.files.has(path) && (!only || only(path)), beside: this.lex });
 		if (found.length === 0) return found;
-		const lacking = this.lex.absentWords(query);
-		const whole = (path: string, p: { crumb?: string; text: string }) => `${noteTitle(path)}\n${p.crumb ?? ""}\n${p.text}`;
-		// Counted without "can" and "you", which any note may have.
-		const count = (text: string) => {
-			const words = new Set(lexTokens(text));
-			return telling.filter((t) => hasTerm(words, t)).length;
+		const lacking = this.lex.lacking(query);
+		/** Those of these words that a passage has, by the same test as the notes. */
+		const which = (words: string[], path: string, p: { crumb?: string; text: string }) => {
+			const lex = new LexicalIndex();
+			lex.setFile(path, [{ heading: p.crumb ?? "", text: p.text }], noteTitle(path));
+			return words.filter((w) => lex.hasWord(w)).length;
 		};
+		// Counted without "can" and "you", which any note may have.
 		let most = 1;
 		for (const h of byWords) {
 			const chunk = this.files.get(h.path)?.chunks[h.idx];
-			if (chunk) most = Math.max(most, count(whole(h.path, chunk)));
+			if (chunk) most = Math.max(most, which(telling, h.path, chunk));
 		}
-		return found.filter((p) => {
-			const text = whole(p.path, p);
-			return p.words?.matched === p.words?.terms || absentFrom(lacking, text).length < lacking.length || count(text) > most;
-		});
+		return found.filter((p) => p.words?.matched === p.words?.terms || which(lacking, p.path, p) > 0 || which(telling, p.path, p) > most);
 	}
 
 	/** Whether the notes the index has not got as they are now are read quickly. Those that are left out do not count: they are few (`whole`), and one is read once, or known not to be readable. */
@@ -1081,7 +1087,8 @@ export class SemanticIndex {
 	 * (see `wordPassages`). For when the embedding model does not answer, or must not be asked
 	 * because the chat model is at work. The same notes are in view as for `searchPassages`.
 	 * Notes it has not got as they are now are read and searched too: always while they are few, and
-	 * however many they are before it is said that no note has the words.
+	 * however many they are before it is said that no note has the words. They stand where their words
+	 * put them, the rarest first.
 	 */
 	async searchWords(query: string, limit: number, perNote = 3, opts: Pick<PassageSearchOptions, "only"> = {}): Promise<Passage[]> {
 		if (!this.ready) return [];
@@ -1098,7 +1105,9 @@ export class SemanticIndex {
 			return found;
 		}
 		if (found.length > 0 && !this.fewUnread) return found;
-		return amongWords(found, await this.aside.search(query, limit, perNote, { only }), limit);
+		const unread = await this.aside.search(query, limit, perNote, { only, beside: this.lex });
+		if (unread.length === 0) return found;
+		return amongWords(found, unread, limit, worthOf([...found, ...unread], query, [this.lex, this.aside.lex], this.opts.now?.()));
 	}
 
 	/**
@@ -1109,6 +1118,11 @@ export class SemanticIndex {
 	async searchNotes(query: string, limit: number, signal?: AbortSignal, opts: PassageSearchOptions = {}): Promise<SearchHit[]> {
 		const terms = queryTerms(query);
 		return (await this.searchPassages(query, limit, 1, signal, opts)).map((p) => ({ path: p.path, score: p.score, heading: (p.crumb ?? p.heading) || undefined, snippet: snippetNear(p.text, terms) }));
+	}
+
+	/** Whether this version of a note could not be read the last time: the index tries it again with the next comparison, and nobody else has to wait for it. */
+	couldNotRead(note: Version): boolean {
+		return this.opts.isEnabled() && !this.outdated && this.aside.knownUnreadable(note);
 	}
 
 	/** How many notes the index has not read in their current version (see `absentWords`). */
@@ -1139,7 +1153,7 @@ export class SemanticIndex {
 		for (const note of this.vault.listNotes()) {
 			if (!this.unread.has(note.path) || !this.vault.exists(note.path)) continue;
 			const text = await this.aside.read(note);
-			if (text === null) return [];
+			if (typeof text !== "string") return [];
 			chars += text.length;
 			if (chars > UNREAD_CHECK_CHARS) return [];
 			absent = absentFrom(absent, `${noteTitle(note.path)}\n${text}`);
@@ -1266,7 +1280,7 @@ export class SemanticIndex {
 					if (!this.vault.exists(path)) this.remove(path);
 					// There and not to be read (held by another program, or not on this disk but in a cloud): the others are.
 					else {
-						this.leaveOut(path, stat, (err as Error).message, mark);
+						this.leaveOut(path, stat, (err as Error).message, mark, true);
 						if (stat) this.aside.cannotRead({ path, ...stat });
 					}
 					continue;
@@ -1335,6 +1349,8 @@ export class SemanticIndex {
 			// unfinished, whatever share is left.
 			if (this.missingCount() === 0) this.short = false;
 			else if (this.building) this.short = true;
+			// The comparison was to try these again and has not come to them: a search does.
+			if (this.building) for (const path of this.queue) this.aside.tryAgain(path);
 			this.building = false;
 			this.abort = null;
 			this.emit();
@@ -1355,8 +1371,8 @@ export class SemanticIndex {
 	private stored(path: string): StoredFile {
 		const file = this.files.get(path);
 		if (!file) {
-			const { mtime, size, reason } = this.refused.get(path)!;
-			return { mtime, ...(size !== undefined ? { size } : {}), chunks: [], leftOut: reason };
+			const { mtime, size, reason, unreadable } = this.refused.get(path)!;
+			return { mtime, ...(size !== undefined ? { size } : {}), chunks: [], leftOut: reason, ...(unreadable ? { unreadable } : {}) };
 		}
 		return { mtime: file.mtime, ...(file.size !== undefined ? { size: file.size } : {}), fmt: EMBED_FORMAT, rest: file.rest, ...(file.title !== undefined ? { title: file.title } : {}), chunks: file.chunks.map((c) => ({ heading: c.heading, ...(c.crumb !== c.heading ? { crumb: c.crumb } : {}), text: c.text, vec: encodeVec(c.vec) })) };
 	}
@@ -1435,24 +1451,37 @@ export class SemanticIndex {
 		};
 		const parts = Array.from(this.sift);
 		this.sift.clear();
+		this.saveError = undefined;
+		/** What could not be done is tried again with the next save, and keeps none of the others from being done. */
+		const failed = (err: unknown, ...left: number[]) => {
+			for (const i of left) this.sift.add(i);
+			this.saveError = `Could not save index: ${(err as Error).message}`;
+		};
 		try {
 			const saved = await this.store.load();
 			if (saved?.version === 1) {
 				const files = kept(saved.files);
 				if (files) await this.store.save({ ...saved, files });
 			} else if (saved && this.sharded) {
-				while (parts.length > 0) {
-					const files = kept((await this.store.loadShard!(parts[0])) ?? {});
-					if (files) await this.store.saveShard!(parts[0], files);
-					parts.shift();
-				}
+				for (const i of parts) await this.siftPart(i, kept).catch((err: unknown) => failed(err, i));
 			}
-			this.saveError = undefined;
 		} catch (err) {
-			for (const i of parts) this.sift.add(i);
-			this.saveError = `Could not save index: ${(err as Error).message}`;
-			this.emit();
+			failed(err, ...parts);
 		}
+		if (this.saveError) this.emit();
+	}
+
+	private async siftPart(i: number, kept: (files: Record<string, StoredFile>) => Record<string, StoredFile> | null): Promise<void> {
+		let files: Record<string, StoredFile> | null;
+		try {
+			files = kept((await this.store.loadShard!(i)) ?? {});
+		} catch (err) {
+			// Held by another program.
+			if (!(err instanceof SyntaxError)) throw err;
+			// A write cut short by a crash. Nobody can use the notes in it again, but their text can be read in it.
+			files = {};
+		}
+		if (files) await this.store.saveShard!(i, files);
 	}
 
 	private emit(): void {

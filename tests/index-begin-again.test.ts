@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SemanticIndex, type IndexData, type IndexManifest, type IndexStore, type StoredFile } from "../src/index";
+import { SemanticIndex, shardOf, type IndexData, type IndexManifest, type IndexStore, type StoredFile } from "../src/index";
 import { OllamaError, type OllamaClient } from "../src/ollama";
 import { FakeVault } from "./fakes";
 
@@ -362,6 +362,47 @@ describe("another embedding model", () => {
 		await s.index.flush();
 		expect(JSON.stringify(s.disk.files)).not.toContain("The secret.");
 		expect([s.disk.model, Object.keys(s.disk.files).length]).toEqual(["good", N]);
+	});
+
+	it("and a part of the saved index is cut short, or another program holds it: the notes that are gone are taken out of all the others", async () => {
+		const first = await indexed();
+		first.vault.seed("Private/Diary.md", "The secret.");
+		await first.index.syncAll();
+		await first.index.flush();
+		const parts = Array.from(first.disk.shards.keys()).sort((a, b) => a - b);
+		const secret = parts.find((i) => first.disk.shards.get(i)!.includes("The secret."))!;
+		const [short, held] = parts.filter((i) => i !== secret);
+		expect(held).toBeLessThan(secret);
+		const s = await reopened(first, "god");
+		s.state.excluded = "Private/";
+		s.server.says = (model) => (model === "god" ? MISSING : null);
+		// Cut in the middle of a private note's text, for all that anybody can tell.
+		s.disk.shards.set(short, '{"Private/Letter.md":{"mtime":1,"chunks":[{"text":"The confession');
+		const { loadShard } = s.disk;
+		s.disk.loadShard = async (i) => {
+			if (i === held) throw new Error("EBUSY: resource busy or locked");
+			return loadShard.call(s.disk, i);
+		};
+		await s.index.load();
+		await s.index.syncAll();
+		await s.index.flush();
+		const all = () => Array.from(s.disk.shards.values()).join("");
+		expect(all()).not.toMatch(/The secret|confession/);
+		expect(s.index.status().lastError).toBe(MISSING.message);
+		// The one that was held is looked at again, and nothing of it is lost.
+		const lost = first.vault.listNotes().filter((n) => shardOf(n.path) === short).map((n) => n.basename);
+		s.disk.loadShard = loadShard;
+		s.disk.shards.set(held, JSON.stringify({ ...(JSON.parse(s.disk.shards.get(held)!) as object), "Private/Late.md": { mtime: 1, chunks: [], rest: "The late one." } }));
+		await s.index.syncAll();
+		await s.index.flush();
+		expect(all()).not.toContain("The late one.");
+		// With its own model only the notes of the broken part are embedded again.
+		s.state.model = "good";
+		s.server.asked.length = 0;
+		await s.index.syncAll();
+		expect(s.embedded().map((x) => x.split("\n")[0]).sort()).toEqual(lost.sort());
+		expect(lost.length).toBeGreaterThan(0);
+		expect(s.index.whole).toBe(true);
 	});
 
 	it("set before the last change was saved: a deleted note does not stay in the index that is kept", async () => {
