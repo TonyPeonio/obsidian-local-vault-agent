@@ -27,7 +27,7 @@ const composed = (text: string) => text.normalize("NFC");
 function wordsIn(text: string): string[] {
 	return text
 		.toLowerCase()
-		.split(/(?:[^\p{L}\p{M}\p{N}_#-]|[\u20d0-\u20ff\ufe00-\ufe0f])+/u)
+		.split(/(?:[^\p{L}\p{M}\p{N}_#-]|[\u20d0-\u20ff]|[\ufe00-\ufe0f])+/u)
 		.map((t) => withoutAtEnd(t.replace(/^[-_#\p{M}]+/u, ""), "-_#"))
 		.filter((t) => t.length > 1);
 }
