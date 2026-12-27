@@ -518,6 +518,10 @@ describe("how long a search takes", () => {
 			["[A-Z][a-z]+ [A-Z][a-z]+.{0,60}[A-Z][a-z]+ [A-Z][a-z]+", 5101],
 			["[A-Z][a-z]+ [A-Z][a-z]+.{0,80}\\d{4}", 0],
 			[".{0,50}.{0,50}\\d{4}", 1],
+			// (Here nearly every line has no year, and that is seen first.)
+			["[A-Z][a-z]+.{0,100}\\d{4}.{0,100}[A-Z][a-z]+", 1],
+			["[A-Z][a-z]+ [A-Z][a-z]+.{0,60}\\d\\d\\d\\d.{0,60}[A-Z][a-z]+ [A-Z][a-z]+", 0],
+			["[A-Z]\\w+ .{0,100}\\d+[.,]\\d+.{0,60}[A-Z]\\w+", 1],
 		] as const) {
 			const spent = stopwatch();
 			const find = lineFinder(pattern);

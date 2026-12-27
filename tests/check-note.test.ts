@@ -682,6 +682,7 @@ describe("the chat draws a check", () => {
 			return exchanges.length === 1 ? root : fakeEl();
 		};
 		v.plugin = {
+			settings: { excludedFolders: [] },
 			undo: new UndoStack(),
 			applyOrphanLinks: async (homes: unknown, turn: number, id: string) => {
 				added.push([homes, turn, id]);

@@ -390,7 +390,7 @@ interface Harness {
 	pendingImages: string[];
 	messagesEl: FakeEl;
 	conversation: { id: string; messages: ChatMessage[]; approveAll: boolean };
-	plugin: { busy: { busy: boolean }; vault: FakeVault; checkOllamaOnce(): Promise<void>; saveChat(messages: ChatMessage[], id?: string): void };
+	plugin: { settings: { excludedFolders: string[] }; busy: { busy: boolean }; vault: FakeVault; checkOllamaOnce(): Promise<void>; saveChat(messages: ChatMessage[], id?: string): void };
 	/** What the plugin was given to save, each time. */
 	saved: ChatMessage[][];
 	/** The markdown the view drew, in order. */
@@ -427,6 +427,7 @@ function view(notes: Record<string, string> = {}): Harness {
 	v.sent = [];
 	v.serverChecks = 0;
 	v.plugin = {
+		settings: { excludedFolders: [] },
 		busy: { busy: true },
 		vault: new FakeVault(notes),
 		checkOllamaOnce: async () => {
@@ -459,7 +460,7 @@ describe("the chat and a mistyped command", () => {
 		expect(v.drawn).toEqual(["`/gardn` is not a command, so nothing was sent to the model. Did you mean `/garden`? Type `/help` for the list of commands."]);
 		// Marked as the plugin speaking about itself: sent on with the next message, but no turn of the conversation.
 		expect(v.conversation.messages).toEqual([
-			{ role: "user", content: "/gardn", about: true },
+			{ role: "user", content: "/gardn", about: true, excluded: "" },
 			{ role: "assistant", content: v.drawn[0], about: true },
 		]);
 		// Saved with the chat, so it is there when the panel is opened again.
@@ -604,7 +605,7 @@ describe("/help", () => {
 		await say(v, "/help");
 		expect(v.drawn).toEqual([HELP_TEXT]);
 		expect(v.conversation.messages).toEqual([
-			{ role: "user", content: "/help", about: true },
+			{ role: "user", content: "/help", about: true, excluded: "" },
 			{ role: "assistant", content: HELP_TEXT, about: true },
 		]);
 		// What is saved is what a restart draws again.
@@ -674,7 +675,7 @@ describe("the button for the nearest command, when words were typed after the mi
 		const started: [string, number][] = [];
 		const dialogs: number[] = [];
 		Object.assign(v, { startQuiz: async (text: string, count: number) => void started.push([text, count]) });
-		Object.assign(v.plugin, { settings: { quizQuestions: 7 }, startQuiz: async () => void dialogs.push(1) });
+		Object.assign(v.plugin, { settings: { quizQuestions: 7, excludedFolders: [] }, startQuiz: async () => void dialogs.push(1) });
 		return { v, started, dialogs };
 	}
 

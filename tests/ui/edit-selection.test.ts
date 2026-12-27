@@ -282,8 +282,10 @@ describe("editing the selected text", () => {
 		p.plugin.settings.excludedFolders = ["Ideas"];
 		await p.plugin.saveSettings();
 		go();
-		await until("the line about it", () => p.bubbles.includes(t("edit.gone")));
+		await until("the line about it", () => p.panel.textContent!.includes(t("view.excluded.since")));
+		await p.answered();
 		expect(p.server.chats).toHaveLength(1);
+		expect(p.input.value).toContain("in capitals");
 	});
 });
 

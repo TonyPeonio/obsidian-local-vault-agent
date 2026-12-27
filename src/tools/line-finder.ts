@@ -33,6 +33,8 @@ const PLACES = [64, 16, 4, 1];
 export const LOOKS_IN_MS = 500_000;
 /** What it gets at a time takes no more than this share of the time that is left. Only a single place may take more. */
 const STEP = 1 / 4;
+/** What a line of no more signs can take at most is counted once for all lines of its length. */
+const SHORT = 256;
 /** So long RegExp may take for a line that can also be looked through without it. */
 const NOT_ALONE_MS = 20;
 /** And so long when it cannot. The first half of the line then has half the time, and so on. */
@@ -104,7 +106,14 @@ export function regExpInSteps(source: string): InSteps {
 	/** Each tells whether a match begins at `lastIndex` or at one of the next places, so many together. */
 	const near = PLACES.map((places) => made(`[^]{0,${places - 1}}?(?:${source})`, "iy"));
 	const compares = /\\[1-9k]/.test(source);
+	/** The looks from a place of any line of so many signs. */
+	const short: number[] = [];
 	return (line, ms) => {
+		// Most lines of a vault are short, and RegExp has nearly every one of them faster than it is looked at more closely.
+		if (line.length <= SHORT) {
+			const any = (short[line.length] ??= looks().most(line, Infinity));
+			if (any * (line.length + 1) <= ms * LOOKS_IN_MS * STEP) return { at: firstFrom(line, 0), seen: line.length };
+		}
 		// "\1" takes fifty times as long in a line that is kept in two bytes a sign, and each line of a note is when there is one dash in the note. Put together anew it is not.
 		const text = compares && !isWide(line) ? line.split("").join("") : line;
 		const { length } = text;

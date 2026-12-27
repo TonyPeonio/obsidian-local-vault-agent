@@ -215,7 +215,7 @@ function chat(opts: { lc?: Lc; turns?: { content: string }[]; agent?: boolean } 
 		app,
 		busy: new BusyGate(),
 		vault,
-		settings: { maxToolResultChars: 4000, showThinking: false, model: "fake", embeddingModel: "nomic-embed-text" },
+		settings: { maxToolResultChars: 4000, showThinking: false, model: "fake", embeddingModel: "nomic-embed-text", excludedFolders: [] },
 		client: { provider: "openai" },
 		undo: { byId: () => undefined },
 		// The plugin's real lookup of Lecture Companion in Obsidian's registry.

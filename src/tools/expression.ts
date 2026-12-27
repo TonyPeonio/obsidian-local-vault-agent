@@ -31,13 +31,15 @@ export function readExpression(pattern: string): Expression | null {
 	return reader.done() ? { whole, other: reader.other } : null;
 }
 
-/** Whether a sign is one letter, and no class of them. */
-export const isLetter = (sign: string): boolean => !/^(?:\.|\[|\\[wWdDsS])/.test(sign);
-
-/** What every line with a match has in it: expressions for its words, or for a choice of words, "agreed|plan". */
+/** What every line with a match has in it: expressions for its words, for a choice of words, "agreed|plan", and for signs of one kind, "\d{4}". They all have a fixed length, so to look for one takes no time. */
 export function neededWords(whole: Part): string[] {
+	const isAny = (sign: string) => sign === "." || sign === "[^]";
 	const wordIn = (part: Part): string | null => {
-		if (part.is === "word") return part.signs.some(isLetter) ? part.signs.join("") : null;
+		if (part.is === "word") return part.signs.every(isAny) ? null : part.signs.join("");
+		if (part.is === "repeat" && part.min > 0 && part.part.is === "word" && part.part.signs.length === 1) {
+			const [sign] = part.part.signs;
+			return isAny(sign) ? null : `${sign}{${Math.min(part.min, 10)}}`;
+		}
 		if (part.is === "row") return part.parts.length === 1 ? wordIn(part.parts[0]) : null;
 		if (part.is !== "choice") return null;
 		const all = part.parts.map(wordIn);

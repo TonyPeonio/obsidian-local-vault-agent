@@ -18,7 +18,7 @@ interface Harness {
 	lease: { stop(): void } | null;
 	inputEl: { value: string };
 	pendingImages: string[];
-	plugin: { busy: BusyGate };
+	plugin: { busy: BusyGate; settings: { excludedFolders: string[] } };
 	delivered: string[];
 	deliveredImages: string[][];
 	submit(): Promise<void>;
@@ -39,7 +39,7 @@ function view(): Harness {
 	v.quiz = null;
 	v.lease = null;
 	v.inputEl = { value: "" };
-	v.plugin = { busy: new BusyGate() };
+	v.plugin = { busy: new BusyGate(), settings: { excludedFolders: [] } };
 	v.delivered = [];
 	v.deliveredImages = [];
 	v.pendingImages = [];

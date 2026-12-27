@@ -273,7 +273,7 @@ async function chat(opts: { semantic?: boolean; model?: FakeOllama; turns?: Scri
 		vault,
 		index,
 		words,
-		settings: { maxToolResultChars: 4000, showThinking: false, model: "fake", embeddingModel: "nomic-embed-text" },
+		settings: { maxToolResultChars: 4000, showThinking: false, model: "fake", embeddingModel: "nomic-embed-text", excludedFolders: [] },
 		// Not Ollama: the view then does not ask the server which model is in memory.
 		client: { provider: "openai" },
 		undo: { byId: () => undefined },
