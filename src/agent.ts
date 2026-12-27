@@ -952,7 +952,9 @@ export function turnContext(vault: VaultAccess, now: Date, daily: { path: string
 
 /** The message as the model sees it: a user message followed by its turn context. */
 export function withTurnContext(m: ChatMessage): ChatMessage {
-	return m.role === "user" && m.context ? { ...m, content: `${m.content}\n\n[State when this message was sent — ${m.context}]` } : m;
+	if (m.role !== "user" || !(m.context || m.excluded)) return m;
+	// (The names of the excluded folders are no part of a request.)
+	return { ...m, excluded: undefined, content: m.context ? `${m.content}\n\n[State when this message was sent — ${m.context}]` : m.content };
 }
 
 /**

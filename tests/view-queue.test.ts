@@ -43,6 +43,7 @@ function view(): Harness {
 	v.delivered = [];
 	v.deliveredImages = [];
 	v.pendingImages = [];
+	v.notTyped = [];
 	v.renderQueue = () => undefined;
 	v.renderPending = () => undefined;
 	v.autoGrow = () => undefined;
