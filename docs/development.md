@@ -51,6 +51,7 @@ npm run e2e:obsidian  # end-to-end tests in a real Obsidian; opens an Obsidian w
 | `tests/index-left-out.test.ts`, `tests/index-load.test.ts` | The index goes on without a note that cannot be read or embedded, and is loaded only where it is used. |
 | `tests/open-note.test.ts`, `tests/open-file.test.ts`, `tests/folder-scope.test.ts`, `tests/ui/asked.test.ts` | "This note", "this paper" and a folder picked with `@`: what is attached, and where is searched. |
 | `tests/edit-selection.test.ts`, `tests/ui/edit-selection.test.ts` | Editing the selected text: exactly that passage changes, also when the note changes meanwhile. |
+| `tests/excluded-since.test.ts`, `tests/ui/excluded-later.test.ts` | A folder excluded after a chat has read from it: nothing of its text is sent with the next question, however it got into the chat (`src/excluded-since.ts`). |
 | `tests/earlier.test.ts`, `tests/ui/long-chat.test.ts`, `tests/ui/draft.test.ts` | What a long chat keeps although the model no longer reads it, and the text in the message box that was not sent. |
 | `tests/diff-parts.test.ts`, `tests/ui/parts.test.ts` | A change of which only some parts are taken (`src/diff-parts.ts`): what is written, undone and told to the model is what was ticked. |
 | `tests/note-risks.test.ts` | What the diff warns of: every way in `tests/attacks.ts` to load or run something from a note is named, and an ordinary change is not. |

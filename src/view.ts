@@ -88,7 +88,7 @@ export class AgentView extends ItemView {
 	/** The question being edited, and what stood in the message box before; null when none is. */
 	private editing: { message: ChatMessage; draft: string } | null = null;
 	/** The message the model is answering; null when it answers none. */
-	private asking: { item: QueuedMessage; inChat: () => ChatMessage | undefined } | null = null;
+	private asking: { item: QueuedMessage; inChat: () => ChatMessage | undefined; made: ChangeRecord[] } | null = null;
 	/** The panel is gone: what still ends of its last turn no longer says what is typed in the message box. */
 	private closed = false;
 	private editBar!: HTMLElement;
@@ -745,12 +745,21 @@ export class AgentView extends ItemView {
 		return editing ? restoredDraft([{ text: editing.draft }], box === questionText(editing.message) ? "" : box) : box;
 	}
 
-	/** Obsidian is about to quit, or the plugin to be switched off: a question that is still being answered would be gone, or stand there without an answer. It is in the message box after the restart, and not in the chat. */
-	keepAsked(): void {
+	/**
+	 * Obsidian is about to quit, or the plugin to be switched off (`closing`): a question that is still being answered would be
+	 * gone, or stand there without an answer. It is in the message box after the restart, and not in the chat. But when it has
+	 * changed notes already, it stays in the chat with these changes: asked again, it would make them twice.
+	 */
+	keepAsked(closing: boolean): void {
 		if (!this.asking) return;
-		this.keepDraft([this.asking.item, ...this.queue.list]);
-		const question = this.asking.inChat();
-		if (question) this.plugin.saveChatBefore(question, () => this.saveChat());
+		const { item, inChat, made } = this.asking;
+		const again = stillApplied(made).length === 0;
+		this.keepDraft(again ? [item, ...this.queue.list] : this.queue.list);
+		const question = inChat();
+		if (again && question) this.plugin.saveChatBefore(question, () => this.saveChat());
+		else this.saveChat();
+		// The panel is closed next, which puts what waits into the message box: that is in the file already.
+		this.closed = closing;
 	}
 
 	private setSendState(running: boolean): void {
@@ -1244,7 +1253,7 @@ export class AgentView extends ItemView {
 		await this.renderMarkdown(markdown, root.createDiv({ cls: "lva-bubble lva-markdown" }));
 		// History must start with a user message, hence the pair.
 		const mark = about ? { about: true } : {};
-		this.conversation.messages.push({ role: "user", content: userText, ...mark }, { role: "assistant", content: markdown, ...mark });
+		this.conversation.messages.push({ role: "user", content: userText, ...mark }, { role: "assistant", content: markdown, from: [], ...mark });
 		this.saveChat();
 		this.scrollToBottom(true);
 		return root;
@@ -1819,7 +1828,7 @@ export class AgentView extends ItemView {
 			const chat = (asked = this.conversation);
 			before = new Set(asked.messages);
 			const inChat = () => chat.messages.find((m) => m.role === "user" && !m.aside && !before.has(m));
-			this.asking = { item: { id: 0, ...item }, inChat };
+			this.asking = { item: { id: 0, ...item }, inChat, made };
 			ticker = window.setInterval(progress, 1000);
 			const user = this.userBubble(text);
 			const noted = attach ? await attachMentions(text, this.plugin.vault, this.plugin.settings.maxToolResultChars * 2, item.openNote, { text: (path, enough) => this.plugin.readAttachmentText(path, enough), seesPages: this.plugin.visionAvailable }) : { message: text, attached: [], unread: [] };
@@ -2321,6 +2330,7 @@ export class AgentView extends ItemView {
 		const last = this.editable();
 		if (!last) return;
 		this.editing = { message: last.message, draft: this.inputEl.value };
+		if (last.message.typed !== undefined) this.notTyped.push({ text: questionText(last.message), typed: last.message.typed });
 		this.inputEl.value = questionText(last.message);
 		const made = this.changesOf(last.message).length;
 		this.editText.setText(made > 0 ? `${t("view.edit.on")} ${t(made === 1 ? "view.edit.change" : "view.edit.changes", { n: made })}` : t("view.edit.on"));
@@ -2380,8 +2390,9 @@ export class AgentView extends ItemView {
 		this.scrollToBottom();
 	}
 
+	/** A step of a quiz: its questions, answers and verdicts are from the notes it was made of. */
 	private remember(userText: string, markdown: string): void {
-		this.conversation.messages.push({ role: "user", content: userText }, { role: "assistant", content: markdown });
+		this.conversation.messages.push({ role: "user", content: userText }, { role: "assistant", content: markdown, from: Array.from(this.quizSources.keys()) });
 		this.saveChat();
 	}
 

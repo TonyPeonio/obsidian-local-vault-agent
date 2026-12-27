@@ -6,7 +6,7 @@ import { blockIdEdits, linkedTargets, planCitations, plainText, quotable, withPa
 import { foundBlock } from "./found";
 import { buildOutline, outlineBudget, type OutlineSize } from "./outline";
 import { fitsQuickAnswer, keepAliveMs, lastExchange, mayBecomeNotInPassages, quickMessages, quickNoteMessages, quickPaysOff, quickSystemPrompt, readingSpeed, saysNotInPassages } from "./quick";
-import { folderLinksAsText, folderMentions, folderSentence, inFolders, withoutFolders, type FolderMentions } from "./folder-scope";
+import { folderLinksAsText, folderMentions, folderSentence, changeOfFolder, inFolders, withoutFolders, type FolderMentions } from "./folder-scope";
 import { meaningfulTerms, weakMatch } from "./retrieval";
 import { hasSigns } from "./search";
 import { localDate } from "./note-lines";
@@ -927,7 +927,8 @@ export interface RunOptions {
 
 /** The folders a message is limited to, and the ones it names that are not there. */
 export function askedFolders(message: string, vault: Pick<VaultAccess, "folderAt">): FolderMentions {
-	return folderMentions(typedWords(message), vault, asksForChange(message));
+	const typed = typedWords(message);
+	return folderMentions(typed, vault, asksForChange(message) ? "change" : asksOnlyAQuestion(message) ? "question" : changeOfFolder(typed));
 }
 
 /**
@@ -1295,7 +1296,6 @@ export class Agent {
 			daily = null;
 		}
 		const frozen = this.frozenSystem(conversation, cfg, tools, conventions, written);
-		const earlier = firstTurn ? [] : lastExchange(conversation.messages);
 		const context = turnContext(vault, now, daily);
 		// A folder named in the message ("in [[Clients/B/]]") is where this turn's searches look, and nowhere else. One that
 		// is not there is not dropped: a search that finds nothing is right, one of the whole vault is not what was asked.
@@ -1313,8 +1313,10 @@ export class Agent {
 		if (signal?.aborted) return;
 		const past = new Set(conversation.messages);
 		const excluded = this.deps.scope?.() ?? "";
-		const sent = (list: ChatMessage[]) => withoutExcluded(list, excluded.split("\n"), (m) => past.has(m)).map(withTurnContext);
-		conversation.messages.push({ role: "user", content: userText, context: [context, frozen.drift, scoped ? folderSentence(folders) : ""].filter(Boolean).join(" "), excluded });
+		const allowed = (list: ChatMessage[]) => withoutExcluded(list, excluded.split("\n"), (m) => past.has(m));
+		const sent = (list: ChatMessage[]) => allowed(list).map(withTurnContext);
+		const earlier = firstTurn ? [] : lastExchange(allowed(conversation.messages));
+		conversation.messages.push({ role: "user", content: userText, context: [context, frozen.drift, scoped ? folderSentence(folders) : ""].filter(Boolean).join(" "), excluded, ...(opts.typed === undefined ? {} : { typed: opts.typed }) });
 
 		// Decided here, from the user's own words, before anything is read: nothing a tool returns can change it.
 		const askedAQuestion = asksOnlyAQuestion(typed);

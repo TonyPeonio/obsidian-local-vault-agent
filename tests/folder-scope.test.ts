@@ -196,6 +196,16 @@ describe("folders in a message", () => {
 			"Delete the empty notes in F",
 			"Delete the empty file in F",
 			"Fix the typos in the first draft in F",
+			"Add tags to notes in F",
+			"Add missing tags in F",
+			"Add a status property to notes in F",
+			"Add a summary to each meeting in F",
+			"Put a heading in every note in F",
+			"Archive everything in F",
+			"Merge duplicate notes into one in F",
+			"Create a new note summarizing the calls in F",
+			"Draft an email about the open points in F",
+			"Make a list of the people mentioned in F",
 		]) {
 			expect(at(text, "[[Clients/B/]]"), text).toEqual({ folders: ["Clients/B"], missing: [] });
 			if (/(?:notes?|file) in F/.test(text)) expect(at(text, "[[Clents/B/]]"), text).toEqual({ folders: [], missing: ["Clents/B"] });
@@ -218,15 +228,30 @@ describe("folders in a message", () => {
 			"Move [[Ideas/Client work]] in F",
 			"Turn my notes about Ana into a page in F",
 			"Add a page about Ana to F",
+			"Put all my notes about Ana in F",
+			"Put everything about Ana in F",
+			"Find the notes about Ana and add them to F",
+			"Add this to F",
+			"Save a summary of the call in F",
+			"Save a list of all my open tasks in F",
+			"In F create a note about the call",
+			"Copy this note to F",
+			"Copy the note about Ana to F",
+			"Export my notes about Ana to F",
+			"File everything about Ana under F",
 		])
-			for (const folder of ["[[Clients/B/]]", "[[Clients/New/]]"]) expect(askedFolders(text.replace(/F(?=,|$)/, folder), vault), text).toEqual({ folders: [], missing: [] });
+			for (const folder of ["[[Clients/B/]]", "[[Clients/New/]]"]) expect(askedFolders(text.replace(/F(?=,| create|$)/, folder), vault), text).toEqual({ folders: [], missing: [] });
+		expect(askedFolders("New note in [[Clients/New/]]: call with Ana", vault)).toEqual({ folders: [], missing: [] });
+		// No question, and not clear: a folder that is there limits it, and one that is not may be a new one.
+		expect(askedFolders("Build a timeline of what happened in [[Clients/B/]]", vault).folders).toEqual(["Clients/B"]);
+		expect(askedFolders("Set up a page in [[Clients/New/]] for it", vault)).toEqual({ folders: [], missing: ["Clients/New"] });
 	});
 
 	it("are read quickly from very long lines", () => {
 		const long = 50_000;
 		const spent = stopwatch();
 		for (const text of [`Add ${"a".repeat(long)} in [[a/]]`, `Add [[a/]]${" ".repeat(long)}[[b/]]`, `${"[".repeat(long)} [[a/]]`, `What is in ${" ".repeat(long)}x`, "add in [[a/]] ".repeat(3000)]) {
-			folderMentions(text, vault, true);
+			folderMentions(text, vault, "change");
 			withoutFolders(text);
 		}
 		expect(spent()).toBeLessThan(3000);

@@ -19,6 +19,7 @@ export interface FolderMentions {
 
 const FOLDER_WORDS = "(?:(?:the|my|a|an|new|existing|other)\\s+){0,3}(?:(?:sub)?folders?\\s+)?(?:(?:called|named)\\s+)?";
 const NOTES = "(?:notes?|files?|pages?|documents?|folders?)";
+const FROM_THESE = "(?:each|every|any|all|the|these|those|my|both)";
 const THINGS = `(?:${NOTES}|headings?|sections?|tasks?|to-?dos?|lines?|links?)`;
 /** The words before a folder that say where: "Move the notes about Ana to", "Create a note in". */
 const AFTER_TO = new RegExp(`\\b(?:to|into|onto)\\s+${FOLDER_WORDS}$`, "i");
@@ -36,9 +37,15 @@ const VERBS = new RegExp(`\\b(?:(${MAKES})|(${TAKES})|${READS})\\b`, "gi");
 const VERB_BEGINS = /(?:^\W*(?:(?:first|next|finally)\W+)?|[,:(–—-]\s*|\b(?:and|or|then|please|pls|kindly|to|you|u|me|us|also|now|just|not|should|let's)\s+)$/i;
 /** "… to every note in", "a summary of the calls in": what is changed or read lies there already. */
 const OF_WHAT_IS_THERE = new RegExp(
-	`\\bof\\s+(?:each|every|any|all|the|these|those|my|both)\\b|\\b(?:to|on|for|from|in|into|at|above|below|with|about|between)\\s+(?:each|every|any|all|the|these|those|my|both)(?:\\s+\\S+){0,8}?\\s+${THINGS}\\b|\\b(?:each|every|all)(?:\\s+\\S+){0,6}?\\s+${THINGS}\\b|\\beverything\\b`,
+	`\\b(?:of|summari[sz]ing|listing|collecting|combining|merging|comparing)\\s+${FROM_THESE}\\b|\\b(?:to|on|for|from|in|into|at|above|below|with|about|between)\\s+${FROM_THESE}(?:\\s+\\S+){0,8}?\\s+${THINGS}\\b|\\b(?:each|every|all)(?:\\s+\\S+){0,6}?\\s+${THINGS}\\b|\\beverything\\b`,
 	"i",
 );
+/** "Put all my notes about Ana in", "Save a list of my open tasks in": what is put or saved goes there … */
+const PUTS = /^(?:put|plac|sav|stor)/i;
+/** … unless the words end in the notes that something is done to: "a summary of the notes in", "a heading in every note in". */
+const DONE_TO_NOTES = /\b(?:of|to|on|for|from|in|into|at|above|below|with|about|between)\s+(?:\S+\s+){0,3}?(?:notes|files|pages|documents|(?:each|every|any)\s+(?:\S+\s+){0,2}?(?:note|file|page|document))\s*$/i;
+/** Before one of these ends what is added: "a status property | to notes", "missing tags". */
+const PREPOSITION = /\b(?:to|on|for|from|of|in|into|at|above|below|with|without|about|between|that|which)\b/i;
 /** "Look in", "from", "the notes in": where to look, whatever the message asks for. */
 const LOOKS_IN = new RegExp(`\\b(?:from|out\\s+of)\\s+${FOLDER_WORDS}$|\\b(?:${THINGS}|everything|all|is|are|look|search|only)\\s+(?:in|inside|under|within)\\s+${FOLDER_WORDS}$`, "i");
 
@@ -66,7 +73,7 @@ function isGoal(before: string, after: string): boolean {
 	if (to) {
 		// "Add a tag to" is about the notes there, "Add a note to" makes a new one.
 		const adds = /\b(?:add|tag|append|insert|set)\b(?!.*\b(?:mov|cop|sav|put))(.*)$/i.exec(before.slice(0, to.index));
-		return !adds || new RegExp(`^\\s+(?:\\S+\\s+){0,4}?${NOTES}\\b`, "i").test(adds[1]);
+		return !adds || new RegExp(`^\\s+(?:(?:\\S+\\s+){0,4}?${NOTES}\\b|(?:this|that|it|them|these|those|both)\\s*$|everything\\b)`, "i").test(adds[1]);
 	}
 	if (MADE.test(before)) return true;
 	const at = AFTER_IN.exec(before);
@@ -80,18 +87,32 @@ function isGoal(before: string, after: string): boolean {
 	const verb = Array.from(words.matchAll(VERBS)).filter((m) => /^new/i.test(m[0]) || VERB_BEGINS.test(words.slice(Math.max(0, m.index - 20), m.index))).pop();
 	if (!verb) return false;
 	const thing = words.slice(verb.index + verb[0].length);
-	if (/\b(?:into|to|as)\s+(?:a|an|one|two|three|\d+|several|another|its|their|new)\s/i.test(thing)) return true;
+	if (PUTS.test(verb[0])) return !DONE_TO_NOTES.test(thing);
+	if (/\b(?:into|to|as)\s+(?:a|an|one|two|three|\d+|several|another|its|their|new)\s+\S/i.test(thing)) return true;
+	// "Add a note about the call in", "Add this in", and not "Add missing tags in".
+	if (/^add/i.test(verb[0]) && !new RegExp(`\\b${NOTES}\\b|^\\s*(?:this|that|it|them|these|those|both)\\b`, "i").test(thing.split(PREPOSITION)[0])) return false;
 	if (verb[1]) return !OF_WHAT_IS_THERE.test(thing);
-	// "Move this note in", "File them under".
+	// "Move this note in", "File them under", and not "Archive everything in".
+	if (/^archive/i.test(verb[0]) && /^\s+(?:everything|all)\b/i.test(thing) && !/^under/i.test(at[0])) return false;
 	return verb[2] !== undefined && (/^\s+(?:this|that|it|them)\b/i.test(thing) || /^under/i.test(at[0]) || !new RegExp(`\\b${THINGS}\\b`, "i").test(thing));
 }
 
 /**
- * `change`: the message asks for a change, so a folder can be where something is to go. That folder may be new, and nothing is
+ * What the message is: a question, or a request for a change. "unsure" is one with a word of moving or making in it that
+ * may be either: "Draft an email about the open points in", "Set up a note in".
+ */
+export type Asked = "question" | "change" | "unsure";
+const BEGINS_AS_CHANGE = new RegExp(`^\\s*(?:please\\s+)?(?:(?:copy|export|store|file|new\\s+note)\\b|(?:(?:in|into|inside|under)\\s+${FOLDER_WORDS})?${LINK}[\\s,:–—-]*(?:please\\s+)?(?:create|make|write|add|put|save)\\b)`, "i");
+const MOVES_OR_MAKES = new RegExp(`\\b(?:${MAKES}|${TAKES}|${READS}|set\\s+up|drop|bring|transfer|send)\\b`, "i");
+/** The same of a message that is no question and was not taken for a request for a change either: "Copy this note to", "In [[New/]] create a note". */
+export const changeOfFolder = (text: string): Asked => (BEGINS_AS_CHANGE.test(text) ? "change" : MOVES_OR_MAKES.test(text) ? "unsure" : "question");
+
+/**
+ * In a request for a change a folder can be where something is to go. That folder may be new, and nothing is
  * looked for in it alone. When it is not clear which of the two is meant, a folder that is there limits the question, which the
  * line under it says; and one that is not there may be a new one.
  */
-export function folderMentions(text: string, vault: Pick<VaultAccess, "folderAt">, change = false): FolderMentions {
+export function folderMentions(text: string, vault: Pick<VaultAccess, "folderAt">, asked: Asked = "question"): FolderMentions {
 	const folders = new Set<string>();
 	const missing = new Set<string>();
 	for (const m of text.matchAll(new RegExp(LINK, "g"))) {
@@ -99,9 +120,9 @@ export function folderMentions(text: string, vault: Pick<VaultAccess, "folderAt"
 		// "[[/]]" is the whole vault, which is where every question looks.
 		if (!wanted) continue;
 		const folder = vault.folderAt(wanted);
-		if (change) {
+		if (asked !== "question") {
 			const before = wordsBefore(text, m.index);
-			if (isGoal(before, text.slice(m.index + m[0].length, m.index + m[0].length + 300))) continue;
+			if ((asked === "change" || !folder || AFTER_TO.test(before)) && isGoal(before, text.slice(m.index + m[0].length, m.index + m[0].length + 300))) continue;
 			if (!folder && !LOOKS_IN.test(before)) continue;
 		}
 		if (folder) folders.add(folder);

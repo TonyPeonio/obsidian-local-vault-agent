@@ -186,6 +186,20 @@ describe("a model that runs without a graphics card", () => {
 		expect(p.notices).toEqual([t("placement.unused", { model: "test-model", card: "NVIDIA GeForce RTX 5070" })]);
 	});
 
+	it("which is said once on every such computer, whatever the settings carried over from another one say", async () => {
+		const said = [t("placement.unused", { model: "test-model", card: "NVIDIA GeForce RTX 5070" })];
+		const device: [string, unknown][] = [];
+		for (const expected of [said, []]) {
+			const p = await startPlugin({ settings: { processorNoticeShown: true, slowMachine: ["numCtx"] }, device });
+			runsOn(p, "ANGLE (NVIDIA, NVIDIA GeForce RTX 5070 (0x00002F04) Direct3D11 vs_5_0 ps_5_0, D3D11)");
+			p.server.running = onProcessor;
+			await p.plugin.checkPlacementOnce();
+			await p.plugin.checkPlacementOnce();
+			expect(p.notices).toEqual(expected);
+			device.push(...p.app.device);
+		}
+	});
+
 	it("is not said to whoever has set the plugin up for a slow machine", async () => {
 		const p = await startPlugin();
 		await p.plugin.setUpForSlowMachine();

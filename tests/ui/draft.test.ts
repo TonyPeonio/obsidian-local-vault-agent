@@ -77,7 +77,7 @@ describe("text that was typed and not sent", () => {
 		p.app.open(NOTE, "alpha");
 		p.run("ask-about-selection");
 		await until("the text", () => p.input?.value.includes("alpha"));
-		expect(p.input.value).toBe('About this selected text:\n"""\nalpha\n"""\n\nis the second step right?');
+		expect(p.input.value).toBe('About this selected text from "Ideas/Plan.md":\n"""\nalpha\n"""\n\nis the second step right?');
 	});
 
 	it("is kept with the messages that wait for the running reply, in their order, after the question it answers", async () => {
@@ -166,6 +166,42 @@ describe("text that was typed and not sent", () => {
 		await next.chat();
 		await until("the text", () => next.input.value !== "");
 		expect([next.input.value, next.bubbles]).toEqual(["My long and careful question", ["What is alpha?", "The first letter."]]);
+	});
+
+	it("and before it stands what waited for its answer, and what was being typed", async () => {
+		const p = await asked();
+		p.server.replies = [{ content: "A long answer that does not end.", wait: new Promise(() => {}) }];
+		await p.ask("My long and careful question");
+		await until("the turn", () => p.running);
+		await p.ask("One that waits");
+		p.type("Half a thought");
+		(p.plugin as unknown as { unload(): void }).unload();
+		await settle(20);
+		const next = await startPlugin({ notes, files: Object.fromEntries(p.app.hidden) });
+		await next.chat();
+		await until("the text", () => next.input.value !== "");
+		expect([next.input.value, next.bubbles]).toEqual(["My long and careful question\n\nOne that waits\n\nHalf a thought", ["What is alpha?", "The first letter."]]);
+	});
+
+	it("but a question that has changed a note already stays in the chat, with the change: asked again, it would make it twice", async () => {
+		for (const end of [restart, async (p: Started) => {
+			(p.plugin as unknown as { unload(): void }).unload();
+			await settle(20);
+			const next = await startPlugin({ notes, files: Object.fromEntries(p.app.hidden) });
+			await next.chat();
+			return next;
+		}]) {
+			const p = await startPlugin({ notes, settings: { preSearch: false, autoApproveEdits: true } });
+			p.server.replies = [{ tool: "append_to_note", args: { path: NOTE, content: "beta" } }, { content: "Added, and", wait: new Promise(() => {}) }];
+			await p.ask("Add beta to the plan");
+			await until("the change", () => p.app.text(NOTE)?.includes("beta") && p.server.chats.length === 2);
+			p.type("Half a thought");
+			const next = await end(p);
+			await until("the text", () => next.input.value !== "");
+			expect(next.input.value).toBe("Half a thought");
+			expect(next.bubbles[0]).toBe("Add beta to the plan");
+			expect(next.panel.querySelector(".lva-tool")?.textContent).toContain("Ideas/Plan");
+		}
 	});
 
 	it("two panels: a turn that begins or ends in one leaves what is typed in the other", async () => {

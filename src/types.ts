@@ -27,6 +27,10 @@ export interface ChatMessage {
 	context?: string;
 	/** For role === "user": the setting *Excluded folders* when the message was sent, one entry to a line (see excluded-since.ts); not sent to the model. */
 	excluded?: string;
+	/** For role === "user": what of it the person said themselves, when a prompt of theirs put selected text of a note in. Not sent to the model. */
+	typed?: string;
+	/** For role === "assistant": the plugin wrote this itself (a report, related notes, a quiz), from these notes and those it names. Not sent to the model (see excluded-since.ts). */
+	from?: string[];
 	/** For role === "user": a message the agent sent itself to keep the model going ("Yes, continue"); it does not start a new turn. */
 	nudge?: boolean;
 	/** For role === "tool": the agent's repeated-call cache key for this result (not sent to the model). */

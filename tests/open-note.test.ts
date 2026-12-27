@@ -72,8 +72,8 @@ describe("which messages are about the open note", () => {
 		expect(withoutNoteNames("What does [[All my lists|the list]] say, and this page?")).toBe("What does the note say, and the note?");
 		expect(withoutNoteNames("What is on ![[Plan.png]]?")).toBe("What is on ![[Plan.png]]?");
 		expect(namesOpenNote("this note-taking habit")).toBe(false);
-		for (const q of ["Which vim command reloads the current file?", "How do I close the current page in Safari?", "Is this page layout good for a poster?", "Why is this file server so slow?", "What is this page speed score?"]) expect(asksAboutOpenNote(q), q).toBe(false);
-		for (const q of ["What does the file I have open say?", "Who wrote this file?", "What does my current note say?", "What does the current file say about the budget?", "Summarize the current page", "Summarize the open file", "What is on my open page?"]) expect(asksAboutOpenNote(q), q).toBe(true);
+		for (const q of ["Which vim command reloads the current file?", "How do I close the current page in Safari?", "How do I save the current file?", "Which key saves the current file?", "Is this page layout good for a poster?", "Why is this file server so slow?", "What is this page speed score?"]) expect(asksAboutOpenNote(q), q).toBe(false);
+		for (const q of ["What does the file I have open say?", "Who wrote this file?", "What does my current note say?", "What does the current file say about the budget?", "Summarize the current page", "Summarize the open file", "What is on my open page?", "What are the key points of the current file?", "What open questions are in the current file?", "Which open tasks are in the current file?"]) expect(asksAboutOpenNote(q), q).toBe(true);
 		expect(looksLikeVaultQuestion("What does the current file say about the budget?", true)).toBe(false);
 		expect(withoutNoteNames("What does the current file say?")).toBe("What does the note say?");
 	});

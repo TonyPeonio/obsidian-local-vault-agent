@@ -1604,7 +1604,7 @@ export const editNote: ToolDefinition = {
 			// A miss usually means the model worked from a search snippet or a paged read.
 			// Show it the real lines so the retry is grounded instead of guessed.
 			const hint = /not found/.test(result.error) ? nearestLines(before, oldText) : null;
-			throw new ToolError(hint ? `${result.error}\n${hint}` : result.error);
+			throw new ToolError(`${path}: ${result.error}${hint ? `\n${hint}` : ""}`);
 		}
 		if (result.content === before) return "The edit would not change anything; nothing written.";
 		const approved = await requestApproval(ctx, {

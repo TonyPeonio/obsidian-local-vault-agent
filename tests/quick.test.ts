@@ -72,7 +72,7 @@ class TimedOllama extends FakeOllama {
 const passage: Passage = { path: "Projects/Chess Robot.md", heading: "Decisions", crumb: "Decisions", text: "Switch the gantry supply to 24V.", score: 0.8 };
 const QUESTION = "Which voltage did we choose for the gantry supply?";
 
-function setup(turns: Scripted[], o: { speed?: number | undefined; cfg?: Partial<AgentConfig>; passages?: Passage[]; conventions?: string; plain?: boolean } = {}) {
+function setup(turns: Scripted[], o: { speed?: number | undefined; cfg?: Partial<AgentConfig>; passages?: Passage[]; conventions?: string; plain?: boolean; excluded?: string } = {}) {
 	const vault = new FakeVault({
 		"Projects/Chess Robot.md": "# Chess Robot\n\n## Decisions\n\nSwitch the gantry supply to 24V.",
 		"Ideas/Sensors.md": "Hall sensors are cheap.",
@@ -89,6 +89,7 @@ function setup(turns: Scripted[], o: { speed?: number | undefined; cfg?: Partial
 			return o.passages ?? [passage];
 		},
 		weakMatchBelow: () => 0.5,
+		scope: () => o.excluded ?? "",
 		approve: async () => "approve",
 		getConfig: () => ({ ...config, ...o.cfg }),
 		readConventions: async () => o.conventions ?? null,
@@ -242,6 +243,17 @@ describe("a quick answer", () => {
 		// The answer as the user got it (with its Sources line), not the passages it came from.
 		expect(rest[1].content).toMatch(/^24V\./);
 		expect(rest[1].content).not.toContain("Switch the gantry supply");
+	});
+
+	it("does not repeat what the question before it quoted from a folder that is excluded by now", async () => {
+		const { agent, ollama } = setup([{ content: "24V." }], { excluded: "Private" });
+		const conv = newConversation();
+		conv.messages.push({ role: "user", content: 'About this selected text from "Private/Diary.md":\n"""\nsecret\n"""\n\nWhat does it mean?', context: "", excluded: "" }, { role: "assistant", content: "Not much." });
+		await agent.run(conv, QUESTION, {});
+		const { messages, tools } = ollama.requests[0];
+		expect(tools).toBeUndefined();
+		expect(messages[1].content).toContain("What does it mean?");
+		expect(JSON.stringify(messages)).not.toContain("secret");
 	});
 
 	it("sends nothing when it is stopped the moment before", async () => {

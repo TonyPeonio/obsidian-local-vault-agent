@@ -253,6 +253,8 @@ export class Plugin extends Component {
 	registerView(type: string, make: (leaf: any) => ItemView): void {
 		this.views.set(type, make);
 		this.app.workspace.views.set(type, make);
+		// The panels are closed when the plugin is unloaded, in the order of what it registered (the last first).
+		this.register(() => this.app.closeViews(type));
 	}
 	registerMarkdownPostProcessor(run: (el: HTMLElement, ctx: any) => unknown, order = 0): void {
 		const p = { run, order };
@@ -287,10 +289,10 @@ export class Plugin extends Component {
 		this.data = JSON.stringify(data);
 	}
 	onunload(): void {}
-	/** What Obsidian does when the plugin is switched off. */
+	/** What Obsidian does when the plugin is switched off: what was registered last is undone first, and `onunload` comes at the end. */
 	unload(): void {
-		this.onunload();
 		this.cleanUp();
+		this.onunload();
 	}
 }
 

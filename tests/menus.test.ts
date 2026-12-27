@@ -262,7 +262,7 @@ describe("what the entries do, through the plugin", () => {
 		await x.p.askAboutSelection("the selected words", CLICKED);
 		// Nothing selected: nothing to add, and nothing of the draft to throw away.
 		await x.p.askAboutSelection("", CLICKED);
-		expect(x.prefilled).toEqual(["About [[Courses/ML/Lecture 1]]: ", 'About this selected text:\n"""\nthe selected words\n"""\n\n', ""]);
+		expect(x.prefilled).toEqual(["About [[Courses/ML/Lecture 1]]: ", 'About this selected text from "Courses/ML/Lecture 1.md":\n"""\nthe selected words\n"""\n\n', ""]);
 		expect(x.kept).toEqual([true, true, true]);
 	});
 

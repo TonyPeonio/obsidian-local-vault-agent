@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { Agent, newConversation, type AgentConfig } from "../src/agent";
 import { LEFT_OUT, withoutExcluded } from "../src/excluded-since";
 import { ATTACHED_OPENING } from "../src/mentions";
+import { editSelectionPrompt } from "../src/prompts";
 import { ALL_TOOLS } from "../src/tools";
 import type { ChatMessage, ToolCall } from "../src/types";
 import { FakeOllama, FakeVault } from "./fakes";
@@ -38,9 +39,48 @@ describe("what a chat holds of a folder that is excluded by now", () => {
 		expect(JSON.stringify(chat).match(/secret/g)).toHaveLength(4);
 	});
 
-	it("also a passage a command quoted, and a list the plugin made", () => {
-		const out = sent([user('Edit this passage of [[Private/Diary]]:\n"""\nsecret\n"""'), { ...says("Close to [[Private/Diary]]: secret"), about: true }]);
+	it("also selected text that a command or a prompt put into the message; the person's own words around it stay", () => {
+		const open = { context: "Today is 2026-12-27. The user currently has this note open: Private/Diary.md" };
+		const quote = '"""\nsecret\n\nsecret "too"\n"""';
+		const chat = [
+			user(`About this selected text from "Private/Diary.md":\n${quote}\n\nWhat does it mean?`, { context: "The user currently has this note open: Ideas/Plan.md" }),
+			// (As it was before 0.18.0.)
+			user(`About this selected text:\n${quote}\n\nWhat does it mean?`, open),
+			user(editSelectionPrompt("Private/Diary.md", "secret", "is shorter")),
+			user("Explain secret in one sentence", { ...open, typed: 'Explain "the selected text" in one sentence' }),
+			user('Explain this:\n"""\nsecret', open),
+		];
+		const out = sent(chat);
 		expect(JSON.stringify(out)).not.toContain("secret");
+		expect(out[0].content).toBe(`About this selected text from "Private/Diary.md":\n\n${LEFT_OUT}\n\nWhat does it mean?`);
+		expect(out[0].context).toBe(chat[0].context);
+		expect([out[1].content, out[1].context]).toEqual([`About this selected text:\n\n${LEFT_OUT}\n\nWhat does it mean?`, undefined]);
+		expect(out[3].content).toContain('Explain "the selected text" in one sentence');
+		const elsewhere = [user(`About this selected text from "Ideas/Plan.md":\n${quote}\n\nWhy?`, { context: "The user currently has this note open: Ideas/Plan.md", typed: "x" })];
+		expect(sent(elsewhere)).toEqual(elsewhere);
+	});
+
+	it("and what the plugin wrote itself: a report, related notes, and a quiz, which knows the notes it was made of", () => {
+		const chat = [says("Close to [[Private/Diary]]"), says("**Duplicates**\n- Private/Diary.md and Ideas/Plan.md"), says("What did the doctor say?"), says("Close to [[Ideas/Plan]]")];
+		const from = [[], [], ["Private/Diary.md"], []];
+		expect(sent(chat.map((m, i) => ({ ...m, from: from[i] }))).map((m) => m.content)).toEqual([LEFT_OUT, LEFT_OUT, LEFT_OUT, chat[3].content]);
+		// What the model said in its own words is part of the conversation.
+		expect(sent(chat)).toEqual(chat);
+	});
+
+	it("is found in what every tool of the plugin answers", () => {
+		for (const text of ["2026-11-05 · Optics · lecture · Private/Optics 5.md — The lens equation", "Rewrote Private/Diary.md (10 → 12 characters).", "Private/Diary.md: old_text was not found in the note.\nLines in the note that contain \"rain\""]) expect(sent([result(text)])[0].content, text).toBe(LEFT_OUT);
+	});
+
+	it("a note that may be read is not taken for one for the words in it", () => {
+		const read = (name: string, content: string): ChatMessage => ({ role: "tool", tool_name: name, content });
+		const chat = [
+			read("read_note", "# Books/Notes.md\n---\nA pair of private/public keys, e.g. id_ed25519.pub"),
+			read("read_section", "# Books/Notes.md (lines 1–2)\n---\nIt is in Private/Diary.md"),
+			read("grep_vault", "Books/Notes.md:3: a question of private/public life (chapter 3.2 of the book)"),
+		];
+		expect(sent(chat)).toEqual(chat);
+		expect(sent([read("read_note", "# Private/Diary.md\n---\nx")])[0].content).toBe(LEFT_OUT);
 	});
 
 	it("is found however the folder is written in the settings", () => {

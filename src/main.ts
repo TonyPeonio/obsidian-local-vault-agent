@@ -34,7 +34,7 @@ import { dailyNoteTest } from "./gardener";
 import { isNotePath, registerMenus } from "./menus";
 import type { OrphanOffer } from "./view";
 import { GistCache, type GistData, type GistStatus } from "./gists";
-import { indexUsedHere, keepIndexUsedHere } from "./this-device";
+import { indexUsedHere, keepIndexUsedHere, toldOnce } from "./this-device";
 import { SemanticIndex, weakMatchThreshold, type IndexData, type IndexManifest, type IndexStatus, type StoredFile } from "./index";
 import { isOutside } from "./excluded";
 import { ObsidianVault, excludedMessage, findEditorView, vaultFile } from "./obsidian-vault";
@@ -289,19 +289,13 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		};
 		/** What waits a moment before it is written, written now. */
 		const writeWaiting = () => Promise.all([this.draft.flush(), this.writeChatNow?.(), historyTimer === null ? null : saveHistory()]);
-		const keepAsked = () => {
-			for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) if (leaf.view instanceof AgentView) leaf.view.keepAsked();
+		const keepAsked = (closing: boolean) => {
+			for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) if (leaf.view instanceof AgentView) leaf.view.keepAsked(closing);
 		};
-		// Switched off, or replaced by a new version, which reads these files at once: what ends after that is written nowhere.
-		this.register(() => {
-			keepAsked();
-			void writeWaiting();
-			this.chatPath = "";
-		});
 		// Quitting closes no panel, and what waits a moment before it is written would wait in vain.
 		this.registerEvent(
 			this.app.workspace.on("quit", (tasks) => {
-				keepAsked();
+				keepAsked(false);
 				tasks.addPromise(writeWaiting());
 			}),
 		);
@@ -370,6 +364,13 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		});
 
 		this.registerView(VIEW_TYPE, (leaf) => new AgentView(leaf, this));
+		// Switched off, or replaced by a new version, which reads these files at once: what ends after that is written nowhere.
+		// This has to stand behind registerView. Obsidian takes back what was registered last first, so it runs while the panels are still open.
+		this.register(() => {
+			keepAsked(true);
+			void writeWaiting();
+			this.chatPath = "";
+		});
 		// Before Obsidian and every other plugin does something with the page of a reply.
 		this.registerMarkdownPostProcessor((el, ctx) => {
 			if (!isReply(el)) return;
@@ -980,7 +981,7 @@ export default class LocalVaultAgentPlugin extends Plugin {
 		if (selection && path !== undefined && this.stopsOnExcluded(path)) return;
 		const view = await this.activateView();
 		// Before what is being typed there, not in its place: the right-click menu is one click from outside the chat.
-		view?.prefill(selection ? `About this selected text:\n"""\n${selection}\n"""\n\n` : "", true);
+		view?.prefill(selection ? `About this selected text${path ? ` from "${path}"` : ""}:\n"""\n${selection}\n"""\n\n` : "", true);
 	}
 
 	private ollamaChecked = false;
@@ -1011,12 +1012,14 @@ export default class LocalVaultAgentPlugin extends Plugin {
 	}
 
 	private placementChecked = false;
+	private cardTold = false;
 
 	/**
 	 * One Notice per session, after a turn, when the chat model is only partly on the GPU: the usual
 	 * reason the agent feels slow, and one the user cannot see from inside Obsidian. A model that runs
 	 * without a graphics card is said once per installation: nothing about that can be put right, and
-	 * whoever has pressed "Set up for a slow machine" knows it.
+	 * whoever has pressed "Set up for a slow machine" knows it. One that leaves the computer's card
+	 * idle is said once on every computer.
 	 */
 	async checkPlacementOnce(): Promise<void> {
 		if (this.placementChecked) return;
@@ -1024,11 +1027,16 @@ export default class LocalVaultAgentPlugin extends Plugin {
 			const s = this.settings;
 			const running = await this.client.ps();
 			if (runsOnProcessor(running, s.model)) {
+				const card = !Platform.isMobile && isThisComputer(this.client.baseUrl) ? this.machine().gpu : null;
+				// A card that lies idle is something else than none: there is something to mend, and only on this computer.
+				if (card?.kind === "discrete") {
+					if (!this.cardTold && toldOnce(this.app, "idle-card")) new Notice(t("placement.unused", { model: s.model, card: card.name }), 15000);
+					this.cardTold = true;
+					return;
+				}
 				if (s.processorNoticeShown || s.slowMachine.length > 0) return;
 				s.processorNoticeShown = true;
-				// A card that lies idle is something else than none: there is something to mend.
-				const card = !Platform.isMobile && isThisComputer(this.client.baseUrl) ? this.machine().gpu : null;
-				new Notice(card?.kind === "discrete" ? t("placement.unused", { model: s.model, card: card.name }) : t("placement.processor", { model: s.model }), 15000);
+				new Notice(t("placement.processor", { model: s.model }), 15000);
 				await this.saveSettings();
 				return;
 			}

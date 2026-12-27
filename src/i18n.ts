@@ -403,7 +403,7 @@ const en = {
 	"view.quick.missed.attached": "What is attached to your question does not answer it. Looking further, which takes longer…",
 	"view.attached.noText": "No text could be read from {files}, so only the name was sent. A scanned PDF has none.",
 	"view.folder.only": "Looking only in {folder}",
-	"view.folder.none": "There is no folder {folder} in your vault, or it is excluded in the settings. Your question was not sent; it is back in the message box. Type @ and a part of the folder's name to pick one.",
+	"view.folder.none": "There is no folder {folder} in your vault, or it is excluded in the settings. Your question was not sent; it is back in the message box. Type @ and a part of the folder's name to pick one. The name of a new folder is written without the brackets.",
 	"picker.folder": "Folder",
 	"picker.folder.in": "Folder in {parent}",
 	"view.openNote.none": "No note was attached: none is open, or the open one is in an excluded folder. Open the note you mean, or type @ to pick one.",

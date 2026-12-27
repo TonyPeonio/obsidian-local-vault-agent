@@ -35,9 +35,9 @@ export function withoutExcluded(messages: ChatMessage[], excluded: readonly stri
 		}
 		if (!since || !earlier(m)) return m;
 		if (m.role === "user") return withoutAttached(m, since);
-		if (m.role === "tool") return dropped.has(m) || since.names(m.content) ? { ...m, content: LEFT_OUT } : m;
-		// (What the plugin itself wrote into the chat: related notes, a report.)
-		if (m.about && (since.links(m.content) || since.names(m.content))) return { ...m, content: LEFT_OUT };
+		if (m.role === "tool") return dropped.has(m) || since.names(ONE_NOTE.test(m.tool_name ?? "") ? firstLine(m.content) : m.content) ? { ...m, content: LEFT_OUT } : m;
+		// What the plugin itself wrote into the chat: related notes, a report, a quiz.
+		if ((m.from || m.about) && (m.from?.some(since.off) || since.links(m.content) || since.names(m.content))) return { ...m, content: LEFT_OUT };
 		if (!m.tool_calls?.length) return m;
 		const { names, off } = since;
 		// The results stand behind the message, in the order of the calls.
@@ -53,6 +53,9 @@ export function withoutExcluded(messages: ChatMessage[], excluded: readonly stri
 	});
 }
 
+/** What these return is one note, whose path is in the first line. Below it stands its text, which may have "work/life balance" in it. */
+const ONE_NOTE = /^read_(?:note|section)$/;
+const firstLine = (text: string) => text.slice(0, (text.indexOf("\n") + 1 || text.length + 1) - 1);
 /** What these are asked for are the user's or the model's own words, and not text of a note. */
 const SEARCHES = /^(?:search|grep|list|find)_/;
 /** The arguments of a tool that name a note, a file or a folder. */
@@ -71,7 +74,7 @@ function pathsIn(given: unknown, isPath = false): string[] {
  * "Notes", and "a better work/life balance" is nowhere.
  */
 const BEFORE_A_PATH =
-	/(?:^|["'“‘`(\x5b,;:]\s?|^\s*(?:#{1,6}|-{1,3}|\*|\d{1,3}\.)\s+(?:\[\d+\]\s+)?(?:From\s+)?|\b(?:to|in|from|of|and|or|at|by|into|under|is|was|read|edited|created|changed|moved|renamed|deleted|appended|replaced|wrote|note|file|folder)\s+)$/iu;
+	/(?:^|["'“‘`(\x5b,;:·]\s?|^\s*(?:#{1,6}|-{1,3}|\*|\d{1,3}\.)\s+(?:\[\d+\]\s+)?(?:From\s+)?|\b(?:to|in|from|of|and|or|at|by|into|under|is|was|read|edited|created|changed|moved|renamed|deleted|appended|replaced|wrote|rewrote|note|file|folder)\s+)$/iu;
 /** As much of a line as is looked at before a path. */
 const LEAD = 60;
 
@@ -82,8 +85,8 @@ class Since {
 	constructor(private entries: string[]) {
 		const paths = entries.map((entry) => {
 			const path = entry.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-			// (A folder is named with everything. What matters is a file in it.)
-			return /\.md$/i.test(entry) ? `${path}(?![\\p{L}\\p{N}])` : `${path}/[^\\n]{0,300}?\\.[\\p{L}\\p{N}]{1,8}(?![\\p{L}\\p{N}])`;
+			// (A folder is named with everything. What matters is a file in it, and "chapter 3.2" is none.)
+			return /\.md$/i.test(entry) ? `${path}(?![\\p{L}\\p{N}])` : `${path}/[^\\n]{0,300}?\\.\\p{L}[\\p{L}\\p{N}]{0,7}(?![\\p{L}\\p{N}])`;
 		});
 		this.path = new RegExp(`(?:${paths.join("|")})`, "giu");
 	}
@@ -105,14 +108,24 @@ class Since {
 	links = (text: string): boolean => Array.from(text.matchAll(/\[\[[^\][\n]{1,1000}\]\]/g)).some((m) => this.off(m[0]));
 }
 
-/** Behind the person's own words: the text of an attached note, or a block that a command quoted from one. */
+/** Selected text of a note that a command or a prompt put into the message, and the text of attached notes behind the person's own words. */
 function withoutAttached(m: ChatMessage, since: Since): ChatMessage {
-	const { context, content } = m;
-	const attached = content.indexOf(ATTACHED_OPENING);
-	const quoted = content.slice(0, attached < 0 ? undefined : attached).indexOf('\n"""');
-	const heads = attached < 0 ? [] : Array.from(content.slice(attached).matchAll(/^--- (?:Attached (?:note|file|image): |From )(.*?)(?: ---$| › |, which )/gm), (head) => head[1]);
-	const at = quoted >= 0 && since.links(content.slice(0, quoted)) ? quoted : heads.some(since.off) ? attached : -1;
-	const text = at >= 0 ? `${content.slice(0, at).trimEnd()}\n\n${LEFT_OUT}` : content;
-	const state = context && since.names(context) ? undefined : context;
-	return text === content && state === context ? m : { ...m, content: text, context: state };
+	const { context, typed } = m;
+	const at = m.content.indexOf(ATTACHED_OPENING);
+	let own = at < 0 ? m.content : m.content.slice(0, at);
+	let attached = at < 0 ? "" : m.content.slice(at);
+	// Text is selected in the note that is open, or the words before it say where it is from.
+	const open = context !== undefined && since.names(context);
+	const quote = own.indexOf('\n"""');
+	const end = own.lastIndexOf('"""') + 3;
+	const lead = own.slice(0, Math.max(0, quote));
+	if (open && typed !== undefined) own = `${typed.trimEnd()}\n\n${LEFT_OUT}\n\n`;
+	else if (quote >= 0 && (open || since.links(lead) || since.names(lead))) own = `${lead.trimEnd()}\n\n${LEFT_OUT}${end > quote + 4 ? own.slice(end) : ""}`;
+	const heads = Array.from(attached.matchAll(/^--- (?:Attached (?:note|file|image): |From )(.*?)(?: ---$| › |, which )/gm), (head) => head[1]);
+	if (heads.some(since.off)) {
+		own = `${own.trimEnd()}\n\n`;
+		attached = LEFT_OUT;
+	}
+	const content = own + attached;
+	return content === m.content && !open ? m : { ...m, content, context: open ? undefined : context };
 }

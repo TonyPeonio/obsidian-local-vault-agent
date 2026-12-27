@@ -131,8 +131,10 @@
   A command run on an open note in one of them (reformat, summarize, edit or ask about the
   selection, concept links) does nothing and shows a notice. Lectures recorded by Lecture
   Companion whose notes are in one of them are not listed or read out either.
-  Exclude a folder later, and what a chat already read from it is left out of what the model gets with
-  your next question. The chat on your screen and in its file stays as it is; delete the chat to be rid of it.
+  Exclude a folder later, and what a chat already read from it (attached and quoted text, what the
+  tools found, reports, related notes, quizzes) is left out of what the model gets with your next
+  question. What the model said about it in its own words stays, and so do reports and quizzes from
+  before 0.18.0. The chat on your screen and in its file stays as it is; delete the chat to be rid of it.
 - **Extra instructions** — appended to the system prompt. Tell it about your vault's conventions.
 - **Paragraph citations** — *Headings only* (default since 0.14.0; never writes), *Block ids*
   (exact paragraphs; an id a paragraph lacks is added on approval; the default until 0.13.0, kept by

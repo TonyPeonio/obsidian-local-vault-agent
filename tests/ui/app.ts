@@ -365,6 +365,16 @@ export class FakeApp {
 		this.metadataEvents.trigger("resolved");
 	}
 
+	/** Closes the panels of a plugin that is switched off. Obsidian does not wait for them. */
+	closeViews(type: string): void {
+		for (const leaf of this.leaves.filter((l) => l.type() === type)) {
+			this.leaves.splice(this.leaves.indexOf(leaf), 1);
+			void leaf.view.onClose();
+			leaf.view.cleanUp();
+			leaf.containerEl.remove();
+		}
+	}
+
 	/** Closes every panel, as quitting Obsidian does. */
 	async close(): Promise<void> {
 		for (const l of this.leaves.splice(0)) {

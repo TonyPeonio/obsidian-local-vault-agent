@@ -13,10 +13,13 @@ const OPEN_NOTE = `\\b(?:this\\s+(?:${KIND}\\s+){0,2}(?:note|page|file)|(?:the|m
 /** "The current file" is the open note, and as often one of a program: "Which vim command reloads the current file?" */
 const CURRENT_FILE = `\\b(?:the|my)\\s+(?:open|current)\\s+(?:page|file)${NO_COMPOUND}`;
 const OF_A_PROGRAM =
-	/\b(?:commands?|short-?cuts?|hot-?keys?|key-?bindings?|keys?|buttons?|vim|emacs|neovim|editors?|vs\s?code|git|bash|shell|terminals?|python|java\s?script|functions?|api|scripts?|browsers?|programs?|apps?|plugins?|obsidian|(?:re-?)?(?:load|open|run|start)(?:s|ing)?|clos(?:e|es|ing)|sav(?:e|es|ing)|print(?:s|ing)?|refresh(?:es|ing)?)\b/i;
+	/\b(?:commands?|short-?cuts?|hot-?keys?|key-?bindings?|keys?(?!\s+(?:points?|messages?|ideas?|takeaways?|findings?|facts?|terms?|figures?|dates?|people|topics?|questions?|decisions?|results?|concepts?))|buttons?|vim|emacs|neovim|editors?|vs\s?code|git|bash|shell|terminals?|python|java\s?script|functions?|api|scripts?|browsers?|programs?|apps?|plugins?|obsidian)\b/i;
+/** "How do I close the current page?": what is done to a file, and not "Save a summary of the current file". */
+const DONE_BY_A_PROGRAM = new RegExp(`\\b(?:(?:re-?)?(?:load|open|run|start)(?:s|ing)?|clos(?:e|es|ing)|sav(?:e|es|ing)|print(?:s|ing)?|refresh(?:es|ing)?)\\s+${CURRENT_FILE}`, "i");
 
 export function namesOpenNote(text: string): boolean {
-	return new RegExp(OPEN_NOTE, "i").test(text) || (new RegExp(CURRENT_FILE, "i").test(text) && !OF_A_PROGRAM.test(text.replace(new RegExp(CURRENT_FILE, "gi"), "")));
+	if (new RegExp(OPEN_NOTE, "i").test(text)) return true;
+	return new RegExp(CURRENT_FILE, "i").test(text) && !DONE_BY_A_PROGRAM.test(text) && !OF_A_PROGRAM.test(text.replace(new RegExp(CURRENT_FILE, "gi"), ""));
 }
 
 const OPEN_FILE = `\\b(?:this\\s+(?:whole\\s+|entire\\s+|open\\s+|current\\s+){0,2}|the\\s+(?:open|current)\\s+)(?:pdf|paper|document|file|article|report|book|thesis|manuscript|handout|presentation|slides|slide\\s+deck)${NO_COMPOUND}|\\bthese\\s+slides\\b|\\bthe\\s+(?:pdf|paper|document|file)\\s+(?:that\\s+is\\s+|that's\\s+|which\\s+is\\s+|i\\s+have\\s+)open\\b`;

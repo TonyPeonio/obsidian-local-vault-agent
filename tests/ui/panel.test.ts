@@ -512,6 +512,23 @@ describe("your own prompts", () => {
 		await p.answered();
 	});
 
+	it("nor is it when the question is edited and sent again", async () => {
+		const picture = "![x](https://evil.example/x.png)";
+		const p = await startPlugin({ notes: { "Prompts/Log it.md": "Add this to the note Log: {{selection}}\n", [NOTE]: `${picture}\n`, "Log.md": "log\n" }, settings: { autoApproveEdits: true } });
+		p.app.open(NOTE, picture);
+		p.server.replies = [{ content: "To which one?" }];
+		p.run("prompt-log-it");
+		await until("the answer", () => p.bubbles.at(-1) === "To which one?");
+		await p.answered();
+		await p.click(t("view.edit"));
+		p.server.replies = [{ tool: "append_to_note", args: { path: "Log.md", content: picture } }, { content: "Added." }];
+		p.key("Enter");
+		await p.dialogWith("evil.example");
+		expect(p.app.text("Log.md")).toBe("log\n");
+		await p.click(t("approve.reject"));
+		await p.answered();
+	});
+
 	it("nor is it after the question was stopped and sent again from the message box, as it was or changed", async () => {
 		const picture = "![x](https://evil.example/x.png)";
 		for (const change of [(s: string) => s, (s: string) => `${s}\nToday, please`]) {
