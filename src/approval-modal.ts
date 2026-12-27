@@ -60,6 +60,8 @@ export class ApprovalModal extends Modal {
 	/** It opened in the middle of a sentence: the next key is meant for that, not for a change nobody has read. */
 	private interrupts = false;
 	private openedAt = 0;
+	/** How often a pointer had been pressed when it opened. */
+	private openedAfter = 0;
 
 	/**
 	 * @param all What "approve all" covers here: the rest of the chat ("chat"), the rest of a batch
@@ -84,6 +86,7 @@ export class ApprovalModal extends Modal {
 		const { contentEl, titleEl, modalEl } = this;
 		this.interrupts = stillTyping();
 		this.openedAt = Date.now();
+		this.openedAfter = pointerPresses();
 		modalEl.addClass("lva-approval-modal");
 		titleEl.setText(this.req.summary);
 		// Why this dialog is here although nothing asked for a change (see UNASKED_WRITE_CAUTION).
@@ -340,7 +343,7 @@ export class ApprovalModal extends Modal {
 	}
 
 	private act(action: ApprovalAction, click?: MouseEvent): void {
-		if (click && strayClick(click.detail, Date.now() - closedByClick.at, pointerPresses() - closedByClick.presses)) return;
+		if (click && strayClick(click.detail, Date.now() - closedByClick.at, this.openedAfter - closedByClick.presses)) return;
 		// Nor does the second click on what opened the dialog.
 		if (click && click.detail > 1 && writes(action) && strayClick(click.detail, Date.now() - this.openedAt)) return;
 		// With nothing ticked there is nothing to approve, and "all further changes" is not what an empty choice says.

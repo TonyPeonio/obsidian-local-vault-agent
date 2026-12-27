@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { t } from "../../src/i18n";
 import type { ChatMessage } from "../../src/types";
-import { type Started, startPlugin, stopPlugin, until } from "./app";
+import { type Started, settle, startPlugin, stopPlugin, until } from "./app";
 
 /**
  * On the whole plugin: every way in which text of a note gets into a chat, its folder excluded afterwards, and another
@@ -184,6 +184,27 @@ it("nothing is taken away while the setting stays as it is, or when a folder is 
 	expect(lines(p)).toEqual([]);
 });
 
+it("a folder excluded while the model was still being loaded for a question on its note: the next one starts afresh", async () => {
+	const p = await startPlugin({ notes, settings: { ...settings, warmUp: true } });
+	let loaded = () => {};
+	p.server.warming = new Promise<void>((done) => (loaded = done));
+	await p.chat();
+	p.app.open(DIARY);
+	p.input.dispatchEvent(new Event("focus"));
+	await until("the model to be loaded", () => p.server.warmUps > 0);
+	p.server.replies = [{ content: "It is about lunch." }];
+	await p.ask("What is this note about?");
+	await until("the note to be attached", () => p.panel.querySelector(".lva-attached"));
+	await settle(20);
+	exclude(p);
+	loaded();
+	await until("the answer", () => p.bubbles.at(-1)?.startsWith("It is about lunch."));
+	await p.answered();
+	await askSea(p);
+	expect(sent(p)).not.toMatch(/zebra|lunch/);
+	expect(lines(p)).toHaveLength(1);
+});
+
 it("a report made after the folder was excluded is read with the next question", async () => {
 	const p = await startPlugin({ notes, settings });
 	await WAYS["the open note"](p);
@@ -231,6 +252,31 @@ describe("a text that was made before the folder was excluded is not sent by its
 		exclude(p);
 		await p.click(button);
 		await notSent(p, 0);
+	});
+
+	it("the question a button under a report holds", async () => {
+		const text = Array.from({ length: 12 }, (_, i) => `The zebra ate hat number ${i} on a day in spring.`).join("\n");
+		const p = await startPlugin({ notes: { "Private/One.md": text, "Private/Another.md": text }, settings });
+		await p.ask("/garden");
+		await until("the button", () => p.buttons().includes("Review similar notes"));
+		exclude(p);
+		await p.click("Review similar notes");
+		await notSent(p, 0);
+	});
+
+	it("nor lost when the question before it is being corrected just then", async () => {
+		const p = await startPlugin({ notes, settings });
+		await askSea(p);
+		const job = p.plugin.busy.acquire("job", "Digest")!;
+		await p.ask("And one about the moon?");
+		await until("the queue", () => p.panel.querySelector(".lva-queued"));
+		await p.click(t("view.edit"));
+		exclude(p);
+		job.release();
+		await notSent(p, 1);
+		expect(p.input.value).toBe(SEA);
+		p.key("Escape");
+		expect(p.input.value).toBe("And one about the moon?");
 	});
 
 	it("the question under a quick answer", async () => {

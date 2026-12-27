@@ -923,6 +923,8 @@ export interface RunOptions {
 	thorough?: boolean;
 	/** What of the message the user said themselves, when a prompt of theirs put text of a note into it. What is decided from their words is decided from these. */
 	typed?: string;
+	/** What was excluded when the notes attached to the message were read, when that is a while ago: a picture was looked at since, or the model loaded. */
+	excluded?: string;
 }
 
 /** The folders a message is limited to, and the ones it names that are not there. */
@@ -1315,7 +1317,7 @@ export class Agent {
 		// Stopped before it was taken in: it goes back into the message box, so it must not stand in the chat as well.
 		if (signal?.aborted) return;
 		const earlier = firstTurn ? [] : lastExchange(conversation.messages);
-		conversation.messages.push({ role: "user", content: userText, context: [context, frozen.drift, scoped ? folderSentence(folders) : ""].filter(Boolean).join(" "), excluded, ...(opts.typed === undefined ? {} : { typed: opts.typed }) });
+		conversation.messages.push({ role: "user", content: userText, context: [context, frozen.drift, scoped ? folderSentence(folders) : ""].filter(Boolean).join(" "), excluded: opts.excluded ?? excluded, ...(opts.typed === undefined ? {} : { typed: opts.typed }) });
 
 		// Decided here, from the user's own words, before anything is read: nothing a tool returns can change it.
 		const askedAQuestion = asksOnlyAQuestion(typed);

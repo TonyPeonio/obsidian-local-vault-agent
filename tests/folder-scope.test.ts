@@ -202,6 +202,13 @@ describe("folders in a message", () => {
 			"Can you ignore A/ and list my open tasks?",
 			"Can you leave out A/ and list my open tasks?",
 			"Which notes should they go in A/?",
+			"What open tasks do I have, ignore A/",
+			"What open tasks do I have, skipping A/?",
+			"What open tasks do I have ignore A/",
+			"What papers did I read, ignore the notes in A/",
+			"What have I not read outside A/?",
+			"Why did you not look outside A/?",
+			"Is there nothing outside A/ about the contract?",
 		])
 			expect(of(text), text).toBe("");
 		for (const [text, folders] of [
@@ -234,6 +241,12 @@ describe("folders in a message", () => {
 			// It is not the assistant that is to leave it out.
 			["Which lectures did I skip in A/?", "A"],
 			["What did I leave out in A/?", "A"],
+			["How many lectures did I skip in A/?", "A"],
+			["Did I skip anything in A/?", "A"],
+			["Why did I often skip the notes in A/?", "A"],
+			["What is the price, do not look outside A/", "A"],
+			["What did we agree, use nothing outside A/", "A"],
+			["What did we agree, not outside A/", "A"],
 			["Where should I go in A/?", "A"],
 			["Where could we go in A/?", "A"],
 		])

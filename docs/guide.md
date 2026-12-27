@@ -100,9 +100,9 @@ in lines next to each other are taken or left as one. The box above the diff tic
 parts at once. A paragraph that was moved is two parts, one that takes it out and one that puts it in:
 when only one of them is ticked, the dialog says that the text would be lost or stand there twice.
 The model is told which parts you left out, and not to make them again; the change
-history and **Undo** hold what was really written. A new note, a move, a deletion, an undo, the
-block ids for links, and the changes that the vault check and the scheduled jobs suggest are still
-taken or refused as a whole.
+history and **Undo** hold what was really written. A new note, an edit of the selected text (also by
+a prompt of your own), a move, a deletion, an undo, the block ids for links, and the changes that the
+vault check and the scheduled jobs suggest are still taken or refused as a whole.
 Above the diff the dialog names what the change would bring into the note that does something by
 itself: a picture, frame or style from another computer, which would be asked for each time the note
 is shown; a block that another plugin runs (`dataviewjs`, `js-engine` and any other language that

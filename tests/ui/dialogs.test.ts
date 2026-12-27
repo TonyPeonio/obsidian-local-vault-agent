@@ -218,9 +218,9 @@ describe("the approval dialog", () => {
 		const first = open(new ApprovalModal(app, req));
 		press(button(first, t("approve.approve")));
 		expect(await first.result).toBe("approve");
-		// The next one of a batch, under the same pointer.
+		// The next one of a batch, under the same finger, which goes on tapping. (A phone can count each tap as a first one.)
 		const second = open(new ApprovalModal(app, req));
-		press(button(second, t("approve.approve")));
+		for (let tap = 0; tap < 3; tap++) press(button(second, t("approve.approve")));
 		expect(Modal.opened).toHaveLength(1);
 		second.close();
 		// (The tests in a real Obsidian are this quick: they waited for a change that was never written.)

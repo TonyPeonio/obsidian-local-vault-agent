@@ -59,16 +59,20 @@ const LEAVES_OUT = new RegExp(
 );
 /** "Don't look outside", "Ignore everything except", "nothing other than": what is left out there is all but the folder. */
 const DENIED = new RegExp(
-	`(?:\\b(?:do\\s+not|don['’]t|never|not|without|nothing|nowhere)\\s+(?:(?:look|search|read|go|us|touch|chang|edit|includ)(?:e|ing)?\\s+)?|\\b(?:ignor|skip|omit|exclud|leav)[a-z]*\\s+(?:out\\s+)?)` +
+	`(?:\\b(?:(?:do|should|must|may|shall)\\s+not|don['’]t|never|without)\\s+(?:(?:look|search|read|go|us|touch|chang|edit|includ)(?:e|ing)?\\s+)?|\\b(?:not|nothing|nowhere)\\s+|\\b(?:ignor|skip|omit|exclud|leav)[a-z]*\\s+(?:out\\s+)?)` +
 		`(?:(?:at|in|for|anything|anywhere|everything|all|any|my|the|other|notes?|files?|pages?|that|which|is|are)\\s+){0,6}(?:is|are)?$`,
 	"i",
 );
-/** "Which lectures did I | skip in". */
-const ASKS_WHAT = /\b(?:did|do|does)\s+(?:I|we|he|she|they)\s+(?:\S+\s+)?$/i;
+/** "Which lectures did I | skip in", and not "What open tasks do I have, | skip". */
+const ASKS_WHAT = /\b(?:did|do|does)\s+(?:I|we|he|she|they)\s+(?:(?:[a-z]+ly|often|always|never|ever|also|just|even|not|still|already)\s+)?$/i;
+/** "There is | nothing outside" says that something is missing elsewhere: no order. */
+const THERE_IS = /\bthere\s+(?:(?:is|was)\s+)?(?:nothing|not)\s+$/i;
 /** Whether these words say that the folder behind them is not meant. */
 function leavesOut(before: string): boolean {
 	const out = LEAVES_OUT.exec(before);
-	return out !== null && !(/^(?:ignore|skip|leave|omit)/i.test(out[0]) ? ASKS_WHAT : DENIED).test(before.slice(0, out.index));
+	if (!out) return false;
+	const words = before.slice(0, out.index);
+	return !(/^(?:ignore|skip|leave|omit)\s/i.test(out[0]) ? ASKS_WHAT : DENIED).test(words) || THERE_IS.test(words);
 }
 /** "Which notes should I move to", "What could go into", "Notes that belong in": the ones that are asked for are not there yet. */
 const SHOULD_GO = new RegExp(

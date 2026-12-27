@@ -246,6 +246,35 @@ describe("text that was typed and not sent", () => {
 		expect((await restart(p)).input.value).toBe("A long text I typed\n\nHalf a thought");
 	});
 
+	it("is there when both panels are closed, also when nothing was typed in the one used last", async () => {
+		const p = await asked();
+		const leaf = p.app.workspace.getRightLeaf();
+		await leaf.setViewState({ type: VIEW_TYPE });
+		await settle();
+		p.type("A long text I typed");
+		const other: HTMLTextAreaElement = leaf.view.contentEl.querySelector(".lva-input");
+		for (const text of ["x", ""]) {
+			other.value = text;
+			other.dispatchEvent(new Event("input", { bubbles: true }));
+		}
+		p.app.closeLeaf(leaf);
+		await reopen(p);
+		expect((await restart(p)).input.value).toBe("A long text I typed");
+	});
+
+	it("is not lost when a waiting message is taken back while a question is corrected", async () => {
+		const p = await asked();
+		p.plugin.busy.acquire("job", "Digest");
+		await p.ask("And beta?");
+		await until("the queue", () => p.panel.querySelector(".lva-queued"));
+		p.type("Half a thought");
+		await p.click(t("view.edit"));
+		await p.click(t("view.queue.takeBack"));
+		expect(p.input.value).toBe("What is alpha?");
+		p.key("Escape");
+		expect(p.input.value).toBe("And beta?\n\nHalf a thought");
+	});
+
 	it("but a question that has changed a note already stays in the chat, with the change: asked again, it would make it twice", async () => {
 		for (const end of [restart, async (p: Started) => {
 			(p.plugin as unknown as { unload(): void }).unload();

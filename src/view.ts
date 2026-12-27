@@ -398,11 +398,11 @@ export class AgentView extends ItemView {
 		if (this.asking && !this.asking.inChat()) this.backToBox([this.asking.item]);
 		// What is kept is what was typed last in any panel: what stands in this one would be lost when that was another.
 		const left = this.typedText();
-		const other = this.closed || !left.trim() ? undefined : this.others()[0];
-		if (other) {
+		const [other] = this.others();
+		if (!this.closed && left.trim() && other) {
 			other.notTyped.push(...this.notTyped);
 			other.backToBox([{ id: 0, text: left, attach: true, images: [] }]);
-		}
+		} else if (left.trim()) this.keepDraft();
 		this.closed = true;
 		void this.plugin.draft.flush();
 		// A model list still on its way must not fill a picker that is gone.
@@ -968,11 +968,12 @@ export class AgentView extends ItemView {
 	/** Messages of one's own prompts that are in the message box again: what a prompt took from a note is none of the person's own words there either. */
 	private notTyped: { text: string; typed: string }[] = [];
 
-	/** Puts messages that will not be sent back into the message box, before what is being typed there, with their pictures. */
+	/** Puts messages that will not be sent back into the message box, before what is being typed there, with their pictures. While a question is corrected in it, that is what will be there again afterwards. */
 	private backToBox(messages: QueuedMessage[]): void {
 		if (messages.length === 0) return;
 		this.notTyped.push(...messages.flatMap(({ text, typed }) => (typed === undefined ? [] : [{ text, typed }])));
-		this.inputEl.value = restoredDraft(messages, this.inputEl.value);
+		if (this.editing) this.editing.draft = restoredDraft(messages, this.editing.draft);
+		else this.inputEl.value = restoredDraft(messages, this.inputEl.value);
 		this.autoGrow();
 		const images = messages.flatMap((m) => m.images);
 		if (images.length === 0) return;
@@ -1853,6 +1854,7 @@ export class AgentView extends ItemView {
 			this.asking = { item: { id: 0, ...item }, inChat, made };
 			ticker = window.setInterval(progress, 1000);
 			const user = this.userBubble(text);
+			const excluded = this.excluded();
 			const noted = attach ? await attachMentions(text, this.plugin.vault, this.plugin.settings.maxToolResultChars * 2, item.openNote, { text: (path, enough) => this.plugin.readAttachmentText(path, enough), seesPages: this.plugin.visionAvailable }) : { message: text, attached: [], unread: [] };
 			const attached = noted.attached;
 			let message = noted.message;
@@ -1981,7 +1983,7 @@ export class AgentView extends ItemView {
 					},
 				},
 				lease.signal,
-				{ thorough: item.thorough, typed: item.typed },
+				{ thorough: item.thorough, typed: item.typed, excluded },
 			);
 			if (lease.stopped && !inChat()) {
 				user.remove();
