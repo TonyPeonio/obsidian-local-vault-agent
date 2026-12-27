@@ -84,7 +84,8 @@ describe("which notes an index from an earlier build cuts again", () => {
 		await index.syncAll(true);
 		expect(await texts("Parts/Motors.md")).toEqual(cutToday("Parts/Motors.md"));
 		expect(await texts("Recipes/Pasta.md")).toEqual(cutToday("Recipes/Pasta.md"));
-		// From scratch: nothing kept, every piece embedded.
-		expect(ollama.embedCalls.flat()).toHaveLength(cutToday("Parts/Motors.md").length + cutToday("Recipes/Pasta.md").length);
+		// From scratch: nothing kept, every piece embedded. (Before them one word, to see that the server is at work.)
+		expect(ollama.embedCalls[0]).toEqual(["note"]);
+		expect(ollama.embedCalls.slice(1).flat()).toHaveLength(cutToday("Parts/Motors.md").length + cutToday("Recipes/Pasta.md").length);
 	});
 });

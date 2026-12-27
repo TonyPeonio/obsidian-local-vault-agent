@@ -279,6 +279,17 @@ describe("the one-sentence summaries", () => {
 		expect([off.ollama.requests.length, off.gists.status().pending]).toEqual([0, 0]);
 	});
 
+	it("written again while the model is not at work: the ones there are stay, and are replaced as soon as it is", async () => {
+		const s = setup([{ content: "One." }, { content: "Two." }, { error: new OllamaError("Cannot reach Ollama") }, { content: "New one." }, { content: "New two." }], { "A.md": LONG, "B.md": LONG });
+		await s.gists.syncAll();
+		await s.gists.syncAll(true);
+		expect([s.gists.get("A.md"), s.gists.get("B.md")]).toEqual(["One.", "Two."]);
+		expect(s.gists.status()).toMatchObject({ done: 0, total: 2, lastError: "Cannot reach Ollama" });
+		await s.gists.syncAll();
+		expect([s.gists.get("A.md"), s.gists.get("B.md")].sort()).toEqual(["New one.", "New two."]);
+		expect(s.gists.status()).toMatchObject({ done: 2, pending: 0, lastError: undefined });
+	});
+
 	it("a short note is its own summary; the properties on top are left out of what the model reads", async () => {
 		const s = setup([{ content: "One." }, { content: "" }], { "A.md": "Just this.", "B.md": "---\ntags: x\n---\n", "C.md": `---\nsecret: y\n---\n${LONG}`, "D.md": `${LONG}\n---\nx\n---\n` });
 		await s.gists.syncAll();

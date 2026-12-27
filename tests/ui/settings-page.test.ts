@@ -127,13 +127,14 @@ describe("the settings page", () => {
 		await settle();
 		tab.hide();
 		await until("the new index", () => p.plugin.index.whole);
-		expect(asked()).toBe(before + 2);
+		// (One word to see that it embeds, then both notes.)
+		expect(asked()).toBe(before + 3);
 		// Typed and put back: nothing to do.
 		type("x");
 		type("bge-m3");
 		tab.hide();
 		await settle();
-		expect(asked()).toBe(before + 2);
+		expect(asked()).toBe(before + 3);
 	});
 
 	it("the model's name changed and changed back while the notes are read: they are read to the end", async () => {

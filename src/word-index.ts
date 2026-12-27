@@ -3,7 +3,7 @@ import { chunkMarkdown, unchunkedText, type Chunk } from "./chunker";
 import type { NearNote } from "./index";
 import { LexicalIndex, lexTokens, wordForms, wordPassages } from "./retrieval";
 import { hasSigns, signsOf } from "./search";
-import type { Passage, VaultAccess } from "./types";
+import type { NoteInfo, Passage, VaultAccess } from "./types";
 
 /**
  * Passage search for a vault that has no embedding index: the notes are read, cut into the same
@@ -20,7 +20,18 @@ export interface WordIndexOptions {
 	/** The same test the embedding index makes: a markdown note outside the excluded folders. */
 	shouldIndex: (path: string) => boolean;
 	now?: () => Date;
+	/** After how long a note that could not be read is tried again, though it has not changed: `RETRY_MS` when absent. */
+	retryMs?: number;
 }
+
+/**
+ * Another program holds a note for a moment, or it is in a cloud and not here for hours. The search
+ * that tries it waits for that, so not every search does.
+ */
+export const RETRY_MS = 60_000;
+
+/** A note in the version the vault lists. */
+type Version = Pick<NoteInfo, "path" | "mtime" | "size">;
 
 interface WordFile {
 	mtime: number;
@@ -31,6 +42,8 @@ interface WordFile {
 export class WordIndex {
 	private lex = new LexicalIndex();
 	private files = new Map<string, WordFile>();
+	/** The notes that could not be read: which version, and when that was tried. */
+	private unreadable = new Map<string, { mtime: number; size: number; at: number }>();
 	/** The comparison with the vault under way: searches wait for it instead of starting a second one beside it. */
 	private syncing: Promise<void> | null = null;
 
@@ -48,6 +61,32 @@ export class WordIndex {
 	clear(): void {
 		this.lex.clear();
 		this.files.clear();
+		this.unreadable.clear();
+	}
+
+	/** This version of the note cannot be read: no search tries it for a while. */
+	cannotRead(note: Version): void {
+		this.unreadable.set(note.path, { mtime: note.mtime, size: note.size, at: performance.now() });
+	}
+
+	/** The next search tries this note again, or all, that could not be read before. */
+	tryAgain(path?: string): void {
+		if (path === undefined) this.unreadable.clear();
+		else this.unreadable.delete(path);
+	}
+
+	/** The text of a note; null when it cannot be read, also when that is known from before. */
+	async read(note: Version): Promise<string | null> {
+		const before = this.unreadable.get(note.path);
+		if (before && before.mtime === note.mtime && before.size === note.size && performance.now() - before.at < (this.opts.retryMs ?? RETRY_MS)) return null;
+		try {
+			const text = await this.vault.read(note.path);
+			this.unreadable.delete(note.path);
+			return text;
+		} catch {
+			this.cannotRead(note);
+			return null;
+		}
 	}
 
 	/** Brings the word index in line with the vault as it is now. */
@@ -73,10 +112,8 @@ export class WordIndex {
 			live.add(note.path);
 			const have = this.files.get(note.path);
 			if (have && have.mtime === note.mtime && have.size === note.size) continue;
-			let content: string;
-			try {
-				content = await this.vault.read(note.path);
-			} catch {
+			const content = await this.read(note);
+			if (content === null) {
 				// Gone since it was listed, or refused by the vault: not searched.
 				live.delete(note.path);
 				continue;

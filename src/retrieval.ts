@@ -707,7 +707,8 @@ export function dateTerms(query: string, now: Date): string[] {
  * far they are; this is the one test of "the vault has nothing on this" (the model is told so,
  * the chat shows no cards for them, `/find` says nothing matches). Never true for passages found
  * by their words, whose score is no cosine, and never without a threshold: an embedding model the
- * threshold was not measured on scores on another scale, and nothing is claimed about it.
+ * threshold was not measured on scores on another scale, and nothing is claimed about it. A passage found
+ * by its words among others ranked by meaning (a note the index lacks) says nothing of how close those are.
  *
  * `query` is the question the passages were found for. A passage with every word of it vouches for
  * the match only when the question has a word that carries meaning (`meaningfulTerms`): the words
@@ -715,10 +716,11 @@ export function dateTerms(query: string, now: Date): string[] {
  * Without `query` the words count as before.
  */
 export function weakMatch(passages: Passage[], below: number | undefined, query?: string): boolean {
-	if (below === undefined || passages.length === 0 || passages.every((p) => p.by === "words")) return false;
+	const ranked = passages.filter((p) => p.by !== "words");
+	if (below === undefined || ranked.length === 0) return false;
 	const wordsCount = query === undefined || meaningfulTerms(query).length > 0;
 	if (wordsCount && passages.some((p) => p.words && p.words.matched === p.words.terms)) return false;
-	return Math.max(...passages.map((p) => p.score)) < below;
+	return Math.max(...ranked.map((p) => p.score)) < below;
 }
 
 /**

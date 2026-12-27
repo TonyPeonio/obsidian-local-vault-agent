@@ -179,6 +179,17 @@ describe("one note of a hundred that is not to be had", () => {
 		await x.index.syncAll();
 		await x.index.flush();
 		expect(x.disk.entry(BAD)).toBeUndefined();
+		// Changed, and its folder excluded before it is tried again.
+		const z = start();
+		z.server.says = refusing("subject50.");
+		await z.index.syncAll();
+		await z.vault.modify(BAD, "Shorter now.");
+		const first = z.index.syncAll();
+		z.state.excluded = BAD;
+		z.index.scopeChanged();
+		await Promise.all([first, z.index.syncAll()]);
+		await z.index.flush();
+		expect(z.disk.entry(BAD)).toBeUndefined();
 		// Deleted while Obsidian was closed.
 		const y = start();
 		y.server.says = refusing("subject50.");
@@ -299,6 +310,15 @@ describe("more than a few of them", () => {
 		await s.index.syncAll();
 		expect(s.index.status()).toMatchObject({ indexedFiles: 100, pending: 0, lastError: undefined });
 		expect(s.index.whole).toBe(true);
+	});
+
+	it("the same when the first note is empty: that one is in the index without the server", async () => {
+		const s = start({ vault: new FakeVault({ "A.md": "", ...notes(100) }) });
+		s.server.says = refusing("Note");
+		await s.index.syncAll();
+		expect(s.server.asked.filter((x) => x[0] !== "note").length).toBe(2 * REFUSED_FROM_THE_FIRST);
+		expect(s.index.status()).toMatchObject({ indexedFiles: 1, pending: 100, building: false, lastError: TOO_LONG });
+		expect(s.leftOut()).toBeUndefined();
 	});
 
 	it("neighbours in one folder do not end the pass, however many they are", async () => {
@@ -436,6 +456,54 @@ describe("what the client says of an answer that is none", () => {
 		for (const kind of ["ollama", "openai"] as const) {
 			const client = new OllamaClient(() => "http://localhost:1", undefined, undefined, async () => ({ status: 200, text: '{"embeddings": [], "data": []}' }), () => ({ kind }));
 			await expect(client.embed("m", ["a"])).rejects.toMatchObject({ status: 200 });
+		}
+	});
+
+	it("a note that was asked for twice, and was held by another program only the second time, is not left out: the index has it", async () => {
+		const vault = new FakeVault(notes(30));
+		const read = vault.read.bind(vault);
+		let reads = 0;
+		const index = new SemanticIndex(new FakeOllama([]).asClient(), vault, new Disk(), { getModel: () => "m", isEnabled: () => true, shouldIndex: () => true });
+		await index.syncAll();
+		await vault.modify("N/007.md", "Edited.");
+		// Queued once more while it is being read.
+		vault.read = async (path) => {
+			if (++reads > 1) throw new Error("EBUSY: resource busy or locked");
+			index.enqueue(path);
+			return read(path);
+		};
+		await index.syncAll();
+		await index.idle();
+		expect(reads).toBe(2);
+		expect(index.status().leftOut).toBeUndefined();
+		expect([index.unreadCount, index.whole]).toEqual([0, true]);
+	});
+
+	it.each(["openai", "ollama"] as const)("a refusal that comes with status 200 is one of the note, not of the server (%s)", async (kind) => {
+		const vault = new FakeVault(notes(40));
+		let broken: string | null = null;
+		const reply = async (_url: string, _method: string, body?: string) => {
+			const { input } = JSON.parse(body ?? "{}") as { input: string[] };
+			if (broken !== null) return { status: 200, text: broken };
+			if (input.some((x) => x.includes("subject7."))) return { status: 200, text: JSON.stringify({ error: { message: TOO_LONG } }) };
+			const vectors = input.map(() => [1, 0, 0]);
+			return { status: 200, text: JSON.stringify(kind === "ollama" ? { embeddings: vectors } : { data: vectors.map((embedding, index) => ({ embedding, index })) }) };
+		};
+		const client = new OllamaClient(() => "http://localhost:1", undefined, undefined, reply, () => ({ kind }));
+		const index = new SemanticIndex(client, vault, new Disk(), { getModel: () => "m", isEnabled: () => true, shouldIndex: () => true });
+		await index.syncAll();
+		expect(index.status()).toMatchObject({ indexedFiles: 39, pending: 0, lastError: undefined, leftOut: [{ path: "N/007.md", reason: TOO_LONG }] });
+		expect(index.whole).toBe(true);
+		// A chat goes by the status whether it asks again, and this error has none.
+		broken = '{"error": "busy"}';
+		await expect(client.embed("m", ["a"])).rejects.toMatchObject({ message: "busy", status: undefined });
+		// A server that says no to everything is not at work, however it says so, and no note is blamed.
+		for (const no of ['{"error": "no model loaded"}', "<html>Sign in</html>"]) {
+			broken = no;
+			const other = new SemanticIndex(client, vault, new Disk(), { getModel: () => "m", isEnabled: () => true, shouldIndex: () => true });
+			await other.syncAll();
+			expect(other.status(), no).toMatchObject({ indexedFiles: 0, pending: 40 });
+			expect(other.status().leftOut, no).toBeUndefined();
 		}
 	});
 });

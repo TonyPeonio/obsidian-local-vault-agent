@@ -46,6 +46,9 @@ export interface GistOptions {
 export const MAX_GIST_CHARS = 240;
 /** How long the count of the notes serves: a folder of 500 notes that is renamed is 500 events, and counting goes through the whole vault. */
 const COUNT_MS = 1000;
+/** No note has this modification time: a gist with it is written again. */
+const STALE_MTIME = -1;
+
 const EMPTY = (model: string): GistData => ({ version: 1, model, files: {} });
 
 export function gistPrompt(path: string, content: string, maxChars: number): string {
@@ -104,7 +107,7 @@ export class GistCache {
 		return {
 			enabled: this.opts.isEnabled(),
 			building: this.processing,
-			done: Object.keys(this.data.files).length,
+			done: Object.values(this.data.files).filter((f) => f?.mtime !== STALE_MTIME).length,
 			total: this.total(),
 			pending: this.queue.size,
 			lastError: this.lastError,
@@ -132,7 +135,8 @@ export class GistCache {
 	async syncAll(force = false): Promise<void> {
 		if (!this.opts.isEnabled()) return;
 		if (force) {
-			this.data = EMPTY(this.opts.getModel());
+			// Out of date, but not thrown away: each serves until its note has a new one, for the model may not be at work.
+			for (const [path, stored] of Object.entries(this.data.files)) this.data.files[path] = { ...stored, mtime: STALE_MTIME };
 			this.dirty = true;
 		}
 		const live = new Set<string>();
